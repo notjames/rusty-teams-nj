@@ -78,6 +78,8 @@ pub struct Settings {
     pub flash: bool,
     pub show_in_tray: bool,
     pub close_to_tray: bool,
+    pub unread_indicator: bool,
+    pub unread_in_title: bool,
     pub mute_in_calls: bool,
     pub sounds: SoundSettings,
 }
@@ -90,6 +92,8 @@ impl Default for Settings {
             flash: true,
             show_in_tray: true,
             close_to_tray: true,
+            unread_indicator: true,
+            unread_in_title: true,
             mute_in_calls: false,
             sounds: SoundSettings::default(),
         }
