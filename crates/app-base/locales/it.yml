@@ -1417,6 +1417,7 @@ shortcuts:
     accept_audio_call: Accetta chiamata audio
     accept_video_call: Accetta videochiamata
     bold: Grassetto
+    close_the_thread_side_pane: "Chiudi il pannello della discussione"
     code: Codice
     code_block: Blocco di codice
     decline_call: Rifiuta chiamata

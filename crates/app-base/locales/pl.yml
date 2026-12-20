@@ -1417,6 +1417,7 @@ shortcuts:
     accept_audio_call: "Odbierz połączenie audio"
     accept_video_call: "Odbierz połączenie wideo"
     bold: "Pogrubienie"
+    close_the_thread_side_pane: "Zamknij panel wątku"
     code: "Kod"
     code_block: "Blok kodu"
     decline_call: "Odrzuć połączenie"

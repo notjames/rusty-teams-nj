@@ -1417,6 +1417,7 @@ shortcuts:
     accept_audio_call: "Accept audio call"
     accept_video_call: "Accept video call"
     bold: "Bold"
+    close_the_thread_side_pane: "Close the thread side pane"
     code: "Code"
     code_block: "Code block"
     decline_call: "Decline call"

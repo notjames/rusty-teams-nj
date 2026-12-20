@@ -75,7 +75,8 @@ use super::proposal_card;
 use super::reaction_picker::{PickHandler, ReactionPicker};
 use super::scroll_edge::edge_divider;
 use super::shortcuts::{
-    ScrollMessagesPageDown, ScrollMessagesPageUp, ScrollMessagesToBottom, ScrollMessagesToTop,
+    CloseSideThread, ScrollMessagesPageDown, ScrollMessagesPageUp, ScrollMessagesToBottom,
+    ScrollMessagesToTop,
 };
 use super::text_viewer::open_text_viewer;
 use super::toolbar_placement::{TimelineBounds, record_bounds};
@@ -2637,6 +2638,11 @@ impl Render for ConversationView {
                 } else if this.cancel_forward_selection(cx) {
                 } else if !this.on_escape(window, cx) && !this.drop_reply_on_escape(window, cx) {
                     cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseSideThread, _, cx| {
+                if this.side_thread_root.is_some() {
+                    this.close_side_thread(cx);
                 }
             }));
         let root = root.child(crate::inline_video::sentinel());
