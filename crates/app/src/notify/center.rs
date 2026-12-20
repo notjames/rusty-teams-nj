@@ -2989,7 +2989,10 @@ mod tests {
 
     use gpui_kit::{WindowBackgroundAppearance, WindowKind};
 
-    use super::{Slot, WorkArea, popup_options, preview_lines, unread_conversation_ids};
+    use super::{
+        AppIcon, Slot, WorkArea, dotted_window_icon, popup_options, preview_lines,
+        unread_conversation_ids, window_title_for_unread,
+    };
     use store::Sidebar;
 
     #[test]
