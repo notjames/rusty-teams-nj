@@ -180,8 +180,11 @@ pub struct NotificationCenter {
     desktop_avatar_cache: HashMap<String, (u64, NotificationImage)>,
     last_tray_presence: Option<TrayPresence>,
     app_icon: AppIcon,
+    dotted_app_icon: Option<Vec<u8>>,
     shown_badge: Option<Badge>,
     shown_mention_dot: bool,
+    shown_window_icon_dot: bool,
+    shown_title_count: usize,
     animations: bool,
     _activity_observation: Subscription,
     _appearance_observation: Subscription,
@@ -300,9 +303,12 @@ impl NotificationCenter {
             #[cfg(target_os = "linux")]
             desktop_avatar_cache: HashMap::new(),
             last_tray_presence,
+            dotted_app_icon: dotted_window_icon(app_icon.png()),
             app_icon,
             shown_badge: None,
             shown_mention_dot: false,
+            shown_window_icon_dot: false,
+            shown_title_count: 0,
             animations: platform::animations_enabled(),
             calls: home.clone(),
             home,
@@ -480,6 +486,7 @@ impl NotificationCenter {
         change(&mut self.settings);
         settings::save(&self.app.read(cx).store, &self.settings);
         self.show_in_tray(self.settings.show_in_tray, cx);
+        self.refresh_badge(cx);
         self.sync_tray(cx);
         if self.settings.sounds != previous {
             let updated = self.settings.sounds.clone();
@@ -2129,12 +2136,18 @@ impl NotificationCenter {
             return;
         }
         self.app_icon = icon;
-        let mention = !self.unread_mentions.is_empty();
+        self.dotted_app_icon = dotted_window_icon(icon.png());
+        let dot = self.shown_mention_dot;
         if let Some(tray) = &mut self.tray {
-            tray.set_app_icon(icon.png(), mention);
+            tray.set_app_icon(icon.png(), dot);
         }
+        let icon_bytes = if self.shown_window_icon_dot {
+            self.dotted_app_icon.as_deref().unwrap_or(icon.png())
+        } else {
+            icon.png()
+        };
         let _ = self.main_window.update(cx, |_, window, _| {
-            platform::set_window_icon(window, icon.png())
+            platform::set_window_icon(window, icon_bytes)
         });
     }
 
@@ -2143,7 +2156,7 @@ impl NotificationCenter {
             self.tray = None;
             self.last_tray_presence = None;
         } else if self.tray.is_none() && !self.demo_mode {
-            let presence = tray_presence_from(self.app.read(cx), !self.unread_mentions.is_empty());
+            let presence = tray_presence_from(self.app.read(cx), self.shown_mention_dot);
             self.tray = Tray::new(presence, self.app_icon.png(), self.waker.clone());
             self.last_tray_presence = None;
         }
@@ -2159,7 +2172,7 @@ impl NotificationCenter {
         let Some(tray) = &self.tray else {
             return;
         };
-        let presence = tray_presence_from(self.app.read(cx), !self.unread_mentions.is_empty());
+        let presence = tray_presence_from(self.app.read(cx), self.shown_mention_dot);
         if self.last_tray_presence.as_ref() == Some(&presence) {
             return;
         }
@@ -2181,7 +2194,12 @@ impl NotificationCenter {
         // The dock needs the full count even when the rendered badge stays at "9+".
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(launcher) = &self.launcher_badge {
-            launcher.set_count(count);
+            let dock_count = if self.settings.unread_indicator {
+                count
+            } else {
+                0
+            };
+            launcher.set_count(dock_count);
         }
         let still_unread: HashSet<&str> = self
             .sources
@@ -2201,8 +2219,42 @@ impl NotificationCenter {
             let withdraw = self.desktop_history.read_since(&still_unread, &showing);
             self.withdraw_desktop(withdraw);
         }
-        let badge = badge_for(count);
-        let mention_dot = !self.unread_mentions.is_empty();
+        let badge = if self.settings.unread_indicator {
+            badge_for(count)
+        } else {
+            None
+        };
+        let mention_dot = if self.settings.unread_indicator {
+            count > 0 || !self.unread_mentions.is_empty()
+        } else {
+            !self.unread_mentions.is_empty()
+        };
+        let window_icon_dot = self.settings.unread_indicator && count > 0;
+        let title_count = if self.settings.unread_in_title {
+            count
+        } else {
+            0
+        };
+        if window_icon_dot != self.shown_window_icon_dot {
+            self.shown_window_icon_dot = window_icon_dot;
+            let icon_bytes = if window_icon_dot {
+                self.dotted_app_icon
+                    .as_deref()
+                    .unwrap_or(self.app_icon.png())
+            } else {
+                self.app_icon.png()
+            };
+            let _ = self.main_window.update(cx, |_, window, _| {
+                platform::set_window_icon(window, icon_bytes)
+            });
+        }
+        if title_count != self.shown_title_count {
+            self.shown_title_count = title_count;
+            let title = window_title_for_unread(count, self.settings.unread_in_title);
+            let _ = self
+                .main_window
+                .update(cx, |_, window, _| window.set_window_title(&title));
+        }
         if badge == self.shown_badge && mention_dot == self.shown_mention_dot {
             return;
         }
@@ -2885,6 +2937,50 @@ fn demo_incoming() -> Vec<Incoming> {
     ]
 }
 
+fn window_title_for_unread(count: usize, show_in_title: bool) -> String {
+    if show_in_title && count > 0 {
+        format!("({count}) Rusty Teams")
+    } else {
+        "Rusty Teams".to_owned()
+    }
+}
+
+fn dotted_window_icon(png: &[u8]) -> Option<Vec<u8>> {
+    let mut rgba = image::load_from_memory(png).ok()?.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let size = width.min(height) as f32;
+    let radius = (size * 0.18).max(3.0);
+    let border = (size * 0.04).max(1.0);
+    let cx = width as f32 - radius - border - (size * 0.04);
+    let cy = radius + border + (size * 0.04);
+    let outer_r2 = (radius + border).powi(2);
+    let inner_r2 = radius.powi(2);
+    let min_x = (cx - radius - border).floor().max(0.0) as u32;
+    let max_x = (cx + radius + border).ceil().min((width - 1) as f32) as u32;
+    let min_y = (cy - radius - border).floor().max(0.0) as u32;
+    let max_y = (cy + radius + border).ceil().min((height - 1) as f32) as u32;
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            let d2 = dx * dx + dy * dy;
+            if d2 <= inner_r2 {
+                rgba.put_pixel(x, y, image::Rgba([0xef, 0x44, 0x44, 0xff]));
+            } else if d2 <= outer_r2 {
+                rgba.put_pixel(x, y, image::Rgba([0xff, 0xff, 0xff, 0xff]));
+            }
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some(out.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use store::{ChannelRecord, ChatRecord, SidebarTeam, TeamRecord};
@@ -2893,7 +2989,10 @@ mod tests {
 
     use gpui_kit::{WindowBackgroundAppearance, WindowKind};
 
-    use super::{Slot, WorkArea, popup_options, preview_lines, unread_conversation_ids};
+    use super::{
+        AppIcon, Slot, WorkArea, dotted_window_icon, popup_options, preview_lines,
+        unread_conversation_ids, window_title_for_unread,
+    };
     use store::Sidebar;
 
     #[test]
@@ -3097,5 +3196,21 @@ mod tests {
             let long = "Cristina: ok, thanks for the info! I think not now ".repeat(3);
             assert!(preview_lines(&long, cx) >= 2);
         });
+    }
+
+    #[test]
+    fn window_title_includes_unread_count_only_when_enabled_and_nonzero() {
+        assert_eq!(window_title_for_unread(0, true), "Rusty Teams");
+        assert_eq!(window_title_for_unread(3, true), "(3) Rusty Teams");
+        assert_eq!(window_title_for_unread(3, false), "Rusty Teams");
+    }
+
+    #[test]
+    fn dotted_window_icon_produces_valid_png_different_from_plain() {
+        let plain = AppIcon::default().png();
+        let dotted = dotted_window_icon(plain).expect("dotted icon png");
+        assert_ne!(dotted.as_slice(), plain);
+        let decoded = image::load_from_memory(&dotted).expect("valid png");
+        assert!(decoded.width() > 0 && decoded.height() > 0);
     }
 }

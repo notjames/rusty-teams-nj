@@ -233,6 +233,10 @@ settings:
     show_in_tray_detail: macOS menü çubuğunda veya sistem tepsisinde. Kapalıyken pencereyi kapatmak uygulamadan çıkar
     close_to_tray: Kapatınca uygulamayı çalışır durumda tut
     close_to_tray_detail: Başlık çubuğundaki X pencereyi tepsiye gizler
+    unread_indicator: "Bildirim alanında ve görev çubuğunda okunmamış göstergesini göster"
+    unread_indicator_detail: "Okunmamış bir ileti geldiğinde bildirim alanı ve görev çubuğu simgelerinde kırmızı nokta gösterir (kapalıyken bildirim alanında yalnızca @bahsetmeler için nokta görünür)"
+    unread_in_title: "Pencere başlığında okunmamış sayısını göster"
+    unread_in_title_detail: "Pencere başlığının başına okunmamış sayısını ekler, ör. (3) Rusty Teams"
     confirm_quit_in_call: Arama sırasında çıkmadan önce sor
     confirm_quit_in_call_detail: Çık veya pencereyi kapatma devam eden bir aramayı sonlandırmadan önce sorar
     confirm_quit_in_call_detail_macos: ⌘Q, menü çubuğundaki Çık veya pencereyi kapatma devam eden bir aramayı sonlandırmadan önce sorar

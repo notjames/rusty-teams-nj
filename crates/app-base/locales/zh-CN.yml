@@ -233,6 +233,10 @@ settings:
     show_in_tray_detail: "显示在 macOS 菜单栏或系统托盘中。不显示图标时，关闭窗口会退出应用"
     close_to_tray: "关闭窗口后让应用保持运行"
     close_to_tray_detail: 单击标题栏上的 X 时将窗口隐藏到托盘
+    unread_indicator: "在托盘和任务栏上显示未读提示"
+    unread_indicator_detail: "收到未读消息时，在托盘和任务栏图标上显示红点（关闭时托盘仅对 @提及 显示红点）"
+    unread_in_title: "在窗口标题中显示未读数量"
+    unread_in_title_detail: "在窗口标题前显示未读数量，例如 (3) Rusty Teams"
     confirm_quit_in_call: 通话期间退出前先询问
     confirm_quit_in_call_detail: 如果退出应用或关闭窗口会结束当前通话，先询问我
     confirm_quit_in_call_detail_macos: "如果按 ⌘Q、在菜单栏中选择“退出”或关闭窗口会结束当前通话，先询问我"
