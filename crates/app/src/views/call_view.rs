@@ -21,8 +21,8 @@ use super::call_control_fold::{
     leave_width,
 };
 use super::call_extras::{
-    CameraMenu, consent_overlay, consult_banner, hold_panel, recording_chip, return_button,
-    room_chip, whiteboard_stage,
+    CameraMenu, captions_chip, consent_overlay, consult_banner, hold_panel, recording_chip,
+    return_button, room_chip, whiteboard_stage,
 };
 use super::call_health::{health_banner, health_indicator};
 use super::call_layouts::stage_region;
@@ -1542,6 +1542,7 @@ pub fn render_call_view(
         )
         .children(health_indicator(model))
         .children(recording_chip(model))
+        .children(captions_chip(app, model))
         .children(lock_chip(model))
         .children(room_chip(model));
     let end_group = h_flex()
