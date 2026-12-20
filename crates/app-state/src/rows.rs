@@ -28,7 +28,7 @@ use crate::render::blocks::{Inline, strip_image_placeholders};
 use crate::render::{Block, layout_blocks, layout_message_blocks};
 use crate::translation::{TranslationContext, TranslationLine};
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 const POST_VISIBLE_REPLIES: usize = 3;
 
 pub const LOAD_OLDER_KEY: &str = "load-older";
