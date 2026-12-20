@@ -86,6 +86,26 @@ pub fn render(center: &Entity<NotificationCenter>, app: &Entity<AppState>, cx: &
                 |settings| settings.close_to_tray = !settings.close_to_tray,
             ))
         })
+        .child(settings_toggle(
+            center,
+            (
+                "settings-unread-indicator",
+                tr("settings.general.unread_indicator"),
+                tr("settings.general.unread_indicator_detail"),
+            ),
+            settings.unread_indicator,
+            |settings| settings.unread_indicator = !settings.unread_indicator,
+        ))
+        .child(settings_toggle(
+            center,
+            (
+                "settings-unread-in-title",
+                tr("settings.general.unread_in_title"),
+                tr("settings.general.unread_in_title_detail"),
+            ),
+            settings.unread_in_title,
+            |settings| settings.unread_in_title = !settings.unread_in_title,
+        ))
         .child(confirm_quit_row(app, cx))
         .child(mention_first_name_row(app, cx))
         .child(cache_refresh_interval_row(app, cx))

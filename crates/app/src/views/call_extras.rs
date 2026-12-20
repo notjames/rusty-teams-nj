@@ -57,6 +57,21 @@ pub fn recording_chip(model: &CallModel) -> Option<AnyElement> {
     )
 }
 
+/// Clickable "Turn off live captions" pill while captions are on or starting, so the
+/// state is visible from the call header without opening the organizer menu.
+pub fn captions_chip(app: &Entity<AppState>, model: &CallModel) -> Option<AnyElement> {
+    if !model.captions_on() {
+        return None;
+    }
+    let app = app.clone();
+    Some(
+        pill("call-captions-chip", tr("calls.organizer.captions_off"), false)
+            .debug_selector(|| "shell/islands/main/call-header/captions".into())
+            .on_click(move |_, _, cx| app.update(cx, |state, cx| state.toggle_call_captions(cx)))
+            .into_any_element(),
+    )
+}
+
 pub fn return_button(app: &Entity<AppState>, model: &CallModel) -> Option<AnyElement> {
     model.breakout.as_ref().filter(|room| room.main.is_some())?;
     let app = app.clone();

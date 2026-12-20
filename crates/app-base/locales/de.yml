@@ -233,6 +233,10 @@ settings:
     show_in_tray_detail: In der macOS-Menüleiste oder im Infobereich der Taskleiste. Ohne Symbol beendet das Schliessen des Fensters die App
     close_to_tray: Beim Schliessen Anwendung weiterlaufen lassen
     close_to_tray_detail: Das X in der Titelleiste blendet das Fenster ins Infobereich-Symbol aus
+    unread_indicator: "Ungelesen-Anzeige im Infobereich und in der Taskleiste anzeigen"
+    unread_indicator_detail: "Roter Punkt auf den Symbolen im Infobereich und in der Taskleiste bei jeder ungelesenen Nachricht (aus: im Infobereich nur für @Erwähnungen)"
+    unread_in_title: "Anzahl ungelesener Nachrichten im Fenstertitel anzeigen"
+    unread_in_title_detail: "Fenstertitel mit der Anzahl ungelesener Nachrichten beginnen, z. B. (3) Rusty Teams"
     confirm_quit_in_call: Vor dem Beenden im Anruf fragen
     confirm_quit_in_call_detail: "Fragt nach, bevor «Beenden» oder das Schliessen des Fensters einen laufenden Anruf beendet"
     confirm_quit_in_call_detail_macos: "Fragt nach, bevor ⌘Q, «Beenden» in der Menüleiste oder das Schliessen des Fensters einen laufenden Anruf beendet"

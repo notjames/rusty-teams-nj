@@ -54,6 +54,14 @@ fn serialize(settings: &Settings) -> String {
             settings.close_to_tray.to_string(),
         ),
         (
+            "unread_indicator".to_owned(),
+            settings.unread_indicator.to_string(),
+        ),
+        (
+            "unread_in_title".to_owned(),
+            settings.unread_in_title.to_string(),
+        ),
+        (
             "mute_in_calls".to_owned(),
             settings.mute_in_calls.to_string(),
         ),
@@ -84,6 +92,8 @@ fn parse(text: &str) -> Settings {
             "taskbar_flash" => settings.flash = flag,
             "show_in_tray" => settings.show_in_tray = flag,
             "close_to_tray" => settings.close_to_tray = flag,
+            "unread_indicator" => settings.unread_indicator = flag,
+            "unread_in_title" => settings.unread_in_title = flag,
             "mute_in_calls" => settings.mute_in_calls = flag,
             _ => set_ringtone(&mut sounds.ringtones, key, value),
         }
@@ -119,6 +129,8 @@ mod tests {
             flash: false,
             show_in_tray: false,
             close_to_tray: false,
+            unread_indicator: false,
+            unread_in_title: false,
             mute_in_calls: true,
             sounds: SoundSettings {
                 notification_sound: false,
