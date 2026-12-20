@@ -1413,6 +1413,7 @@ shortcuts:
     accept_audio_call: "Прийняти аудіовиклик"
     accept_video_call: "Прийняти відеовиклик"
     bold: "Жирний"
+    close_the_thread_side_pane: "Закрити бічну панель гілки"
     code: "Код"
     code_block: "Блок коду"
     decline_call: "Відхилити виклик"

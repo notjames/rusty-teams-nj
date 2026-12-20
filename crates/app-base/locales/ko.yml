@@ -1413,6 +1413,7 @@ shortcuts:
     accept_audio_call: "오디오 통화 수락"
     accept_video_call: "화상 통화 수락"
     bold: "굵게"
+    close_the_thread_side_pane: "스레드 측면 패널 닫기"
     code: "코드"
     code_block: "코드 블록"
     decline_call: "통화 거절"

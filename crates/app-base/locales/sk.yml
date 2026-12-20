@@ -1413,6 +1413,7 @@ shortcuts:
     accept_audio_call: "Prijať hlasový hovor"
     accept_video_call: "Prijať videohovor"
     bold: "Tučné"
+    close_the_thread_side_pane: "Zavrieť bočný panel vlákna"
     code: "Kód"
     code_block: "Blok kódu"
     decline_call: "Odmietnuť hovor"

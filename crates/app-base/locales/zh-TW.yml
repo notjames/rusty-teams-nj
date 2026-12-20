@@ -1413,6 +1413,7 @@ shortcuts:
     accept_audio_call: "接聽語音通話"
     accept_video_call: "接聽視訊通話"
     bold: "粗體"
+    close_the_thread_side_pane: "關閉討論串側邊欄"
     code: "程式碼"
     code_block: "程式碼區塊"
     decline_call: "拒絕來電"

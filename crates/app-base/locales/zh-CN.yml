@@ -1413,6 +1413,7 @@ shortcuts:
     accept_audio_call: "接听音频来电"
     accept_video_call: "接听视频来电"
     bold: "粗体"
+    close_the_thread_side_pane: "关闭话题侧边栏"
     code: "代码"
     code_block: "代码块"
     decline_call: "拒接来电"

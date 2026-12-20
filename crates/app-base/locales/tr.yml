@@ -1413,6 +1413,7 @@ shortcuts:
     accept_audio_call: Sesli aramayı kabul et
     accept_video_call: Görüntülü aramayı kabul et
     bold: Kalın
+    close_the_thread_side_pane: "Yanıt dizisi yan panelini kapat"
     code: Kod
     code_block: Kod bloğu
     decline_call: Aramayı reddet

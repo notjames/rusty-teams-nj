@@ -1413,6 +1413,7 @@ shortcuts:
     accept_audio_call: "Accepter l'appel audio"
     accept_video_call: "Accepter l'appel vidéo"
     bold: "Gras"
+    close_the_thread_side_pane: "Fermer le volet du fil de discussion"
     code: "Code"
     code_block: "Bloc de code"
     decline_call: "Refuser l'appel"
