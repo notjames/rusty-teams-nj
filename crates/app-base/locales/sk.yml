@@ -233,6 +233,10 @@ settings:
     show_in_tray_detail: "V paneli s ponukami macOS alebo v systémovej oblasti. Bez tejto možnosti zatvorenie okna ukončí aplikáciu."
     close_to_tray: "Pri zatvorení ponechať aplikáciu spustenú"
     close_to_tray_detail: Tlačidlo X v záhlaví skryje okno do systémovej oblasti
+    unread_indicator: "Zobrazovať indikátor neprečítaných na lište a v paneli úloh"
+    unread_indicator_detail: "Zobrazí červenú bodku na ikonách na lište a v paneli úloh, keď príde neprečítaná správa (vypnuté: bodka len pre @zmienky)"
+    unread_in_title: "Zobrazovať počet neprečítaných v názve okna"
+    unread_in_title_detail: "Pred názov okna pridá počet neprečítaných, napr. (3) Rusty Teams"
     confirm_quit_in_call: Pred ukončením počas hovoru sa opýtať
     confirm_quit_in_call_detail: Pred ukončením aplikácie alebo zatvorením okna, ktoré ukončí prebiehajúci hovor, sa zobrazí otázka.
     confirm_quit_in_call_detail_macos: "Pred stlačením ⌘Q, výberom položky Ukončiť v paneli s ponukami alebo zatvorením okna, ktoré ukončí prebiehajúci hovor, sa zobrazí otázka."

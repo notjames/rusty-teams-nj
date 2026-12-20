@@ -233,6 +233,10 @@ settings:
     show_in_tray_detail: "Nella barra dei menu di macOS o nell'area di notifica di sistema. Senza l'icona, chiudere la finestra chiude l'app"
     close_to_tray: "Alla chiusura, mantieni l'applicazione in esecuzione"
     close_to_tray_detail: "La X della barra del titolo nasconde la finestra nell'area di notifica"
+    unread_indicator: "Mostra indicatore di non letti nell'area di notifica e nella barra delle applicazioni"
+    unread_indicator_detail: "Mostra un punto rosso sulle icone dell'area di notifica e della barra delle applicazioni all'arrivo di un messaggio non letto (disattivato: punto solo per le @menzioni)"
+    unread_in_title: "Mostra il numero di non letti nel titolo della finestra"
+    unread_in_title_detail: "Antepone al titolo della finestra il numero di non letti, ad esempio (3) Rusty Teams"
     confirm_quit_in_call: Chiedi prima di uscire durante una chiamata
     confirm_quit_in_call_detail: Chiede conferma prima che Esci o la chiusura della finestra terminino una chiamata in corso
     confirm_quit_in_call_detail_macos: "Chiede conferma prima che ⌘Q, Esci nella barra dei menu o la chiusura della finestra terminino una chiamata in corso"
