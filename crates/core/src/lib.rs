@@ -153,9 +153,10 @@ pub use default_reactions::{
 };
 pub use download::LibraryFile;
 pub use draft::{
-    CODE_HEADER_MARK, CUSTOM_EMOJI_MARK, Draft, DraftLine, Edit, FormatState, INDENT_PIXELS,
-    LineKind, MAX_DEPTH, MAX_INDENT, Mark, MarkKind, OBJECT_MARK, PastedHtml, RULE_MARK, SizeStep,
-    TypingStyle, changed_span, has_markdown, link_url, map_offset, reverse_edits,
+    CODE_HEADER_MARK, CUSTOM_EMOJI_MARK, Draft, DraftLine, Edit, FONT_COLORS, FormatState,
+    HIGHLIGHT_COLORS, INDENT_PIXELS, LineKind, MAX_DEPTH, MAX_INDENT, Mark, MarkKind, OBJECT_MARK,
+    PastedHtml, RULE_MARK, SizeStep, TypingStyle, changed_span, has_markdown, link_url, map_offset,
+    reverse_edits,
 };
 pub use emoticon_tags::{EmoticonTag, emoticon_tags};
 pub use engine::{Delta, Me, SidebarSummary, SyncConfig, SyncEngine};
@@ -182,13 +183,13 @@ pub use markdown::{card_markdown_to_html, escape_html, markdown_to_html, plain_t
 pub use markdown_preview::{PreviewPart, markdown_preview, preview_image_url};
 pub use meeting_join::{
     ChatMeeting, MeetingCode, MeetingLink, ThreadMeeting, find_meeting_link, meeting_code_from_id,
-    MessageLinkTarget, meeting_link_in_html, parse_channel_link, parse_meeting_link,
-    parse_message_link,
+    meeting_link_in_html, parse_channel_link, parse_meeting_link,
 };
 pub use mentions::{MentionInput, apply_mentions, plain_mention_spans};
 pub use message_link::{
-    ChannelAddress, ChannelLinkInput, channel_link, channel_message_link, channel_tab_link,
-    chat_link, chat_message_link, outlook_compose_link, team_link,
+    ChannelAddress, ChannelLinkInput, MessageLinkTarget, channel_link, channel_message_link,
+    channel_tab_link, chat_link, chat_message_link, outlook_compose_link, parse_message_link,
+    team_link,
 };
 pub use message_window::{JumpPlan, WINDOW_PAGE_SIZE, WindowPage, jump_plan, without_islands};
 pub use notes_chat::{is_notes_chat, notes_chat_title};
@@ -196,9 +197,9 @@ pub use people::{MentionCandidate, PersonCandidate, PersonSource};
 pub use presence::{Activity, Availability, Presence};
 pub use preview::{
     AUDIO_PREVIEW, CARD_PREVIEW, FILE_PREVIEW, FORWARD_PREVIEW, GIF_PREVIEW, IMAGE_PREVIEW,
-    LOOP_PREVIEW, RECORDING_READY_PREVIEW, RECORDING_STARTED_PREVIEW, RECORDING_STOPPED_PREVIEW,
-    TRANSCRIPT_PREVIEW, USER_ADDED_PREVIEW, USER_JOINED_PREVIEW, VIDEO_PREVIEW, is_event_preview,
-    preview_text,
+    LOOP_PREVIEW, PreviewEmoji, RECORDING_READY_PREVIEW, RECORDING_STARTED_PREVIEW,
+    RECORDING_STOPPED_PREVIEW, TRANSCRIPT_PREVIEW, TextPreview, USER_ADDED_PREVIEW,
+    USER_JOINED_PREVIEW, VIDEO_PREVIEW, is_event_preview, preview_text, preview_with_emoji,
 };
 pub use profile::{OrgPerson, PersonProfile};
 pub use receipts::{ReceiptReader, ReceiptState};

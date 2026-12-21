@@ -1448,9 +1448,8 @@ pub fn from_teams_offer(teams_sdp: &str) -> Result<RemoteOffer> {
             .value("x-multi-stream")
             .and_then(|value| value.split(' ').next()?.parse::<usize>().ok())
             .filter(|count| *count > 1)
-            // A folded share arrives on an SSRC out of the line's range, which no browser
-            // m-line can describe, so libwebrtc drops every packet of it. One mid takes the
-            // line and signals its SSRC, the shape the sessions this client offers get.
+            // The screen line stays one line, as in the Teams web client: unfolded,
+            // it carries no remote share video.
             .filter(|_| role != LineRole::ScreenShare);
         let mids = match folded {
             Some(count) => folded_mids(&carrier, count, &taken),
@@ -2040,10 +2039,26 @@ mod tests {
         )
     }
 
+    /// The Teams web client answers the screen line as one plain line (captured 1:1 call):
+    /// it never unfolds `applicationsharing-video`, and the remote share arrives there.
+    #[test]
+    fn a_screen_share_line_stays_one_line_like_in_the_teams_web_client() {
+        let offer = folded_carrier_neighbor_taken("applicationsharing-video");
+        let remote = from_teams_offer(&offer).unwrap();
+        let share = remote
+            .lines
+            .iter()
+            .find(|line| line.role == LineRole::ScreenShare)
+            .expect("screen line");
+        assert_eq!(share.browser_mids, vec!["3".to_owned()]);
+        // Nothing to fold back, so the answer carries no `x-multi-stream` for it either.
+        assert!(remote.plan().fold_groups.is_empty());
+    }
+
     #[test]
     fn a_folded_answer_keeps_one_teams_line_when_carrier_neighbors_are_taken() {
-        // A folded screen share is taken unfolded; see a_shared_screen_takes_one_mid_*.
-        for label in ["main-video"] {
+        {
+            let label = "main-video";
             let offer = folded_carrier_neighbor_taken(label);
             let remote = from_teams_offer(&offer).unwrap();
             let folded = remote

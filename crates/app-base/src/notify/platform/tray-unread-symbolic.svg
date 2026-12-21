@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="3 4 38 38"><defs><style type="text/css" id="current-color-scheme">.ColorScheme-Text { color: #fcfcfc; }</style></defs><g class="ColorScheme-Text" fill="currentColor" fill-rule="evenodd">
-<path d="M12 8h20a6 6 0 0 1 0 12h-4v14a6 6 0 0 1-12 0V20h-4a6 6 0 0 1 0-12z"/>
-</g><g transform="translate(29.5 31.5) rotate(-18) translate(-29.5 -31.5)" fill="#0047ff" stroke="#ffffff" stroke-width="0.9" stroke-linejoin="round" stroke-linecap="round">
-<path d="M19.2 38.8 L20.6 25.0 L23.9 24.4 L26.5 32.0 L27.6 24.3 L30.7 23.8 L29.3 37.8 L26.0 38.3 L23.3 30.8 L22.2 38.4 Z"/>
-<path d="M31.6 26.8 L39.8 25.2 L39.4 28.1 L36.6 28.6 L35.8 35.1 C35.4 37.8 33.7 39.2 31.1 39.0 C29.6 38.9 28.7 38.1 28.4 36.8 L30.8 35.4 C31.0 36.1 31.4 36.4 31.9 36.3 C32.5 36.2 32.8 35.6 33.0 34.5 L33.7 29.1 L31.2 29.6 Z"/>
-</g><circle class="error" cx="35" cy="11" r="5.5" fill="#ef4444"/></svg>

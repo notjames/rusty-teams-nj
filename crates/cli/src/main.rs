@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod cache_commands;
 mod chat_commands;
 mod target;
