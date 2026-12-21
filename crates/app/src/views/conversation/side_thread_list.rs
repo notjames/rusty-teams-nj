@@ -83,12 +83,11 @@ impl Render for SideThreadList {
                 if !msg.series.has_prev && msg.call.is_none() && actions.bot.is_none() {
                     env.request_author_presence(msg, cx);
                 }
-                let state = env.app.read(cx);
                 list = list.child(render_message_row(
                     msg,
                     10_000 + i,
                     actions,
-                    &state.directory,
+                    &env.app,
                     cx,
                 ));
             }

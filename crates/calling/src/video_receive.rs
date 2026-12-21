@@ -235,6 +235,7 @@ pub struct VideoReceive {
     requester: Option<SourceRequester>,
     screen_recovery: ScreenRecovery,
     incoming_enabled: bool,
+    meeting_held: bool,
     quality: VideoQuality,
     refresh_limits: bool,
 }
@@ -252,6 +253,7 @@ impl VideoReceive {
             requester: None,
             screen_recovery: ScreenRecovery::default(),
             incoming_enabled: true,
+            meeting_held: false,
             quality: VideoQuality::default(),
             refresh_limits: false,
         }
@@ -263,6 +265,10 @@ impl VideoReceive {
 
     pub fn set_incoming_enabled(&mut self, enabled: bool) {
         self.incoming_enabled = enabled;
+    }
+
+    pub(crate) fn set_meeting_held(&mut self, held: bool) {
+        self.meeting_held = held;
     }
 
     pub fn set_video_quality(&mut self, quality: VideoQuality) -> bool {
@@ -325,6 +331,7 @@ impl VideoReceive {
         if let Some(slot) = self.table.screen.clone() {
             let wanted = roster
                 .screen_share(&self.own_mri)
+                .filter(|_| !self.meeting_held)
                 .map(|(mri, source)| Assignment {
                     mri,
                     source,
@@ -369,7 +376,7 @@ impl VideoReceive {
         let Some(requester) = requester else {
             return change;
         };
-        let candidates = if self.incoming_enabled {
+        let candidates = if self.incoming_enabled && !self.meeting_held {
             prioritize(
                 roster.video_candidates(&self.own_mri),
                 &self.history,
@@ -452,6 +459,16 @@ mod tests {
 
         let change = receive.reselect(&roster);
         assert_eq!(change.screen_sharer, Some(Some("8:orgid:b".into())));
+        assert_eq!(receive.router().key_for("11"), Some(VideoKey::Screen));
+
+        receive.set_meeting_held(true);
+        assert_eq!(receive.reselect(&roster).screen_sharer, Some(None));
+        assert_eq!(receive.router().key_for("11"), None);
+        receive.set_meeting_held(false);
+        assert_eq!(
+            receive.reselect(&roster).screen_sharer,
+            Some(Some("8:orgid:b".into()))
+        );
         assert_eq!(receive.router().key_for("11"), Some(VideoKey::Screen));
     }
 
