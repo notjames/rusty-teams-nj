@@ -361,6 +361,12 @@ impl Row {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnreadDivider {
+    Above,
+    Below,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PostRow {
     pub root: MessageRow,
@@ -368,6 +374,7 @@ pub struct PostRow {
     pub hidden_reply_count: usize,
     pub hidden_repliers: Vec<String>,
     pub is_new: bool,
+    pub unread_divider: Option<UnreadDivider>,
 }
 
 impl PostRow {
@@ -378,6 +385,7 @@ impl PostRow {
             hidden_reply_count: 0,
             hidden_repliers: Vec::new(),
             is_new: false,
+            unread_divider: None,
         }
     }
 
@@ -393,6 +401,29 @@ impl PostRow {
     pub fn hidden_replies_label(&self) -> Option<String> {
         (self.hidden_reply_count > 0)
             .then(|| replies_label(self.hidden_reply_count, &self.hidden_repliers))
+    }
+}
+
+/// Marks the single boundary post separating read posts from new posts in a channel.
+pub fn mark_channel_unread_divider(rows: &mut [Row], newest_on_top: bool) {
+    for row in rows.iter_mut() {
+        if let Row::Post(post) = row {
+            post.unread_divider = None;
+        }
+    }
+    if newest_on_top {
+        if let Some(Row::Post(post)) = rows
+            .iter_mut()
+            .rev()
+            .find(|row| matches!(row, Row::Post(post) if post.is_new))
+        {
+            post.unread_divider = Some(UnreadDivider::Below);
+        }
+    } else if let Some(Row::Post(post)) = rows
+        .iter_mut()
+        .find(|row| matches!(row, Row::Post(post) if post.is_new))
+    {
+        post.unread_divider = Some(UnreadDivider::Above);
     }
 }
 
@@ -1140,6 +1171,7 @@ fn post_row(
             .map(|reply| post_message_row(reply, context, timeline))
             .collect(),
         is_new: false,
+        unread_divider: None,
     }
 }
 
@@ -2523,6 +2555,64 @@ mod tests {
             panic!("not a post")
         };
         post
+    }
+
+    #[test]
+    fn channel_unread_divider_marks_the_boundary_post() {
+        let records = vec![
+            record_by("old", "u", 9, 0, 7),
+            record_by("fresh1", "u", 11, 0, 7),
+            record_by("fresh2", "u", 12, 0, 7),
+        ];
+        let read_until = Utc.with_ymd_and_hms(2026, 10, 7, 10, 0, 0).unwrap();
+
+        let mut oldest_first =
+            thread_list_rows(&records, &call_context(), false, ChannelPostOrder::OldestFirst);
+        for row in &mut oldest_first {
+            if let Row::Post(post) = row {
+                post.mark_new_after(read_until);
+            }
+        }
+        mark_channel_unread_divider(&mut oldest_first, false);
+        let dividers: Vec<_> = oldest_first
+            .iter()
+            .map(|row| {
+                let post = feed_post(row);
+                (post.root.key.as_str(), post.unread_divider)
+            })
+            .collect();
+        assert_eq!(
+            dividers,
+            vec![
+                ("old", None),
+                ("fresh1", Some(UnreadDivider::Above)),
+                ("fresh2", None),
+            ]
+        );
+
+        let mut newest_first =
+            thread_list_rows(&records, &call_context(), false, ChannelPostOrder::NewestFirst);
+        for row in &mut newest_first {
+            if let Row::Post(post) = row {
+                post.mark_new_after(read_until);
+            }
+        }
+        mark_channel_unread_divider(&mut newest_first, true);
+        let dividers: Vec<_> = newest_first
+            .iter()
+            .map(|row| {
+                let post = feed_post(row);
+                (post.root.key.as_str(), post.unread_divider)
+            })
+            .collect();
+        assert_eq!(
+            dividers,
+            vec![
+                ("fresh2", None),
+                ("fresh1", Some(UnreadDivider::Below)),
+                ("old", None),
+            ]
+        );
     }
 
     #[test]

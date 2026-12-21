@@ -2236,7 +2236,7 @@ impl Render for ConversationView {
                     Some(Row::Post(post)) => {
                         let actions = env.post_actions(post, window, cx);
                         let state = env.app.read(cx);
-                        if state.channel_layout
+                        let post_element = if state.channel_layout
                             == crate::chat_settings_actions::ChannelLayout::Threads
                         {
                             let root_id = post.root.key.clone();
@@ -2303,6 +2303,19 @@ impl Render for ConversationView {
                                 .into_any_element()
                         } else {
                             render_post(post, index, actions, &state.directory, cx)
+                        };
+                        match post.unread_divider {
+                            Some(crate::rows::UnreadDivider::Above) => v_flex()
+                                .w_full()
+                                .child(super::message_row::unread_divider_line())
+                                .child(post_element)
+                                .into_any_element(),
+                            Some(crate::rows::UnreadDivider::Below) => v_flex()
+                                .w_full()
+                                .child(post_element)
+                                .child(super::message_row::unread_divider_line())
+                                .into_any_element(),
+                            None => post_element,
                         }
                     }
                     Some(Row::Skeleton(skeleton)) => render_skeleton_row(skeleton, index, !comfy),

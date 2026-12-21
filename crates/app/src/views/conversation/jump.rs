@@ -29,11 +29,11 @@ impl ConversationView {
             self.leave_detached(cx);
             return;
         }
-        let last_read_index = self
-            .rows
-            .borrow()
-            .iter()
-            .position(|row| matches!(row, Row::Message(message) if message.new_marker));
+        let last_read_index = self.rows.borrow().iter().position(|row| match row {
+            Row::Message(message) => message.new_marker,
+            Row::Post(post) => post.unread_divider.is_some(),
+            _ => false,
+        });
         let (top_item, scrolled_up) = {
             let scroller = self.scroller.read(cx);
             (scroller.top_item(), scroller.is_scrolled_up())

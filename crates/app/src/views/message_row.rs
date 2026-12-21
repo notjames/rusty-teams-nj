@@ -302,6 +302,32 @@ pub(super) fn new_marker() -> Div {
     )
 }
 
+pub(super) fn unread_divider_line() -> Div {
+    let accent = theme::accent_text();
+    h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(8.))
+        .px(px(20.))
+        .mt(px(10.))
+        .mb(px(6.))
+        .child(div().flex_1().h(px(1.)).bg(accent))
+        .child(
+            div()
+                .h(px(20.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(px(10.))
+                .bg(theme::mention_background(false))
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(accent)
+                .child(tr("message_row.new")),
+        )
+        .child(div().flex_1().h(px(1.)).bg(accent))
+}
+
 pub(super) fn deleted_tombstone(index: usize, undo_delete: SharedRowAction) -> Div {
     let line =
         h_flex()
