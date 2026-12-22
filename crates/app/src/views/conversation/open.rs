@@ -899,6 +899,7 @@ impl ConversationView {
                     post.mark_new_after(read_until);
                 }
             }
+            crate::rows::mark_channel_unread_divider(&mut rows, self.feed_newest_first(cx));
         }
         if let Some(unread_id) = &first_unread {
             for row in rows.iter_mut() {
@@ -941,11 +942,11 @@ impl ConversationView {
             (top_was_loader && !newest_on_top).then_some(index)
         });
         if reset {
-            let marker_index = self
-                .rows
-                .borrow()
-                .iter()
-                .position(|row| matches!(row, Row::Message(message) if message.new_marker));
+            let marker_index = self.rows.borrow().iter().position(|row| match row {
+                Row::Message(message) => message.new_marker,
+                Row::Post(post) => post.unread_divider.is_some(),
+                _ => false,
+            });
             self.feed_at_top = true;
             self.scroller.update(cx, |scroller, cx| {
                 scroller.reset(new_len, cx);
