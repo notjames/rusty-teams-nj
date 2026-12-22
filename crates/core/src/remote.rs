@@ -1068,19 +1068,23 @@ impl Remote for Graph {
         }
     }
 
-    /// Teams names a 1:1 chat after its two members; the chat service creates it with the first message.
+    /// Teams names a 1:1 chat after its two members. An existing chat is found under either
+    /// ordering; a new one must be created on the chat service first, or the first message
+    /// has no thread to land in and every later read fails with `LocationLookupFailed`.
     async fn create_one_on_one(&self, my_user_id: &str, user_id: &str) -> Result<Chat> {
         let mut pair = [my_user_id.to_owned(), user_id.to_owned()];
         pair.sort();
         let sorted_id = format!("19:{}_{}@unq.gbl.spaces", pair[0], pair[1]);
         let reversed_id = format!("19:{}_{}@unq.gbl.spaces", pair[1], pair[0]);
         let listing = chatsvc::ChatListing::new(self.session());
-        let chat_id = if listing.conversation(&sorted_id).await.is_err()
-            && listing.conversation(&reversed_id).await.is_ok()
-        {
+        let chat_id = if listing.conversation(&sorted_id).await.is_ok() {
+            sorted_id
+        } else if listing.conversation(&reversed_id).await.is_ok() {
             reversed_id
         } else {
-            sorted_id
+            ThreadMembers::new(self.session())
+                .create_one_to_one(&pair)
+                .await?
         };
         NativeChats::new(self.session())
             .created_chat(&chat_id, "oneOnOne", None, &pair)
