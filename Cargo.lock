@@ -385,7 +385,6 @@ dependencies = [
  "sha2 0.10.9",
  "store",
  "sys-locale",
- "teams-core",
  "tempfile",
  "tokio",
  "url",

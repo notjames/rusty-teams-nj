@@ -881,6 +881,9 @@ impl ConversationView {
                 .background_spawn(async move {
                     // The regional format is per thread: without it the times fall back to 24 h.
                     app_base::format::set_date_style(date_style);
+                    teams_core::set_quote_time_format(
+                        date_style.map(|s| (s.day_month_year(), s.clock())),
+                    );
                     let built = build_rows(&plan, &loaded, &context);
                     (plan, loaded, context, built)
                 })

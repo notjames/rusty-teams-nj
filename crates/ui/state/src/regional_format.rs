@@ -51,6 +51,7 @@ impl AppState {
     pub fn apply_regional_format(&self) {
         let style = self.regional_style(&self.regional_prefs, &SystemFormat::read());
         format::set_date_style(Some(style));
+        teams_core::set_quote_time_format(Some((style.day_month_year(), style.clock())));
     }
 
     /// The mailbox language can move the first day of week and the date labels.

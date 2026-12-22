@@ -119,7 +119,6 @@ thread_local! {
 /// The regional format every label below uses; [`crate::regional::resolve`] builds it.
 pub fn set_date_style(style: Option<DateStyle>) {
     DATE_STYLE.with(|current| current.set(style));
-    teams_core::set_quote_time_format(style.map(|s| (s.day_month_year, s.clock)));
 }
 
 pub fn set_date_locale(locale: Option<&str>) {

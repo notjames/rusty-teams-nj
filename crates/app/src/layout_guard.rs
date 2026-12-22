@@ -12,13 +12,10 @@ const SCAN_ALLOWLIST: &[(&str, &str)] = &[
 
 fn source_roots() -> Vec<PathBuf> {
     let crates_directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut roots: Vec<PathBuf> = fs::read_dir(&crates_directory)
-        .expect("read crates directory")
+    let mut roots: Vec<PathBuf> = fs::read_dir(crates_directory.join("ui"))
+        .expect("read ui directory")
         .map(|entry| entry.expect("directory entry").path())
-        .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("app"))
-        })
+        .chain([crates_directory.join("app")])
         .map(|path| path.join("src"))
         .filter(|path| path.is_dir())
         .collect();
@@ -3735,7 +3732,7 @@ pub(crate) mod frames {
         let (handle, state) = mount(cx);
         let mut visual = VisualTestContext::from_window(handle, cx);
         visual.simulate_resize(size(px(1280.), px(800.)));
-        open_downloads_popover(&mut visual);
+        open_downloads_popover(&mut visual, &state);
         visual.update(|window, cx| window.render_frame(cx));
         assert!(visual.debug_bounds(DOWNLOADS_DIALOG_TAG).is_some());
         let empty = visual
@@ -3803,7 +3800,7 @@ pub(crate) mod frames {
                 }
             });
         });
-        open_downloads_popover(&mut visual);
+        open_downloads_popover(&mut visual, &state);
         visual.update(|window, cx| window.render_frame(cx));
         let dialog = visual
             .debug_bounds(DOWNLOADS_DIALOG_TAG)
@@ -3820,16 +3817,8 @@ pub(crate) mod frames {
         assert!(f32::from(close.bottom()) <= 480.);
     }
 
-    fn open_downloads_popover(visual: &mut VisualTestContext) {
-        collect(
-            visual,
-            Some(crate::views::downloads_dialog::DOWNLOADS_BUTTON_TAG),
-        );
-        let trigger = visual
-            .debug_bounds(crate::views::downloads_dialog::DOWNLOADS_BUTTON_TAG)
-            .expect("downloads button rendered");
-        visual.simulate_mouse_down(trigger.center(), MouseButton::Left, Default::default());
-        visual.simulate_mouse_up(trigger.center(), MouseButton::Left, Default::default());
+    fn open_downloads_popover(visual: &mut VisualTestContext, state: &Entity<AppState>) {
+        visual.update(|_, cx| state.update(cx, |state, cx| state.set_downloads_open(true, cx)));
         visual.run_until_parked();
     }
 
@@ -6583,7 +6572,7 @@ const OUTLINE_ALLOWLIST: &[(&str, &str, &str)] = &[
         "outlined button, not a surface",
     ),
     (
-        "settings/rows.rs",
+        "settings_rows.rs",
         "theme::border_strong()",
         "outlined button, not a surface",
     ),
