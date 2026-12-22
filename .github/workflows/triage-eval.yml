@@ -26,7 +26,7 @@ jobs:
   eval:
     name: Compare with maintainers
     # A fork's PR gets no secrets, so there is no Copilot token.
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.repository == 'danieldaeschle/rusty-teams' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     # About 40 s per issue.
     timeout-minutes: 30
