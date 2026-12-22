@@ -29,7 +29,6 @@ serde_json.workspace = true
 sha2 = "0.10"
 store.workspace = true
 sys-locale = "0.3"
-teams-core.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 url.workspace = true
