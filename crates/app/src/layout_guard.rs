@@ -181,7 +181,7 @@ pub(crate) mod frames {
         CODE_BLOCK_TAG, CODE_BODY_TAG, CODE_LINE_TAG, CODE_LINES_TAG, TABLE_SCROLL_TAG, TABLE_TAG,
     };
     use crate::reopen_view::{self, LastView};
-    use crate::settings::select_selector;
+    use app_ui_kit::settings_rows::select_selector;
     use crate::settings::{item_selector, label, label_selector, metrics};
     use crate::settings_section::SettingsSection;
     use crate::user_activity::UserInput;
@@ -6303,6 +6303,7 @@ pub(crate) mod frames {
                         .apply(CallUpdate::Cameras(vec![calling::CameraDevice {
                             key: "0".into(),
                             name: "Guard Camera".into(),
+                            dshow_alias: None,
                         }]));
                 }
                 cx.notify();
