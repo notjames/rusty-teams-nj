@@ -371,7 +371,7 @@ fn tray_bases(icon_png: &[u8]) -> Option<Vec<image::RgbaImage>> {
     Some(bases)
 }
 
-/// Every tray size with the presence dot in the bottom-right corner and an optional unread red dot
+/// Every tray size with the presence dot in the top-left corner and an optional unread red dot
 /// in the top-right corner, as ARGB32 big endian.
 fn tray_icons_with_unread(
     bases: &[image::RgbaImage],
@@ -388,7 +388,7 @@ fn tray_icons_with_unread(
         let mut with_dot = base.clone();
         let radius = size as f32 * 0.22;
         if let Some(color) = dot {
-            let center = size as f32 - radius - 0.5;
+            let center = radius + 0.5;
             paint_dot(&mut with_dot, center, center, radius, color);
         }
         if unread {
@@ -525,10 +525,10 @@ mod tests {
         assert!(tray_bases(b"not a png").is_none());
     }
 
-    /// The middle of the dot, which sits a fifth of the icon in from the bottom right corner.
+    /// The middle of the presence dot, which sits a fifth of the icon in from the top left corner.
     fn dot_pixel(icon: &Icon) -> &[u8] {
         let inset = (icon.width as f32 * 0.22).round() as usize;
-        let offset = icon.data.len() - 4 * (icon.width as usize * inset + inset);
+        let offset = 4 * (icon.width as usize * inset + inset);
         &icon.data[offset..offset + 4]
     }
 
@@ -567,9 +567,9 @@ mod tests {
         let plain = tray_icons(&bases, None);
         let busy = tray_icons(&bases, presence_dot(TrayPresenceKind::Busy));
         for (busy, plain) in busy.iter().zip(&plain) {
-            // The dot reaches a little under half the height, so the top half is the glyph alone.
-            let top_half = busy.data.len() / 2;
-            assert_eq!(busy.data[..top_half], plain.data[..top_half]);
+            // The dot reaches a little under half the height, so the bottom half is the glyph alone.
+            let bottom_half = busy.data.len() / 2;
+            assert_eq!(busy.data[bottom_half..], plain.data[bottom_half..]);
             assert_ne!(dot_pixel(busy), dot_pixel(plain));
         }
     }
