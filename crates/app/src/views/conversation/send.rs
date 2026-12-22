@@ -623,7 +623,9 @@ impl ConversationView {
         self.draft_created = chat_id.clone().map(|chat_id| (user_ids, chat_id));
         match (chat_id, error) {
             (Some(chat_id), None) => {
+                self.draft_active = false;
                 self.app.update(cx, |state, cx| {
+                    state.clear_new_chat_draft_state(cx);
                     state.reload_sidebar(cx);
                     state.select(Selection::Chat(chat_id), cx);
                 });

@@ -188,6 +188,7 @@ pub struct AppState {
     pub acked_urgent: std::collections::HashSet<String>,
     pub new_chat: bool,
     pub new_chat_people: Vec<store::MemberRecord>,
+    pub new_chat_draft: Option<crate::new_chat_draft::NewChatDraftMeta>,
     /// Group chats whose new picture is being sent: a second one waits, or the older could land last.
     pub(crate) pictures_in_flight: HashSet<String>,
     /// A resend of the outbox runs: a second Engine or PersonalSession event would send its rows again.
@@ -462,6 +463,7 @@ impl AppState {
         let recent_settings = crate::chat_settings_actions::stored_recent_settings(&store);
         let calendar_prefs = crate::call::calendar_prefs::load_calendar_prefs(&store);
         let regional_prefs = crate::regional_format::load_regional_prefs(&store);
+        let new_chat_draft = crate::new_chat_draft::load_new_chat_draft(&store);
         let mut state = AppState {
             account: Account::default(),
             database: None,
@@ -489,6 +491,7 @@ impl AppState {
             acked_urgent: Default::default(),
             new_chat: false,
             new_chat_people: Vec::new(),
+            new_chat_draft,
             pictures_in_flight: HashSet::new(),
             outbox_resending: false,
             connection: if mode.demo {
@@ -1939,6 +1942,60 @@ impl AppState {
         self.new_chat = false;
         cx.emit(AppEvent::Selection);
         cx.notify();
+    }
+
+    pub fn has_new_chat_draft(&self) -> bool {
+        self.new_chat_draft
+            .as_ref()
+            .is_some_and(|meta| !meta.is_empty())
+            || self
+                .local_previews
+                .contains_key(crate::new_chat_draft::NEW_CHAT_DRAFT_ID)
+    }
+
+    pub fn new_chat_draft_title(&self) -> String {
+        self.new_chat_draft
+            .as_ref()
+            .filter(|meta| !meta.is_empty())
+            .map(crate::new_chat_draft::NewChatDraftMeta::title)
+            .unwrap_or_else(|| app_base::ui_locale::tr("new_chat.starting_title"))
+    }
+
+    pub fn new_chat_draft_preview(&self) -> Option<&str> {
+        match self
+            .local_previews
+            .get(crate::new_chat_draft::NEW_CHAT_DRAFT_ID)
+        {
+            Some(LocalPreview::Draft(text)) if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn save_new_chat_draft_meta(
+        &mut self,
+        meta: crate::new_chat_draft::NewChatDraftMeta,
+        cx: &mut Context<Self>,
+    ) {
+        crate::new_chat_draft::save_new_chat_draft(&self.store, &meta);
+        self.new_chat_draft = (!meta.is_empty()).then_some(meta);
+        cx.notify();
+    }
+
+    pub fn clear_new_chat_draft_state(&mut self, cx: &mut Context<Self>) {
+        crate::new_chat_draft::clear_new_chat_draft(&self.store);
+        self.new_chat_draft = None;
+        self.local_previews
+            .remove(crate::new_chat_draft::NEW_CHAT_DRAFT_ID);
+        cx.notify();
+    }
+
+    pub fn discard_new_chat_draft(&mut self, cx: &mut Context<Self>) {
+        self.clear_new_chat_draft_state(cx);
+        if self.new_chat {
+            self.new_chat = false;
+            cx.emit(AppEvent::Selection);
+            cx.notify();
+        }
     }
 
     /// Opens a Teams message or channel link in the app when the conversation is known.
