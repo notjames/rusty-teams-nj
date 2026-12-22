@@ -150,8 +150,31 @@ impl ConversationView {
             self.pointer_on = PointerOn::default();
             self.sync_generation += 1;
             self.draft.update(cx, |draft, cx| draft.reset(window, cx));
-            self.composer
-                .update(cx, |composer, cx| composer.set_conversation("", window, cx));
+            let saved_draft = self.app.read(cx).new_chat_draft.clone();
+            if let Some(saved) = saved_draft {
+                let chips: Vec<Pick> = saved
+                    .people
+                    .into_iter()
+                    .map(|person| Pick {
+                        user_id: person.user_id,
+                        name: person.name,
+                        mail: person.mail,
+                        aliases: Vec::new(),
+                        organization: person.organization,
+                    })
+                    .collect();
+                self.draft.update(cx, |draft, cx| {
+                    if !chips.is_empty() {
+                        draft.set_chips(chips, cx);
+                    }
+                    if !saved.group_name.is_empty() {
+                        draft.set_group_name(&saved.group_name, window, cx);
+                    }
+                });
+            }
+            self.composer.update(cx, |composer, cx| {
+                composer.set_conversation(crate::new_chat_draft::NEW_CHAT_DRAFT_ID, window, cx)
+            });
             self.on_draft_changed(window, cx);
             self.rebuild(true, cx);
         }
@@ -179,6 +202,11 @@ impl ConversationView {
         cx.notify();
     }
     pub(super) fn leave_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft_active {
+            let meta = self.draft.read(cx).to_meta(cx);
+            self.app
+                .update(cx, |state, cx| state.save_new_chat_draft_meta(meta, cx));
+        }
         self.draft_active = false;
         self.draft_created = None;
         self.draft_error = None;
@@ -228,8 +256,14 @@ impl ConversationView {
                 }
                 None => {
                     self.composer.update(cx, |composer, cx| {
-                        composer.carry_images_into(String::new());
-                        composer.set_conversation("", window, cx);
+                        composer.carry_images_into(
+                            crate::new_chat_draft::NEW_CHAT_DRAFT_ID.to_owned(),
+                        );
+                        composer.set_conversation(
+                            crate::new_chat_draft::NEW_CHAT_DRAFT_ID,
+                            window,
+                            cx,
+                        );
                     });
                     self.current = None;
                     self.sync_generation += 1;
@@ -237,6 +271,9 @@ impl ConversationView {
                 }
             }
         }
+        let meta = self.draft.read(cx).to_meta(cx);
+        self.app
+            .update(cx, |state, cx| state.save_new_chat_draft_meta(meta, cx));
         let placeholder = {
             let draft = self.draft.read(cx);
             composer_placeholder(draft.chips(), &draft.group_name(cx))

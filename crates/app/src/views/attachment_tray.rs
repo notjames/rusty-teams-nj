@@ -65,7 +65,9 @@ pub enum Destination {
 
 impl Destination {
     pub fn of(conversation_id: Option<&str>, store: &Store) -> Self {
-        match conversation_id.filter(|id| !id.is_empty()) {
+        match conversation_id
+            .filter(|id| !id.is_empty() && *id != crate::new_chat_draft::NEW_CHAT_DRAFT_ID)
+        {
             None => Self::NewChat,
             Some(id) if store.channel(id).ok().flatten().is_some() => Self::Channel,
             Some(_) => Self::Chat,

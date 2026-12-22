@@ -458,6 +458,87 @@ impl SidebarView {
             }))
     }
 
+    fn new_chat_draft_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (has_draft, active, title, preview) = {
+            let state = self.state.read(cx);
+            (
+                state.has_new_chat_draft(),
+                state.new_chat,
+                state.new_chat_draft_title(),
+                state.new_chat_draft_preview().map(str::to_owned),
+            )
+        };
+        if !has_draft {
+            return None;
+        }
+        let subtitle = match preview {
+            Some(text) => format!("{}: {text}", tr("sidebar.quick_view.drafts")),
+            None => tr("sidebar.quick_view.drafts"),
+        };
+        Some(
+            h_flex()
+                .id("new-chat-draft-row")
+                .mx(px(8.))
+                .mb(px(4.))
+                .px(px(10.))
+                .py(px(7.))
+                .gap(px(8.))
+                .items_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .bg(if active {
+                    theme::popup_hover()
+                } else {
+                    theme::surface_raised()
+                })
+                .hover(|row| row.bg(theme::row_hover()))
+                .child(icon(IconName::Pencil, 14., theme::accent_text()))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text())
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(theme::accent_text())
+                                .child(subtitle),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("discard-new-chat-draft")
+                        .size(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|btn| btn.bg(theme::popup_hover()))
+                        .child(icon(IconName::X, 12., theme::text_muted()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.state
+                                .update(cx, |state, cx| state.discard_new_chat_draft(cx));
+                        })),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |state, cx| state.start_new_chat(cx));
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn chat_list_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.clone();
         let section_ids = self.section_ids.borrow().clone();
@@ -1080,7 +1161,8 @@ impl Render for SidebarView {
                             .child(self.filter_toggle_button(cx))
                             .child(self.new_chat_button(cx)),
                     )
-                    .child(self.filter_bar(cx)),
+                    .child(self.filter_bar(cx))
+                    .children(self.new_chat_draft_row(cx)),
             ),
             SidebarTab::Agents => Some(page_header(&self.tab.title())),
             SidebarTab::Activity | SidebarTab::Calls | SidebarTab::Calendar => None,

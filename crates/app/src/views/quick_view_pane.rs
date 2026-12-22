@@ -196,7 +196,28 @@ impl QuickViewPane {
                 today,
                 offset,
             ),
-            QuickView::Drafts => draft_rows(&state.local_previews, &state.sidebar),
+            QuickView::Drafts => {
+                let mut rows = draft_rows(&state.local_previews, &state.sidebar);
+                if state.has_new_chat_draft() {
+                    rows.insert(
+                        0,
+                        QuickRow {
+                            conversation_id: crate::new_chat_draft::NEW_CHAT_DRAFT_ID.to_owned(),
+                            message_id: None,
+                            author_id: None,
+                            author: state.new_chat_draft_title(),
+                            place: String::new(),
+                            time: String::new(),
+                            preview: state
+                                .new_chat_draft_preview()
+                                .unwrap_or_default()
+                                .to_owned(),
+                            saved: None,
+                        },
+                    );
+                }
+                rows
+            }
             QuickView::Saved => saved_rows(state.saved.items(), &state.sidebar, today, offset),
         }
     }
@@ -316,7 +337,11 @@ impl QuickViewPane {
                     ),
             )
             .children(unsave)
-            .on_click(cx.listener(move |_, _, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if conversation_id == crate::new_chat_draft::NEW_CHAT_DRAFT_ID {
+                    this.app.update(cx, |state, cx| state.start_new_chat(cx));
+                    return;
+                }
                 cx.emit(QuickViewEvent::Open {
                     conversation_id: conversation_id.clone(),
                     message_id: message_id.clone(),

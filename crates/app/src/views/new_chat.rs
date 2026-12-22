@@ -615,6 +615,28 @@ impl NewChatDraft {
         self.name.read(cx).value().trim().to_owned()
     }
 
+    pub fn set_group_name(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.name
+            .update(cx, |input, cx| input.set_value(value, window, cx));
+        cx.notify();
+    }
+
+    pub fn to_meta(&self, cx: &App) -> crate::new_chat_draft::NewChatDraftMeta {
+        crate::new_chat_draft::NewChatDraftMeta {
+            people: self
+                .chips
+                .iter()
+                .map(|chip| crate::new_chat_draft::NewChatDraftPerson {
+                    user_id: chip.user_id.clone(),
+                    name: chip.name.clone(),
+                    mail: chip.mail.clone(),
+                    organization: chip.organization.clone(),
+                })
+                .collect(),
+            group_name: self.group_name(cx),
+        }
+    }
+
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chips.clear();
         self.query
