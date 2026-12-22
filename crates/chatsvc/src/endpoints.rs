@@ -339,6 +339,7 @@ pub async fn resolve(session: &Session) -> ServiceEndpoints {
         return known.endpoints.clone();
     }
     let discovered = discover(session).await;
+    let updated = discovered.is_some();
     let mut cache = ENDPOINTS.lock().await;
     cache.retain(|_, known| !known.session.ended());
     let merged = match (discovered, cache.get(&key)) {
@@ -349,6 +350,14 @@ pub async fn resolve(session: &Session) -> ServiceEndpoints {
     };
     let retry_at = (!merged.is_complete()).then(|| Instant::now() + RETRY_AFTER_FAILURE);
     let endpoints = merged.clone().into_endpoints();
+    if updated {
+        log::info!(
+            "endpoints: resolved csa={} chatsvc={} mt={}",
+            endpoints.csa,
+            endpoints.chatsvc,
+            endpoints.middle_tier
+        );
+    }
     cache.insert(
         key,
         Known {
@@ -435,7 +444,10 @@ fn discover_from_region_gtms(gtms: &Value) -> Option<DiscoveredFields> {
     ]
     .into_iter()
     .filter_map(str_field)
-    .find_map(|raw| clean_service_url(raw, &CHATSVC_SERVICE_HOSTS))
+    .find_map(|raw| {
+        clean_service_url(raw, &CHATSVC_SERVICE_HOSTS)
+            .filter(|url| url.to_ascii_lowercase().contains("/api/csa/"))
+    })
     .map(|url| strip_suffix_ci(&url, "/api/v1/teams"))
     .map(|url| strip_suffix_ci(&url, "/api/v1"));
 
@@ -490,6 +502,8 @@ fn discover_from_region_gtms(gtms: &Value) -> Option<DiscoveredFields> {
             chatsvc
                 .as_deref()
                 .and_then(|url| extract_region_after(url, "/api/chatsvc/"))
+                // Country-level chatsvc slugs (e.g. `es`) are not valid CSA regions.
+                .filter(|region| region.len() != 2)
         })
         .or_else(|| {
             middle_tier
@@ -500,6 +514,13 @@ fn discover_from_region_gtms(gtms: &Value) -> Option<DiscoveredFields> {
             presence
                 .as_ref()
                 .and_then(|p| extract_region_after(&p.base, "/ups/"))
+                .map(|region| {
+                    if region == "noam" {
+                        "amer".to_owned()
+                    } else {
+                        region
+                    }
+                })
         });
 
     let csa = csa_direct.map(DiscoveredUrl::explicit).or_else(|| {
@@ -1080,5 +1101,43 @@ mod tests {
             merged.trouter_host.as_deref(),
             Some("go-amer.trouter.teams.microsoft.com")
         );
+    }
+
+    #[test]
+    fn ignores_a_middle_tier_url_under_a_csa_key() {
+        let gtms = json!({
+            "middleTier": "https://teams.cloud.microsoft/api/mt/part/apac-02",
+            "chatServiceAggregator": "https://teams.cloud.microsoft/api/mt/part/apac-02",
+            "chatServiceAfd": "https://teams.cloud.microsoft/api/chatsvc/apac"
+        });
+        let endpoints = from_region_gtms(&gtms).unwrap();
+        assert_eq!(endpoints.csa, "https://teams.cloud.microsoft/api/csa/apac");
+    }
+
+    #[test]
+    fn skips_two_letter_chatsvc_country_slug_when_inferring_csa() {
+        let gtms = json!({
+            "middleTier": "https://teams.cloud.microsoft/api/mt/emea",
+            "chatServiceAggregator": "https://teams.cloud.microsoft/api/mt/emea",
+            "chatServiceAfd": "https://teams.cloud.microsoft/api/chatsvc/es"
+        });
+        let endpoints = from_region_gtms(&gtms).unwrap();
+        assert_eq!(endpoints.csa, "https://teams.cloud.microsoft/api/csa/emea");
+        assert_eq!(
+            endpoints.chatsvc,
+            "https://teams.cloud.microsoft/api/chatsvc/es"
+        );
+    }
+
+    #[test]
+    fn maps_noam_presence_region_to_amer_when_inferring_csa() {
+        let gtms = json!({
+            "middleTier": "https://teams.cloud.microsoft/api/mt/part/amer-02",
+            "chatServiceAggregator": "https://teams.cloud.microsoft/api/mt/part/amer-02",
+            "presenceUPS": "https://teams.cloud.microsoft/ups/noam/",
+            "unifiedPresence": "https://noam.presence.teams.microsoft.com/"
+        });
+        let endpoints = from_region_gtms(&gtms).unwrap();
+        assert_eq!(endpoints.csa, "https://teams.cloud.microsoft/api/csa/amer");
     }
 }
