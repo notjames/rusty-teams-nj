@@ -386,7 +386,7 @@ jobs:
 
       # A pre-release (tag with a "-") publishes what was built; a rerun of the missing platform
       # adds its asset later. A stable release waits until every platform is there.
-      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         if: steps.package.outputs.publish == 'true' && (steps.package.outputs.complete == 'true' || contains(github.ref_name, '-'))
         with:
           files: release/*
