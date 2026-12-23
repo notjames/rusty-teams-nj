@@ -434,6 +434,7 @@ impl DraftLine {
 
 pub type Edit = (Range<usize>, String);
 
+mod convert;
 mod edits;
 mod html;
 mod lines;
