@@ -759,8 +759,37 @@ impl SidebarView {
         let cobalt = rgb(0x2563eb);
         let section_order = self.unified_section_order.clone();
         let mut rendered_any = false;
+        let mut conv_rendered_any = false;
+        let mut conv_list = v_flex()
+            .debug_selector(|| "inbox/conversations-group".into())
+            .mx(px(4.))
+            .mb(px(4.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme::border())
+            .gap(px(1.));
 
         for section in &section_order {
+            let skip_conv = match *section {
+                InboxSection::TeamsChannels => !show_channels_section,
+                InboxSection::DirectMessages => !show_dm_section,
+                InboxSection::Meetings => !show_meetings_section,
+                _ => false,
+            };
+            if skip_conv {
+                continue;
+            }
+            let is_conv = matches!(
+                *section,
+                InboxSection::TeamsChannels
+                    | InboxSection::DirectMessages
+                    | InboxSection::Meetings
+            );
+            if is_conv {
+                std::mem::swap(&mut list, &mut conv_list);
+                std::mem::swap(&mut rendered_any, &mut conv_rendered_any);
+            }
             match *section {
                 InboxSection::Favorites => {
                     if !show_favorites_section {
@@ -1739,10 +1768,43 @@ impl SidebarView {
             }
                 }
             }
+            if is_conv {
+                std::mem::swap(&mut list, &mut conv_list);
+                std::mem::swap(&mut rendered_any, &mut conv_rendered_any);
+            }
         }
 
-        if !rendered_any && !nothing_matches && !shown {
-            list = list.child(empty_hint("Teams, Direct, and Meetings are hidden"));
+        let toggle_label = if shown { "Hide" } else { "Show" };
+        let toggle_sidebar = sidebar_entity.clone();
+        list = list.child(
+            h_flex()
+                .w_full()
+                .px(px(10.))
+                .when(rendered_any, |el| el.mt(px(8.)))
+                .pb(px(2.))
+                .items_center()
+                .child(
+                    div()
+                        .id("inbox-conversations-toggle")
+                        .debug_selector(|| "inbox/conversations-toggle".into())
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text_muted())
+                        .hover(|el| el.bg(theme::popup_hover()).text_color(theme::text()))
+                        .child(toggle_label)
+                        .on_click(move |_, _, cx| {
+                            toggle_sidebar.update(cx, |this, cx| {
+                                this.toggle_show_conversations(cx);
+                            });
+                        }),
+                ),
+        );
+        if conv_rendered_any {
+            list = list.child(conv_list);
         }
 
         let scroll_area = div()

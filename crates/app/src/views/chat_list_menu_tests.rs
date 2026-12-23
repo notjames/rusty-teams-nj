@@ -418,3 +418,25 @@ fn a_search_without_matches_keeps_hidden_sections_hidden(cx: &mut TestAppContext
     search_list(&mut visual, "zzzz-no-such-chat");
     assert!(listed_sections(&mut visual).is_empty());
 }
+
+#[gpui_kit::test]
+fn inline_toggle_hides_and_shows_the_bordered_conversations_group(cx: &mut TestAppContext) {
+    let (mut visual, app) = shell(cx);
+    visual.simulate_resize(size(px(1280.), px(2000.)));
+    collect(&mut visual, None);
+    assert!(visual.debug_bounds("inbox/conversations-toggle").is_some());
+    assert!(visual.debug_bounds("inbox/conversations-group").is_some());
+    assert_eq!(listed_sections(&mut visual), CONVERSATION_SECTIONS);
+
+    click(&mut visual, "inbox/conversations-toggle");
+    assert!(visual.debug_bounds("inbox/conversations-group").is_none());
+    assert!(listed_sections(&mut visual).is_empty());
+    let stored = app.read_with(&visual, |state, _| {
+        state.store.meta("sidebar_show_conversations").unwrap()
+    });
+    assert_eq!(stored.as_deref(), Some("0"));
+
+    click(&mut visual, "inbox/conversations-toggle");
+    assert!(visual.debug_bounds("inbox/conversations-group").is_some());
+    assert_eq!(listed_sections(&mut visual), CONVERSATION_SECTIONS);
+}
