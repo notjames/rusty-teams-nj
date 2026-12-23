@@ -26,6 +26,7 @@ const CHAT_APPS_TIMEOUT: Duration = Duration::from_secs(3);
 const CHAT_APPS_TTL: Duration = Duration::from_secs(300);
 const CHAT_APPS_RETRY: Duration = Duration::from_secs(30);
 const GROUP_CHAT_KIND: &str = "group";
+const MEETING_CHAT_KIND: &str = "meeting";
 pub const EVERYONE_MENTION_TEXT: &str = "Everyone";
 
 // A Teams session can read channels without the separate Graph scopes for
@@ -834,7 +835,10 @@ impl<R: Remote> SyncEngine<R> {
         Ok(self
             .store
             .chat(conversation_id)?
-            .filter(|chat| chat.kind.eq_ignore_ascii_case(GROUP_CHAT_KIND))
+            .filter(|chat| {
+                chat.kind.eq_ignore_ascii_case(GROUP_CHAT_KIND)
+                    || chat.kind.eq_ignore_ascii_case(MEETING_CHAT_KIND)
+            })
             .map(|chat| MentionCandidate::Everyone { chat_id: chat.id }))
     }
 

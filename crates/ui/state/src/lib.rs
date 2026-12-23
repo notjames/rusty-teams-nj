@@ -40,6 +40,7 @@ pub mod importance;
 mod live_backoff;
 pub mod local_previews;
 pub mod manage_team;
+pub mod mention_aliases;
 pub mod message_actions;
 pub mod notice;
 pub mod notify;
