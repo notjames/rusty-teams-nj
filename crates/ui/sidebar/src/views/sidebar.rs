@@ -694,15 +694,8 @@ impl SidebarView {
                         PopupMenuItem::new("Show Teams, Direct, and Meetings")
                             .checked(show_conversations)
                             .on_click(move |_, _, cx| {
-                                let _ = show_conversations_view.update(cx, |this, cx| {
-                                    this.show_conversations = !this.show_conversations;
-                                    save_bool_meta(
-                                        &this.state.read(cx).store,
-                                        SIDEBAR_SHOW_CONVERSATIONS_META_KEY,
-                                        this.show_conversations,
-                                    );
-                                    cx.notify();
-                                });
+                                let _ = show_conversations_view
+                                    .update(cx, |this, cx| this.toggle_show_conversations(cx));
                             }),
                     )
                     .item(
@@ -789,6 +782,16 @@ impl SidebarView {
                 menu.item(new_chat_item(&state))
                     .item(new_section_item(&state, read_only))
             })
+    }
+
+    pub(super) fn toggle_show_conversations(&mut self, cx: &mut Context<Self>) {
+        self.show_conversations = !self.show_conversations;
+        save_bool_meta(
+            &self.state.read(cx).store,
+            SIDEBAR_SHOW_CONVERSATIONS_META_KEY,
+            self.show_conversations,
+        );
+        cx.notify();
     }
 
     pub fn shows_list(&self) -> bool {
