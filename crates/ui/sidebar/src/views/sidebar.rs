@@ -189,6 +189,8 @@ pub struct SidebarView {
     long_press_task: Option<Task<()>>,
     unread_first: bool,
     show_favorites: bool,
+    /// Teams, Direct and Meetings, shown or hidden together.
+    show_conversations: bool,
     sort_favorites_by_recent: bool,
     date_group_window: DateGroupWindow,
     date_group_overrides: HashMap<String, bool>,
@@ -264,6 +266,11 @@ impl SidebarView {
                 cx.notify();
             }
         });
+        let show_conversations = load_bool_meta(
+            &state.read(cx).store,
+            SIDEBAR_SHOW_CONVERSATIONS_META_KEY,
+            true,
+        );
         let (unread_first, show_favorites, sort_favorites_by_recent, date_group_window) = {
             let store = &state.read(cx).store;
             (
@@ -293,6 +300,7 @@ impl SidebarView {
             long_press_task: None,
             unread_first,
             show_favorites,
+            show_conversations,
             sort_favorites_by_recent,
             date_group_window,
             date_group_overrides: HashMap::new(),
@@ -604,6 +612,7 @@ impl SidebarView {
                 let view = cx.entity().downgrade();
                 let unread_first = self.unread_first;
                 let show_favorites = self.show_favorites;
+                let show_conversations = self.show_conversations;
                 let sort_favorites_by_recent = self.sort_favorites_by_recent;
                 let date_group_window = self.date_group_window;
                 move |menu, _, cx| {
@@ -617,6 +626,7 @@ impl SidebarView {
                         .enabled(ChatSection::MessagePreviews);
                     let unread_view = view.clone();
                     let show_fav_view = view.clone();
+                    let show_conversations_view = view.clone();
                     let fav_view = view.clone();
                     let month_view = view.clone();
                     let days_view = view.clone();
@@ -675,6 +685,21 @@ impl SidebarView {
                                         &this.state.read(cx).store,
                                         SIDEBAR_SHOW_FAVORITES_META_KEY,
                                         this.show_favorites,
+                                    );
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Show Teams, Direct, and Meetings")
+                            .checked(show_conversations)
+                            .on_click(move |_, _, cx| {
+                                let _ = show_conversations_view.update(cx, |this, cx| {
+                                    this.show_conversations = !this.show_conversations;
+                                    save_bool_meta(
+                                        &this.state.read(cx).store,
+                                        SIDEBAR_SHOW_CONVERSATIONS_META_KEY,
+                                        this.show_conversations,
                                     );
                                     cx.notify();
                                 });
@@ -1115,6 +1140,7 @@ fn parse_collapsed_teams(value: &str) -> HashSet<String> {
 
 const SIDEBAR_UNREAD_FIRST_META_KEY: &str = "sidebar_unread_first";
 const SIDEBAR_SHOW_FAVORITES_META_KEY: &str = "sidebar_show_favorites";
+const SIDEBAR_SHOW_CONVERSATIONS_META_KEY: &str = "sidebar_show_conversations";
 const SIDEBAR_SORT_FAVORITES_RECENT_META_KEY: &str = "sidebar_sort_favorites_recent";
 const SIDEBAR_DATE_GROUP_WINDOW_META_KEY: &str = "sidebar_date_group_window";
 

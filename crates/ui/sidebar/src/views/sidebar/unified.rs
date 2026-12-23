@@ -114,6 +114,11 @@ pub(super) fn load_section_order(store: &store::Store) -> Vec<InboxSection> {
     order
 }
 
+/// Teams, Direct and Meetings can be hidden together. A search still lists the ones it matches in.
+fn lists_section(shown: bool, searching: bool, has_matches: bool) -> bool {
+    shown || (searching && has_matches)
+}
+
 fn save_section_order(store: &store::Store, order: &[InboxSection]) {
     let raw: Vec<&str> = order.iter().map(|s| s.key()).collect();
     let _ = store.set_meta(SECTION_ORDER_META_KEY, &raw.join(","));
@@ -393,6 +398,7 @@ impl SidebarView {
         let menu_sidebar = sidebar.clone();
 
         v_flex()
+            .debug_selector(move || format!("inbox/section/{}", section.key()))
             .w_full()
             .child(
                 div()
@@ -707,6 +713,26 @@ impl SidebarView {
                 done_list,
             )
         };
+
+        let shown = self.show_conversations;
+        let show_channels_section = show_channels_section
+            && lists_section(
+                shown,
+                searching,
+                !teams.is_empty() || !hidden_teams.is_empty(),
+            );
+        // The Done filter lists the archive here, so it opens the section too.
+        let show_dm_section = show_done
+            || (show_dm_section
+                && lists_section(
+                    shown,
+                    searching,
+                    !dms.is_empty() || !groups.is_empty() || !done_list.is_empty(),
+                ));
+        let show_meetings_section =
+            show_meetings_section && lists_section(shown, searching, !meetings.is_empty());
+        let show_dms_bucket = show_dms_bucket && (shown || !dms.is_empty());
+        let show_groups_bucket = show_groups_bucket && (shown || !groups.is_empty());
 
         let sidebar_entity = cx.entity().clone();
         let mut list = v_flex().w_full().py(px(4.)).gap(px(1.));
@@ -1095,7 +1121,7 @@ impl SidebarView {
                     if !visible {
                         continue;
                     }
-                    let sec_expanded = !self.collapsed_unified.contains(sec_key);
+                    let sec_expanded = searching || !self.collapsed_unified.contains(sec_key);
                     let years = if self.date_group_window != DateGroupWindow::Off {
                         group_chats_by_year_month(bucket, now, self.date_group_window)
                     } else {
@@ -1713,6 +1739,10 @@ impl SidebarView {
             }
                 }
             }
+        }
+
+        if !rendered_any && !nothing_matches && !shown {
+            list = list.child(empty_hint("Teams, Direct, and Meetings are hidden"));
         }
 
         let scroll_area = div()

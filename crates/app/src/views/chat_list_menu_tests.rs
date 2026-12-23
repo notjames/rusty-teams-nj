@@ -134,6 +134,7 @@ fn the_chat_list_menu_holds_what_teams_has_there(cx: &mut TestAppContext) {
             "Show message previews",
             "Unread first",
             "Show favorites",
+            "Show Teams, Direct, and Meetings",
             "Sort favorites by recent",
             "Group by date: This month",
             "Group by date: Last 30 days",
@@ -342,4 +343,78 @@ fn a_read_only_app_marks_nothing_as_read(cx: &mut TestAppContext) {
     let before = unread_chats(&visual, &app);
     press(&mut visual, MARK_ALL_READ);
     assert_eq!(unread_chats(&visual, &app), before);
+}
+
+const CONVERSATION_SECTIONS: [&str; 3] = [
+    "inbox/section/channels",
+    "inbox/section/dms",
+    "inbox/section/meetings",
+];
+
+fn listed_sections(visual: &mut VisualTestContext) -> Vec<&'static str> {
+    CONVERSATION_SECTIONS
+        .into_iter()
+        .filter(|section| visual.debug_bounds(section).is_some())
+        .collect()
+}
+
+fn search_list(visual: &mut VisualTestContext, text: &str) {
+    visual.update(|window, cx| {
+        let root = window.root::<Root>().flatten().expect("a mounted window");
+        let shell = root.read(cx).view().clone().downcast::<AppShell>();
+        let sidebar = shell.expect("the shell is the main view").read(cx).sidebar().clone();
+        sidebar.update(cx, |sidebar, cx| sidebar.toggle_filter_box(window, cx));
+    });
+    collect(visual, None);
+    visual.simulate_input(text);
+    collect(visual, None);
+}
+
+fn title_of_kind(visual: &VisualTestContext, app: &Entity<AppState>, kind: &str) -> String {
+    app.read_with(visual, |state, _| {
+        let mut chats = state.sidebar.chats.iter();
+        let chat = chats.find(|chat| chat.kind.eq_ignore_ascii_case(kind));
+        crate::app_state::chat_title(chat.expect("a demo chat of this kind"))
+    })
+}
+
+#[gpui_kit::test]
+fn teams_direct_and_meetings_hide_and_show_together(cx: &mut TestAppContext) {
+    let (mut visual, app) = shell(cx);
+    let stored = |visual: &VisualTestContext| {
+        app.read_with(visual, |state, _| {
+            state.store.meta("sidebar_show_conversations").unwrap()
+        })
+    };
+    assert_eq!(listed_sections(&mut visual), CONVERSATION_SECTIONS);
+    open_menu(&mut visual, "chat-list-more");
+    choose(&mut visual, "Show Teams, Direct, and Meetings");
+    assert!(listed_sections(&mut visual).is_empty());
+    assert_eq!(stored(&visual).as_deref(), Some("0"));
+    open_menu(&mut visual, "chat-list-more");
+    choose(&mut visual, "Show Teams, Direct, and Meetings");
+    assert_eq!(listed_sections(&mut visual), CONVERSATION_SECTIONS);
+    assert_eq!(stored(&visual).as_deref(), Some("1"));
+}
+
+#[gpui_kit::test]
+fn a_search_shows_matches_in_their_hidden_section(cx: &mut TestAppContext) {
+    let (mut visual, app) = shell(cx);
+    let meeting = title_of_kind(&visual, &app, "meeting");
+    open_menu(&mut visual, "chat-list-more");
+    choose(&mut visual, "Show Teams, Direct, and Meetings");
+    search_list(&mut visual, &meeting);
+    assert!(listed_sections(&mut visual).contains(&"inbox/section/meetings"));
+    // Closing the search box ends the search.
+    search_list(&mut visual, "");
+    assert!(listed_sections(&mut visual).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_search_without_matches_keeps_hidden_sections_hidden(cx: &mut TestAppContext) {
+    let (mut visual, _) = shell(cx);
+    open_menu(&mut visual, "chat-list-more");
+    choose(&mut visual, "Show Teams, Direct, and Meetings");
+    search_list(&mut visual, "zzzz-no-such-chat");
+    assert!(listed_sections(&mut visual).is_empty());
 }
