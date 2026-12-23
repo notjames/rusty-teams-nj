@@ -25,7 +25,13 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, input::InlineToken, v_flex};
 use std::ops::Range;
 use store::Store;
-use teams_core::{MentionCandidate, MentionTarget, OBJECT_MARK};
+use teams_core::{MentionCandidate, MentionInput, MentionTarget, OBJECT_MARK};
+
+use state::mention_aliases::{
+    AliasTarget, load_mention_aliases, matching_aliases, normalize_alias_name,
+};
+
+const ALIAS_TAG_PREFIX: &str = "alias:";
 
 const MENTION_FIRST_NAME_KEY: &str = "mention_first_name_only";
 
@@ -501,10 +507,21 @@ impl Composer {
     pub(super) fn apply_candidates(
         &mut self,
         query: &str,
-        candidates: Vec<MentionCandidate>,
+        mut candidates: Vec<MentionCandidate>,
         keep_selection: bool,
         cx: &mut Context<Self>,
     ) {
+        let alias_rows = self.resolve_alias_candidates(query, cx);
+        if !alias_rows.is_empty() {
+            let mut merged = Vec::with_capacity(alias_rows.len() + candidates.len());
+            for row in alias_rows.into_iter().chain(candidates) {
+                let key = candidate_key(&row);
+                if !merged.iter().any(|existing| candidate_key(existing) == key) {
+                    merged.push(row);
+                }
+            }
+            candidates = merged;
+        }
         let add_someone = self.can_add_someone(cx);
         let Some(popup) = self.popup.as_mut().filter(|popup| popup.query == query) else {
             return;
@@ -545,6 +562,63 @@ impl Composer {
         }
         cx.notify();
     }
+    fn resolve_alias_candidates(&self, query: &str, cx: &App) -> Vec<MentionCandidate> {
+        let state = self.app.read(cx);
+        let aliases = load_mention_aliases(&state.store);
+        let matched = matching_aliases(&aliases, query);
+        if matched.is_empty() {
+            return Vec::new();
+        }
+        let conversation_id = self.conversation_id.as_deref();
+        let everyone = conversation_id.and_then(|id| {
+            state
+                .sidebar
+                .chats
+                .iter()
+                .find(|chat| {
+                    chat.id == id
+                        && (chat.kind.eq_ignore_ascii_case(GROUP_KIND)
+                            || chat.kind.eq_ignore_ascii_case("meeting"))
+                })
+                .map(|chat| MentionCandidate::Everyone {
+                    chat_id: chat.id.clone(),
+                })
+        });
+        let (channel, team) = conversation_id
+            .and_then(|id| {
+                state.sidebar.teams.iter().find_map(|entry| {
+                    let ch = entry.channels.iter().find(|ch| ch.id == id)?;
+                    let channel_cand = MentionCandidate::Channel {
+                        channel_id: ch.id.clone(),
+                        name: ch.name.clone(),
+                    };
+                    let team_cand = MentionCandidate::Team {
+                        team_id: entry.team.id.clone(),
+                        name: entry.team.name.clone(),
+                    };
+                    Some((Some(channel_cand), Some(team_cand)))
+                })
+            })
+            .unwrap_or((None, None));
+
+        matched
+            .into_iter()
+            .filter_map(|alias| match &alias.target {
+                AliasTarget::Everyone => everyone.clone().or_else(|| channel.clone()),
+                AliasTarget::Channel => channel.clone(),
+                AliasTarget::Team => team.clone(),
+                AliasTarget::People { members } if !members.is_empty() => {
+                    Some(MentionCandidate::Tag {
+                        tag_id: format!("{ALIAS_TAG_PREFIX}{}", normalize_alias_name(&alias.name)),
+                        name: format!("@{}", alias.name),
+                        member_count: Some(members.len() as u32),
+                    })
+                }
+                AliasTarget::People { .. } => None,
+            })
+            .collect()
+    }
+
     /// Group chats only, for their members, like "Add people" in the member list.
     fn can_add_someone(&self, cx: &App) -> bool {
         let state = self.app.read(cx);
@@ -599,6 +673,68 @@ impl Composer {
                 });
                 self.close_popup();
             }
+            cx.notify();
+            return;
+        }
+        if let MentionCandidate::Tag { tag_id, .. } = candidate
+            && let Some(alias_name) = tag_id.strip_prefix(ALIAS_TAG_PREFIX)
+        {
+            let aliases = load_mention_aliases(&self.app.read(cx).store);
+            let members = aliases
+                .into_iter()
+                .find(|alias| normalize_alias_name(&alias.name) == alias_name)
+                .and_then(|alias| match alias.target {
+                    AliasTarget::People { members } => Some(members),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            if !members.is_empty() {
+                let first_only = load_mention_first_name(&self.app.read(cx).store);
+                let mut tokens = Vec::with_capacity(members.len());
+                for member in members {
+                    self.mention_counter += 1;
+                    let token_id = format!("mention-{}-{}", self.mention_counter, member.user_id);
+                    let display = if first_only {
+                        first_name_only(&member.display_name).to_owned()
+                    } else {
+                        member.display_name.clone()
+                    };
+                    let mention = MentionInput::user(&member.user_id, &display);
+                    let label = format!("@{display}");
+                    self.mention_inputs.insert(token_id.clone(), mention);
+                    tokens.push(InlineToken::new(token_id, label).display_as_text());
+                }
+                self.input.update(cx, |state, cx| {
+                    state.unmark_text(window, cx);
+                    let mut range = popup.range;
+                    if state
+                        .value()
+                        .get(..range.start)
+                        .is_some_and(|before| before.ends_with(OBJECT_MARK))
+                    {
+                        state.apply_edits(&[(range.start..range.start, " ".into())], window, cx);
+                        range = range.start + 1..range.end + 1;
+                    }
+                    let mut iter = tokens.into_iter();
+                    if let Some(first) = iter.next()
+                        && state
+                            .replace_range_with_token(range, first, window, cx)
+                            .is_ok()
+                    {
+                        state.insert(" ", window, cx);
+                        for token in iter {
+                            let cursor = state.cursor();
+                            if state
+                                .replace_range_with_token(cursor..cursor, token, window, cx)
+                                .is_ok()
+                            {
+                                state.insert(" ", window, cx);
+                            }
+                        }
+                    }
+                });
+            }
+            self.close_popup();
             cx.notify();
             return;
         }

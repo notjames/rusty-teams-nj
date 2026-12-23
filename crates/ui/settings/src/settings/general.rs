@@ -108,6 +108,7 @@ pub fn render(center: &Entity<NotificationCenter>, app: &Entity<AppState>, cx: &
         ))
         .child(confirm_quit_row(app, cx))
         .child(mention_first_name_row(app, cx))
+        .child(mention_aliases_row(app, cx))
         .child(cache_refresh_interval_row(app, cx))
         .child(refresh_cache_on_start_row(app, cx))
         .child(ask_where_row(app, cx))
@@ -284,6 +285,113 @@ fn mention_first_name_row(app: &Entity<AppState>, cx: &App) -> Stateful<Div> {
         }
         window.refresh();
     })
+}
+
+fn mention_aliases_row(app: &Entity<AppState>, cx: &App) -> Div {
+    let store = app.read(cx).store.clone();
+    let aliases = state::mention_aliases::load_mention_aliases(&store);
+    let reset_store = store.clone();
+    let mut rows = v_flex().w_full().gap(px(6.));
+    for (index, alias) in aliases.iter().enumerate() {
+        let remove_store = store.clone();
+        let remaining: Vec<_> = aliases
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index)
+            .map(|(_, item)| item.clone())
+            .collect();
+        rows = rows.child(
+            h_flex()
+                .w_full()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .bg(theme::surface_raised())
+                .items_center()
+                .justify_between()
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text())
+                                .child(format!("@{}", alias.name)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme::text_muted())
+                                .child(format!("→ {}", alias.target.summary())),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("settings-mention-alias-remove-{index}").into(),
+                        ))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(theme::text_muted())
+                        .hover(|el| el.bg(theme::popup_hover()).text_color(theme::text()))
+                        .child("Remove")
+                        .on_click(move |_, window, _| {
+                            state::mention_aliases::save_mention_aliases(&remove_store, &remaining);
+                            window.refresh();
+                        }),
+                ),
+        );
+    }
+    v_flex()
+        .w_full()
+        .py(px(8.))
+        .gap(px(8.))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    v_flex()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::text())
+                                .child("Mention @aliases"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme::text_muted())
+                                .child("Default @here maps to @Everyone (or @Channel in channels). Stored in meta key `mention_aliases`."),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("settings-mention-aliases-reset")
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .hover(|el| el.bg(theme::popup_hover()).text_color(theme::text()))
+                        .child("Reset defaults")
+                        .on_click(move |_, window, _| {
+                            let defaults = state::mention_aliases::default_aliases();
+                            state::mention_aliases::save_mention_aliases(&reset_store, &defaults);
+                            window.refresh();
+                        }),
+                ),
+        )
+        .child(rows)
 }
 
 fn confirm_quit_row(app: &Entity<AppState>, cx: &App) -> Stateful<Div> {
