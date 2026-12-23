@@ -27,6 +27,18 @@ const COMPACT_AVATAR_SIZE: f32 = 20.;
 
 const SECTION_ORDER_META_KEY: &str = "sidebar_unified_section_order";
 
+/// Every section of the list that folds, by its key in `collapsed_unified`.
+pub(super) const SECTION_KEYS: [&str; 8] = [
+    "favorites",
+    "recent",
+    "channels",
+    "hidden-channels",
+    "dms",
+    "groups",
+    "meetings",
+    "archive",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum InboxSection {
     Favorites,
@@ -2693,6 +2705,7 @@ mod tests {
             read_from_server: false,
             unread,
             muted: false,
+            keeps_stored_time: false,
             members: Vec::new(),
             last_message_preview: None,
             last_message_sender_id: None,

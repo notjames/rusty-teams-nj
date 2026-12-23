@@ -716,11 +716,7 @@ impl<R: Remote> SyncEngine<R> {
             return self.mark_channel_read(conversation_id).await;
         }
         let now = Utc::now();
-        let last_message_at = self
-            .store
-            .chat(conversation_id)?
-            .and_then(|chat| chat.last_message_at)
-            .unwrap_or(now);
+        let last_message_at = self.store.newest_listed_at(conversation_id)?.unwrap_or(now);
         self.remote
             .set_read_horizon(
                 conversation_id,
@@ -745,19 +741,35 @@ impl<R: Remote> SyncEngine<R> {
 
     async fn mark_channel_read(&self, channel_id: &str) -> Result<()> {
         let now = Utc::now();
-        let last_message_at = self
+        let listed_at = self
             .store
             .channel(channel_id)?
-            .and_then(|channel| channel.last_message_at)
+            .and_then(|channel| channel.last_message_at);
+        // A live post is stored, and its notification shown, before the next listing moves the
+        // channel's time.
+        let last_message_at = listed_at
+            .max(self.store.newest_message_at(channel_id)?)
             .unwrap_or(now);
+        let started = std::time::Instant::now();
         self.remote
-            .set_read_horizon(
-                channel_id,
-                &chatsvc::read_horizon::read_up_to(last_message_at, now),
-            )
+            .set_read_horizon(channel_id, &read_horizon::read_up_to(last_message_at, now))
             .await?;
-        self.store.mark_channel_read(channel_id)?;
-        self.store.clear_channel_mentions(channel_id)?;
+        let accepted = std::time::Instant::now();
+        let ahead = listed_at.map_or("no listed time".to_owned(), |listed_at| {
+            let ahead_ms = (last_message_at - listed_at).num_milliseconds();
+            format!("{ahead_ms} ms ahead of the channel list")
+        });
+        log::info!(
+            "channel read mark accepted in {} ms, {ahead}",
+            accepted.duration_since(started).as_millis()
+        );
+        {
+            // Held until the store has it: a refresh with older states must not write in between.
+            let mut confirmed = self.confirmed_channel_reads.lock().unwrap();
+            confirmed.confirm(channel_id, last_message_at, accepted);
+            self.store.mark_channel_read(channel_id)?;
+            self.store.clear_channel_mentions(channel_id)?;
+        }
         let _ = self.events.send(crate::events::CoreEvent::SidebarChanged);
         Ok(())
     }
@@ -856,8 +868,7 @@ impl<R: Remote> SyncEngine<R> {
             Ok(()) => {
                 let hidden_after = self
                     .store
-                    .chat(chat_id)?
-                    .and_then(|chat| chat.last_message_at)
+                    .newest_listed_at(chat_id)?
                     .unwrap_or_else(Utc::now);
                 self.with_locally_hidden(|locally| locally.hide(chat_id, hidden_after))?;
             }
@@ -884,10 +895,7 @@ impl<R: Remote> SyncEngine<R> {
 
     /// Teams' "Remove chat history": the chat stays hidden until a message newer than the last one.
     pub async fn remove_chat_history(&self, chat_id: &str) -> Result<()> {
-        let last_message_at = self
-            .store
-            .chat(chat_id)?
-            .and_then(|chat| chat.last_message_at);
+        let last_message_at = self.store.newest_listed_at(chat_id)?;
         let cleared_until_ms = cleared_until_ms(last_message_at, Utc::now());
         match self
             .remote
