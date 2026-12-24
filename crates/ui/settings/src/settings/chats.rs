@@ -26,13 +26,16 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
     let combined = state.combined_chat_view();
     let show_chat_layout = state.mode.capabilities().teams_and_channels;
     let read_only = state.mode.read_only;
-    let muted_section = state.directory.section_settings.enabled(ChatSection::Muted);
+    let section_settings = &state.directory.section_settings;
+    let message_previews = section_settings.enabled(ChatSection::MessagePreviews);
+    let muted_section = section_settings.enabled(ChatSection::Muted);
     let settings = state.account_chat_settings();
     let markdown_mode = state.markdown_mode;
     let actions_on_right_click = state.actions_on_right_click;
     let channel_post_order = state.channel_post_order;
     let channel_layout = state.channel_layout;
     let recent = state.recent_settings;
+    let previews_app = app.clone();
     let (section_app, markdown_app, receipts_app, actions_app) =
         (app.clone(), app.clone(), app.clone(), app.clone());
     let (recent_toggle_app, recent_dm_app, recent_group_app, recent_mtg_app, recent_chan_app) = (
@@ -117,6 +120,20 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
                 ),
             ))
         })
+        .child(
+            toggle_row(
+                "settings-message-previews",
+                tr("sidebar.show_message_previews"),
+                tr("settings.chats.read_from_account"),
+                theme::text_muted(),
+                message_previews,
+            )
+            .on_click(move |_, _, cx| {
+                previews_app.update(cx, |state, cx| {
+                    state.set_chat_section(ChatSection::MessagePreviews, !message_previews, cx)
+                })
+            }),
+        )
         .child(
             toggle_row(
                 "settings-muted-section",

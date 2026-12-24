@@ -40,6 +40,7 @@ pub mod importance;
 mod live_backoff;
 pub mod local_previews;
 pub mod manage_team;
+pub mod mention_aliases;
 pub mod message_actions;
 pub mod notice;
 pub mod notify;
@@ -50,7 +51,7 @@ pub mod outgoing;
 pub mod own_status;
 pub mod pending_rows;
 pub mod people;
-mod personal_sync;
+pub mod personal_sync;
 pub mod post_follow;
 pub mod presence_follow;
 pub mod presence_link;
@@ -86,6 +87,7 @@ pub mod urgent_ack;
 mod warm_chats;
 #[cfg(windows)]
 pub mod webview_sign_in;
+pub mod work_sign_out;
 
 use app_base::{
     avatar_image, diagnostics, downloads, format, regional, runtime, schedule_time, support,
