@@ -444,9 +444,11 @@ fn discover_from_region_gtms(gtms: &Value) -> Option<DiscoveredFields> {
     ]
     .into_iter()
     .filter_map(str_field)
+    // Some tenants list a middle-tier URL (`/api/mt/part/<region>-NN/...`) under these keys;
+    // CSA requests sent there answer 404, so only a real CSA path counts.
     .find_map(|raw| {
         clean_service_url(raw, &CHATSVC_SERVICE_HOSTS)
-            .filter(|url| url.to_ascii_lowercase().contains("/api/csa/"))
+            .filter(|url| extract_region_after(url, "/api/csa/").is_some())
     })
     .map(|url| strip_suffix_ci(&url, "/api/v1/teams"))
     .map(|url| strip_suffix_ci(&url, "/api/v1"));
@@ -502,7 +504,7 @@ fn discover_from_region_gtms(gtms: &Value) -> Option<DiscoveredFields> {
             chatsvc
                 .as_deref()
                 .and_then(|url| extract_region_after(url, "/api/chatsvc/"))
-                // Country-level chatsvc slugs (e.g. `es`) are not valid CSA regions.
+                // Chatsvc also has country regions such as `es`; CSA answered 401 for that one.
                 .filter(|region| region.len() != 2)
         })
         .or_else(|| {
@@ -514,12 +516,10 @@ fn discover_from_region_gtms(gtms: &Value) -> Option<DiscoveredFields> {
             presence
                 .as_ref()
                 .and_then(|p| extract_region_after(&p.base, "/ups/"))
-                .map(|region| {
-                    if region == "noam" {
-                        "amer".to_owned()
-                    } else {
-                        region
-                    }
+                // Presence calls the Americas `noam`, the other services `amer`.
+                .map(|region| match region.as_str() {
+                    "noam" => "amer".to_owned(),
+                    _ => region,
                 })
         });
 
@@ -823,6 +823,48 @@ mod tests {
     }
 
     #[test]
+    fn ignores_a_middle_tier_url_under_a_csa_key() {
+        let gtms = json!({
+            "teamsAndChannelsService": "https://teams.cloud.microsoft/api/mt/part/apac-02/beta/teams",
+            "middleTier": "https://teams.cloud.microsoft/api/mt/part/apac-02",
+            "chatService": "https://teams.cloud.microsoft/api/chatsvc/apac/v1",
+            "presenceUPS": "https://teams.cloud.microsoft/ups/apac/",
+            "unifiedPresence": "https://presence.teams.microsoft.com/"
+        });
+        let endpoints = from_region_gtms(&gtms).unwrap();
+        assert_eq!(endpoints.csa, "https://teams.cloud.microsoft/api/csa/apac");
+    }
+
+    #[test]
+    fn a_country_chatsvc_region_does_not_become_the_csa_region() {
+        let gtms = json!({
+            "chatServiceAggregator": "https://teams.cloud.microsoft/api/mt/part/emea-02/beta/teams",
+            "middleTier": "https://teams.cloud.microsoft/api/mt/emea",
+            "chatServiceAfd": "https://teams.cloud.microsoft/api/chatsvc/es"
+        });
+        let endpoints = from_region_gtms(&gtms).unwrap();
+        assert_eq!(endpoints.csa, "https://teams.cloud.microsoft/api/csa/emea");
+        assert_eq!(endpoints.nss, "https://teams.cloud.microsoft/api/nss/emea");
+        assert_eq!(
+            endpoints.chatsvc,
+            "https://teams.cloud.microsoft/api/chatsvc/es"
+        );
+    }
+
+    #[test]
+    fn a_country_chatsvc_region_in_the_americas_infers_amer() {
+        let gtms = json!({
+            "chatServiceAggregator": "https://teams.cloud.microsoft/api/mt/part/amer-02/beta/teams",
+            "middleTier": "https://teams.cloud.microsoft/api/mt/part/amer-02",
+            "chatServiceAfd": "https://teams.cloud.microsoft/api/chatsvc/ca",
+            "presenceUPS": "https://teams.cloud.microsoft/ups/noam/",
+            "unifiedPresence": "https://noam.presence.teams.microsoft.com/"
+        });
+        let endpoints = from_region_gtms(&gtms).unwrap();
+        assert_eq!(endpoints.csa, "https://teams.cloud.microsoft/api/csa/amer");
+    }
+
+    #[test]
     fn derives_gcc_csa_from_presence_and_mt_when_csa_key_is_absent() {
         let gtms = json!({
             "middleTier": "https://teams.cloud.microsoft/api/mt/part/usgov-01",
@@ -1103,41 +1145,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ignores_a_middle_tier_url_under_a_csa_key() {
-        let gtms = json!({
-            "middleTier": "https://teams.cloud.microsoft/api/mt/part/apac-02",
-            "chatServiceAggregator": "https://teams.cloud.microsoft/api/mt/part/apac-02",
-            "chatServiceAfd": "https://teams.cloud.microsoft/api/chatsvc/apac"
-        });
-        let endpoints = from_region_gtms(&gtms).unwrap();
-        assert_eq!(endpoints.csa, "https://teams.cloud.microsoft/api/csa/apac");
-    }
-
-    #[test]
-    fn skips_two_letter_chatsvc_country_slug_when_inferring_csa() {
-        let gtms = json!({
-            "middleTier": "https://teams.cloud.microsoft/api/mt/emea",
-            "chatServiceAggregator": "https://teams.cloud.microsoft/api/mt/emea",
-            "chatServiceAfd": "https://teams.cloud.microsoft/api/chatsvc/es"
-        });
-        let endpoints = from_region_gtms(&gtms).unwrap();
-        assert_eq!(endpoints.csa, "https://teams.cloud.microsoft/api/csa/emea");
-        assert_eq!(
-            endpoints.chatsvc,
-            "https://teams.cloud.microsoft/api/chatsvc/es"
-        );
-    }
-
-    #[test]
-    fn maps_noam_presence_region_to_amer_when_inferring_csa() {
-        let gtms = json!({
-            "middleTier": "https://teams.cloud.microsoft/api/mt/part/amer-02",
-            "chatServiceAggregator": "https://teams.cloud.microsoft/api/mt/part/amer-02",
-            "presenceUPS": "https://teams.cloud.microsoft/ups/noam/",
-            "unifiedPresence": "https://noam.presence.teams.microsoft.com/"
-        });
-        let endpoints = from_region_gtms(&gtms).unwrap();
-        assert_eq!(endpoints.csa, "https://teams.cloud.microsoft/api/csa/amer");
-    }
 }

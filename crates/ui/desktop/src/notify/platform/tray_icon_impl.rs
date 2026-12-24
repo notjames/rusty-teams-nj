@@ -217,14 +217,14 @@ impl Tray {
             let event = match event {
                 TrayEvent::Menu(event) => event,
                 TrayEvent::LeftClick => {
-                    commands.push(TrayCommand::Toggle);
+                    commands.push(TrayCommand::Open(None));
                     continue;
                 }
             };
             let id = event.id.0.as_str();
             let command = match id {
-                ID_OPEN => TrayCommand::Open,
-                ID_NOTIFICATIONS => TrayCommand::Notifications,
+                ID_OPEN => TrayCommand::Open(None),
+                ID_NOTIFICATIONS => TrayCommand::Notifications(None),
                 ID_QUIT => TrayCommand::Quit,
                 ID_RESET_STATUS => TrayCommand::ResetStatus,
                 other => {

@@ -27,6 +27,18 @@ const COMPACT_AVATAR_SIZE: f32 = 20.;
 
 const SECTION_ORDER_META_KEY: &str = "sidebar_unified_section_order";
 
+/// Every section of the list that folds, by its key in `collapsed_unified`.
+pub(super) const SECTION_KEYS: [&str; 8] = [
+    "favorites",
+    "recent",
+    "channels",
+    "hidden-channels",
+    "dms",
+    "groups",
+    "meetings",
+    "archive",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum InboxSection {
     Favorites,
@@ -100,6 +112,11 @@ pub(super) fn load_section_order(store: &store::Store) -> Vec<InboxSection> {
         }
     }
     order
+}
+
+/// Teams, Direct and Meetings can be hidden together. A search still lists the ones it matches in.
+fn lists_section(shown: bool, searching: bool, has_matches: bool) -> bool {
+    shown || (searching && has_matches)
 }
 
 fn save_section_order(store: &store::Store, order: &[InboxSection]) {
@@ -381,6 +398,7 @@ impl SidebarView {
         let menu_sidebar = sidebar.clone();
 
         v_flex()
+            .debug_selector(move || format!("inbox/section/{}", section.key()))
             .w_full()
             .child(
                 div()
@@ -696,6 +714,26 @@ impl SidebarView {
             )
         };
 
+        let shown = self.show_conversations;
+        let show_channels_section = show_channels_section
+            && lists_section(
+                shown,
+                searching,
+                !teams.is_empty() || !hidden_teams.is_empty(),
+            );
+        // The Done filter lists the archive here, so it opens the section too.
+        let show_dm_section = show_done
+            || (show_dm_section
+                && lists_section(
+                    shown,
+                    searching,
+                    !dms.is_empty() || !groups.is_empty() || !done_list.is_empty(),
+                ));
+        let show_meetings_section =
+            show_meetings_section && lists_section(shown, searching, !meetings.is_empty());
+        let show_dms_bucket = show_dms_bucket && (shown || !dms.is_empty());
+        let show_groups_bucket = show_groups_bucket && (shown || !groups.is_empty());
+
         let sidebar_entity = cx.entity().clone();
         let mut list = v_flex().w_full().py(px(4.)).gap(px(1.));
         let filter_non_default = searching
@@ -721,8 +759,37 @@ impl SidebarView {
         let cobalt = rgb(0x2563eb);
         let section_order = self.unified_section_order.clone();
         let mut rendered_any = false;
+        let mut conv_rendered_any = false;
+        let mut conv_list = v_flex()
+            .debug_selector(|| "inbox/conversations-group".into())
+            .mx(px(4.))
+            .mb(px(4.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme::border())
+            .gap(px(1.));
 
         for section in &section_order {
+            let skip_conv = match *section {
+                InboxSection::TeamsChannels => !show_channels_section,
+                InboxSection::DirectMessages => !show_dm_section,
+                InboxSection::Meetings => !show_meetings_section,
+                _ => false,
+            };
+            if skip_conv {
+                continue;
+            }
+            let is_conv = matches!(
+                *section,
+                InboxSection::TeamsChannels
+                    | InboxSection::DirectMessages
+                    | InboxSection::Meetings
+            );
+            if is_conv {
+                std::mem::swap(&mut list, &mut conv_list);
+                std::mem::swap(&mut rendered_any, &mut conv_rendered_any);
+            }
             match *section {
                 InboxSection::Favorites => {
                     if !show_favorites_section {
@@ -1083,7 +1150,7 @@ impl SidebarView {
                     if !visible {
                         continue;
                     }
-                    let sec_expanded = !self.collapsed_unified.contains(sec_key);
+                    let sec_expanded = searching || !self.collapsed_unified.contains(sec_key);
                     let years = if self.date_group_window != DateGroupWindow::Off {
                         group_chats_by_year_month(bucket, now, self.date_group_window)
                     } else {
@@ -1701,6 +1768,43 @@ impl SidebarView {
             }
                 }
             }
+            if is_conv {
+                std::mem::swap(&mut list, &mut conv_list);
+                std::mem::swap(&mut rendered_any, &mut conv_rendered_any);
+            }
+        }
+
+        let toggle_label = if shown { "Hide" } else { "Show" };
+        let toggle_sidebar = sidebar_entity.clone();
+        list = list.child(
+            h_flex()
+                .w_full()
+                .px(px(10.))
+                .when(rendered_any, |el| el.mt(px(8.)))
+                .pb(px(2.))
+                .items_center()
+                .child(
+                    div()
+                        .id("inbox-conversations-toggle")
+                        .debug_selector(|| "inbox/conversations-toggle".into())
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text_muted())
+                        .hover(|el| el.bg(theme::popup_hover()).text_color(theme::text()))
+                        .child(toggle_label)
+                        .on_click(move |_, _, cx| {
+                            toggle_sidebar.update(cx, |this, cx| {
+                                this.toggle_show_conversations(cx);
+                            });
+                        }),
+                ),
+        );
+        if conv_rendered_any {
+            list = list.child(conv_list);
         }
 
         let scroll_area = div()
@@ -2693,6 +2797,7 @@ mod tests {
             read_from_server: false,
             unread,
             muted: false,
+            keeps_stored_time: false,
             members: Vec::new(),
             last_message_preview: None,
             last_message_sender_id: None,
