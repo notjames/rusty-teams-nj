@@ -256,7 +256,7 @@ pub fn render(
         .child(control_row(
             manage_status_notifications(),
             status_notifications_description(),
-            div(),
+            followed_empty_hint(app.read(cx).followed_presence.is_empty()),
         ))
         .children(followed_rows(app, cx))
         .child(weekly_pause(app, calendar, cx))
@@ -374,6 +374,16 @@ fn pause_time(app: &Entity<AppState>, pause: WeeklyPause, start: bool) -> impl I
         })
         .collect();
     select(id, clock_label(&current), false, choices)
+}
+
+fn followed_empty_hint(empty: bool) -> Div {
+    match empty {
+        true => div()
+            .text_size(px(12.))
+            .text_color(theme::text_muted())
+            .child("Nobody tracked yet..."),
+        false => div(),
+    }
 }
 
 fn followed_rows(app: &Entity<AppState>, cx: &App) -> Vec<Div> {
