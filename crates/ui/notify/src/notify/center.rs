@@ -2209,7 +2209,7 @@ impl NotificationCenter {
         for command in commands {
             match command {
                 TrayCommand::Toggle => self.toggle_main_window(cx),
-                TrayCommand::Open => self.raise_main_window(cx),
+                TrayCommand::Open(token) => self.raise_main_window_for_launch(token, cx),
                 TrayCommand::SetStatus(kind) => {
                     let forced = ForcedAvailability {
                         kind,
@@ -2243,8 +2243,8 @@ impl NotificationCenter {
                         .update(cx, |state, cx| state.set_own_availability(None, cx));
                     self.sync_tray(cx);
                 }
-                TrayCommand::Notifications => {
-                    self.raise_main_window(cx);
+                TrayCommand::Notifications(token) => {
+                    self.raise_main_window_for_launch(token, cx);
                     self.app.update(cx, |state, cx| {
                         state.open_settings(SettingsSection::Notifications, cx)
                     });
@@ -3144,9 +3144,9 @@ fn demo_incoming() -> Vec<Incoming> {
 
 fn window_title_for_unread(count: usize, show_in_title: bool) -> String {
     if show_in_title && count > 0 {
-        format!("({count}) Rusty Teams")
+        format!("({count}) {}", app_base::APP_NAME)
     } else {
-        "Rusty Teams".to_owned()
+        app_base::APP_NAME.to_owned()
     }
 }
 
@@ -3405,9 +3405,9 @@ mod tests {
 
     #[test]
     fn window_title_includes_unread_count_only_when_enabled_and_nonzero() {
-        assert_eq!(window_title_for_unread(0, true), "Rusty Teams");
-        assert_eq!(window_title_for_unread(3, true), "(3) Rusty Teams");
-        assert_eq!(window_title_for_unread(3, false), "Rusty Teams");
+        assert_eq!(window_title_for_unread(0, true), "Rusty Teams NJ");
+        assert_eq!(window_title_for_unread(3, true), "(3) Rusty Teams NJ");
+        assert_eq!(window_title_for_unread(3, false), "Rusty Teams NJ");
     }
 
     #[test]

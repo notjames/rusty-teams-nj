@@ -76,14 +76,14 @@ pub struct ShareGeometry {
     pub work: WorkArea,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayCommand {
     Toggle,
-    Open,
+    Open(Option<String>),
     SetStatus(chatsvc::ForcedKind),
     SetStatusDuration(crate::status_choice::StatusDuration),
     ResetStatus,
-    Notifications,
+    Notifications(Option<String>),
     Quit,
 }
 

@@ -175,14 +175,16 @@ impl ksni::Tray for Item {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        self.send(TrayCommand::Toggle);
+        self.send(TrayCommand::Open(xdg_activation_token()));
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         vec![
             StandardItem {
                 label: menu_label(&self.labels.open),
-                activate: Box::new(|item: &mut Self| item.send(TrayCommand::Open)),
+                activate: Box::new(|item: &mut Self| {
+                    item.send(TrayCommand::Open(xdg_activation_token()))
+                }),
                 ..Default::default()
             }
             .into(),
@@ -190,7 +192,9 @@ impl ksni::Tray for Item {
             status_submenu(self),
             StandardItem {
                 label: menu_label(&self.labels.notifications),
-                activate: Box::new(|item: &mut Self| item.send(TrayCommand::Notifications)),
+                activate: Box::new(|item: &mut Self| {
+                    item.send(TrayCommand::Notifications(xdg_activation_token()))
+                }),
                 ..Default::default()
             }
             .into(),
@@ -204,6 +208,16 @@ impl ksni::Tray for Item {
             .into(),
         ]
     }
+}
+
+/// Reads the XDG activation token provided by the tray host so Wayland compositors
+/// allow raising the window on click. KDE Plasma may deliver the token slightly after
+/// the tray event, so retry once after 1 ms when absent.
+fn xdg_activation_token() -> Option<String> {
+    ksni::current_xdg_activation_token().or_else(|| {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        ksni::current_xdg_activation_token()
+    })
 }
 
 pub struct Tray {
