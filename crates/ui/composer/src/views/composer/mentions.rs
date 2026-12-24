@@ -48,14 +48,6 @@ pub(crate) fn save_mention_first_name(store: &Store, first_name_only: bool) {
     }
 }
 
-/// Drops the trailing whitespace-separated word of a person's name ("Jim Conner" -> "Jim").
-pub(crate) fn trim_last_name(name: &str) -> Option<&str> {
-    let trimmed = name.trim_end();
-    let split = trimmed.rfind(char::is_whitespace)?;
-    let prefix = trimmed[..split].trim_end();
-    (!prefix.is_empty()).then_some(prefix)
-}
-
 /// Keeps only the first whitespace-separated word of a person's name.
 pub(crate) fn first_name_only(name: &str) -> &str {
     name.split_whitespace().next().unwrap_or(name)
@@ -778,47 +770,6 @@ impl Composer {
         });
         self.close_popup();
         cx.notify();
-    }
-    /// Backspace right after a person's `@First Last` mention trims the last name
-    /// while keeping the mention intact, matching Teams.
-    pub(super) fn shorten_mention_on_backspace(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let target = {
-            let state = self.input.read(cx);
-            if !state.selected_range().is_empty() {
-                return false;
-            }
-            let cursor = state.cursor();
-            state
-                .tokens()
-                .iter()
-                .find(|span| span.range().end == cursor)
-                .and_then(|span| {
-                    let id = span.token().id().to_string();
-                    let mention = self.mention_inputs.get(&id)?;
-                    if !matches!(mention.target, MentionTarget::User { .. }) {
-                        return None;
-                    }
-                    let shorter = trim_last_name(&mention.text)?.to_owned();
-                    Some((span.range().clone(), id, shorter))
-                })
-        };
-        let Some((range, token_id, shorter)) = target else {
-            return false;
-        };
-        if let Some(mention) = self.mention_inputs.get_mut(&token_id) {
-            mention.text = shorter.clone();
-        }
-        let label = format!("@{shorter}");
-        self.input.update(cx, |state, cx| {
-            let token = InlineToken::new(token_id, label);
-            let _ = state.replace_range_with_token(range, token, window, cx);
-        });
-        cx.notify();
-        true
     }
 
     pub(super) fn render_popup(

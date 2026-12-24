@@ -240,6 +240,10 @@ settings:
     show_in_tray_detail: "في شريط قائمة macOS أو صينية النظام. بدونه، إغلاق النافذة ينهي التطبيق"
     close_to_tray: "عند الإغلاق، إبقاء التطبيق قيد التشغيل"
     close_to_tray_detail: زر X في شريط العنوان يخفي النافذة في صينية النظام
+    unread_indicator: "إظهار مؤشر الرسائل غير المقروءة في علبة النظام وشريط المهام"
+    unread_indicator_detail: "إظهار نقطة حمراء على أيقونتي علبة النظام وشريط المهام عند وصول أي رسالة غير مقروءة (عند الإيقاف تظهر النقطة في علبة النظام للإشارات @ فقط)"
+    unread_in_title: "إظهار عدد الرسائل غير المقروءة في عنوان النافذة"
+    unread_in_title_detail: "إضافة عدد الرسائل غير المقروءة قبل عنوان النافذة، مثل (3) Rusty Teams"
     confirm_quit_in_call: اسأل قبل الخروج أثناء مكالمة
     confirm_quit_in_call_detail: "يسأل قبل أن يُنهي الخروج أو إغلاق النافذة مكالمةً جارية"
     confirm_quit_in_call_detail_macos: "يسأل قبل أن يُنهي ⌘Q أو «إنهاء» في شريط القائمة أو إغلاق النافذة مكالمةً جارية"
@@ -450,6 +454,7 @@ settings:
 rail:
   activity: النشاط
   chat: المحادثات
+  inbox: "البريد الوارد"
   chat_short: محادثات
   teams: الفرق
   calendar: التقويم
@@ -1485,6 +1490,7 @@ shortcuts:
     accept_audio_call: "قبول مكالمة صوتية"
     accept_video_call: "قبول مكالمة فيديو"
     bold: "عريض"
+    close_the_thread_side_pane: "إغلاق اللوحة الجانبية لسلسلة المحادثات"
     code: "كود"
     code_block: "كتلة كود"
     decline_call: "رفض المكالمة"
@@ -1538,6 +1544,7 @@ shortcuts:
     reply_to_the_last_message: "الرد على آخر رسالة"
     reply_to_the_message_under_the_pointer: "الرد على الرسالة تحت المؤشر"
     reset_zoom_level: "إعادة تعيين مستوى التكبير"
+    quit: "إنهاء"
     reset_zoom_on_shared_content: "إعادة تعيين التكبير على المحتوى المشارك"
     schedule_send: "جدولة الإرسال"
     search_and_switch_chats: "البحث وتبديل المحادثات"
@@ -2418,6 +2425,8 @@ attachments:
   limit_many: "حتى %{max} مرفقات لكل رسالة. لم تتم إضافة %{dropped} ملفات."
   limit_one: "حتى %{max} مرفقات لكل رسالة. لم تتم إضافة ملف واحد."
   loading_image: "جارٍ تحميل الصورة"
+  image_unavailable: "الصورة غير متوفرة"
+  click_to_retry: "انقر لإعادة المحاولة"
   not_shared: "منظمتك لا تسمح بالمشاركة مع هذه الدردشة. قد يحتاج الأشخاص إلى طلب الوصول."
   files_external: "لا يمكن إرسال الملفات في الدردشات مع أشخاص خارج منظمتك."
   read_failed: "تعذر قراءة %{name}."

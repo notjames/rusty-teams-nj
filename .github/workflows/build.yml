@@ -410,8 +410,9 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
 
       # Points the Homebrew cask (Casks/rusty-teams.rb) at a stable release. Never moves it back.
+      # Upstream only: the cask downloads from upstream's releases, and a fork has other checksums.
       - name: Update Homebrew cask
-        if: steps.package.outputs.publish == 'true' && !contains(github.ref_name, '-')
+        if: github.repository == 'danieldaeschle/rusty-teams' && steps.package.outputs.publish == 'true' && !contains(github.ref_name, '-')
         env:
           TAG: ${{ github.ref_name }}
         run: |

@@ -145,7 +145,7 @@ jobs:
           echo "CALLING_ONNXRUNTIME_SO=$so" >> "$GITHUB_ENV"
 
       - name: Tests
-        run: cargo test
+        run: cargo test --no-fail-fast
 
   windows:
     name: Windows

@@ -6880,6 +6880,11 @@ const OUTLINE_ALLOWLIST: &[(&str, &str, &str)] = &[
     ),
     ("settings_controls.rs", "if invalid", "input field"),
     (
+        "views/sidebar/unified.rs",
+        "theme::border()",
+        "requested faint frame around the Inbox sections that Show/Hide toggles together",
+    ),
+    (
         "views/sidebar/chat_filter_bar.rs",
         "theme::border()",
         "disabled filter pill, not a surface",
