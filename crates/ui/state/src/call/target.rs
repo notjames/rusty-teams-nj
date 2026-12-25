@@ -54,11 +54,26 @@ pub fn is_organizer(meeting: &LiveMeeting, me: Option<&Person>) -> bool {
     me.is_some_and(|me| organized_by(meeting, &me.user_id))
 }
 
+/// Whether two user ids name the same person: a bare id and the same id as an
+/// `8:orgid:` MRI name one user, as do ids that differ only in case.
+pub(super) fn same_user_id(left: &str, right: &str) -> bool {
+    bare_user_id(left).eq_ignore_ascii_case(bare_user_id(right))
+}
+
+fn bare_user_id(id: &str) -> &str {
+    let trimmed = id.trim();
+    trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ORGID_PREFIX))
+        .then(|| &trimmed[8..])
+        .unwrap_or(trimmed)
+}
+
 /// Whether `organizer_id` organizes the running meeting. A meeting without a known organizer
 /// belongs to nobody.
 pub fn organized_by(meeting: &LiveMeeting, organizer_id: &str) -> bool {
     meeting.organizer_id.as_deref().is_some_and(|organizer| {
-        !organizer.is_empty() && organizer.eq_ignore_ascii_case(organizer_id)
+        !organizer.trim().is_empty() && same_user_id(organizer, organizer_id)
     })
 }
 
@@ -180,6 +195,11 @@ mod tests {
             passcode: None,
         };
         assert!(is_organizer(&meeting, Some(&me())));
+        let mri = LiveMeeting {
+            organizer_id: Some("8:orgid:me-id".into()),
+            ..meeting.clone()
+        };
+        assert!(is_organizer(&mri, Some(&me())));
         let other = LiveMeeting {
             organizer_id: Some("someone".into()),
             ..meeting.clone()
