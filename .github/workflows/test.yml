@@ -145,7 +145,7 @@ jobs:
           echo "CALLING_ONNXRUNTIME_SO=$so" >> "$GITHUB_ENV"
 
       - name: Tests
-        run: cargo test
+        run: cargo test --no-fail-fast
 
   windows:
     name: Windows
@@ -176,7 +176,7 @@ jobs:
       - uses: ./.github/actions/setup-windows
 
       - name: Tests
-        run: cargo test --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+        run: cargo test --no-fail-fast --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
 
   macos:
     name: macOS check
