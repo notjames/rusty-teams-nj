@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   nightly:
+    # Upstream only: a fork's `main` can be stale, and its nightly would sort above newer releases.
+    if: github.repository == 'danieldaeschle/rusty-teams'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -240,6 +240,10 @@ settings:
     show_in_tray_detail: "Na barra de menus do macOS ou na bandeja do sistema. Sem isso, fechar a janela encerra o app"
     close_to_tray: "Ao fechar, manter o aplicativo em execução"
     close_to_tray_detail: O X da barra de título oculta a janela na bandeja
+    unread_indicator: "Mostrar indicador de não lidas na bandeja e na barra de tarefas"
+    unread_indicator_detail: "Mostrar um ponto vermelho nos ícones da bandeja e da barra de tarefas quando chegar qualquer mensagem não lida (desativado, a bandeja mostra o ponto só para @menções)"
+    unread_in_title: "Mostrar contagem de não lidas no título da janela"
+    unread_in_title_detail: "Coloca a contagem de não lidas antes do título da janela, por exemplo (3) Rusty Teams"
     confirm_quit_in_call: Perguntar antes de sair durante uma chamada
     confirm_quit_in_call_detail: Pergunta antes que Encerrar ou fechar a janela encerre uma chamada em andamento
     confirm_quit_in_call_detail_macos: "Pergunta antes que ⌘Q, Encerrar na barra de menus ou fechar a janela encerre uma chamada em andamento"
@@ -450,6 +454,7 @@ settings:
 rail:
   activity: Atividade
   chat: Chat
+  inbox: "Caixa de entrada"
   chat_short: Chat
   teams: Equipes
   calendar: Calendário
@@ -1485,6 +1490,8 @@ shortcuts:
     accept_audio_call: "Aceitar chamada de áudio"
     accept_video_call: "Aceitar chamada com vídeo"
     bold: "Negrito"
+    close_the_thread_side_pane: "Fechar o painel lateral da conversa"
+    quit: "Sair"
     code: "Código"
     code_block: "Bloco de código"
     decline_call: "Recusar chamada"
@@ -2418,6 +2425,8 @@ attachments:
   limit_many: "Até %{max} anexos por mensagem. %{dropped} arquivos não foram adicionados."
   limit_one: "Até %{max} anexos por mensagem. 1 arquivo não foi adicionado."
   loading_image: "Carregando imagem"
+  image_unavailable: "Imagem indisponível"
+  click_to_retry: "Clique para tentar novamente"
   not_shared: "Sua organização não permite compartilhar com este chat. Talvez as pessoas precisem solicitar acesso."
   files_external: Não é possível enviar arquivos em chats com pessoas de fora da sua organização.
   read_failed: "Não foi possível ler %{name}."
