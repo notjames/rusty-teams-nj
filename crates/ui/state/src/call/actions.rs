@@ -1481,7 +1481,7 @@ impl AppState {
         if self
             .call
             .as_ref()
-            .is_some_and(|call| call.model.can_manage())
+            .is_some_and(|call| call.model.can_mute_others())
         {
             self.send_call_command(CallCommand::MuteParticipant { mri });
         }
@@ -1491,7 +1491,7 @@ impl AppState {
         if self
             .call
             .as_ref()
-            .is_some_and(|call| call.model.can_manage())
+            .is_some_and(|call| call.model.can_mute_others())
         {
             self.send_call_command(CallCommand::MuteAll);
         }
@@ -3194,6 +3194,13 @@ mod tests {
                 mri: "8:orgid:g".into()
             })
         );
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::MuteParticipant {
+                mri: "8:orgid:a".into()
+            })
+        );
+        assert_eq!(control.try_recv_command(), Some(CallCommand::MuteAll));
         assert_eq!(control.try_recv_command(), None);
     }
 

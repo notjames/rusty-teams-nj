@@ -745,6 +745,12 @@ impl CallModel {
         self.kind == CallKind::Meeting && self.can_manage()
     }
 
+    /// Organizers, co-organizers and presenters can mute other participants in a meeting.
+    pub fn can_mute_others(&self) -> bool {
+        self.kind == CallKind::Meeting
+            && (self.can_manage() || self.own_role == Some(MeetingRole::Presenter))
+    }
+
     pub fn present_others(&self) -> usize {
         self.tiles
             .iter()

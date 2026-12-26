@@ -311,7 +311,7 @@ pub fn tile_menu(
             }),
         );
     }
-    if organizes {
+    if model.can_mute_others() {
         let (mute_app, mute_mri) = (app.clone(), mri.to_owned());
         popup = popup.item(
             PopupMenuItem::new(tr("calls.organizer.mute"))
@@ -611,7 +611,7 @@ fn meeting_items(
 ) -> PopupMenu {
     let (mute_app, captions_app, board_app) = (app.clone(), app.clone(), app.clone());
     let captions_on = model.captions_on();
-    if model.organizes_meeting() {
+    if model.can_mute_others() {
         popup = popup.item(
             PopupMenuItem::new(tr("calls.people.mute_all"))
                 .icon(IconName::MicOff)
