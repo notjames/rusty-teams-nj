@@ -28,6 +28,8 @@ pub(super) struct DriveState {
     pub(super) applied_output: Option<AppliedDevice>,
     pub(super) device_changes: mpsc::UnboundedReceiver<Option<String>>,
     pub(super) device_debounce: Debounce,
+    #[cfg(target_os = "linux")]
+    pub(super) sound_server: crate::audio_server::ServerWatch,
     pub(super) mic_settings: MicSettings,
     pub(super) track: RtcAudioTrack,
     pub(super) mic: MicStart,
@@ -1022,6 +1024,8 @@ pub(super) async fn prepare(
         applied_output,
         device_changes,
         device_debounce,
+        #[cfg(target_os = "linux")]
+        sound_server: Default::default(),
         mic_settings,
         track,
         mic,

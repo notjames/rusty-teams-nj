@@ -117,6 +117,14 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   /// mode. The Platform ADM instance stays alive until destruction.
   void ReleasePlatformAdm();
 
+  /// Terminates and re-inits the Platform ADM in place, for a PulseAudio server that
+  /// went away: WebRTC never reconnects a failed context. Nothing plays or records
+  /// afterwards until the caller selects the devices again.
+  ///
+  /// @return false when the ADM is not in use, is not PulseAudio, or the server does
+  /// not answer yet. May be called again.
+  bool ReinitializePlatformAdm();
+
   /// Returns the current reference count for the Platform ADM.
   int platform_adm_ref_count() const;
 

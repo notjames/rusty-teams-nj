@@ -1,6 +1,8 @@
 pub mod active_speakers;
 pub mod audio;
 pub mod audio_io;
+#[cfg(target_os = "linux")]
+pub mod audio_server;
 pub mod awake;
 pub mod background;
 pub mod band_meter;
