@@ -198,6 +198,10 @@ void AudioDeviceController::release_platform_adm() const {
   adm_proxy_->ReleasePlatformAdm();
 }
 
+bool AudioDeviceController::reinitialize_platform_adm() const {
+  return adm_proxy_->ReinitializePlatformAdm();
+}
+
 int AudioDeviceController::platform_adm_ref_count() const {
   return adm_proxy_->platform_adm_ref_count();
 }

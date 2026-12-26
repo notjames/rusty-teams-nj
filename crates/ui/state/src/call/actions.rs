@@ -32,7 +32,7 @@ use super::report::{
 };
 use super::ring::{MissedCall, RingOutcome};
 use super::target::{
-    CallPlan, has_group_room, is_echo_chat, is_organizer, organized_by, plan_for_chat,
+    CallPlan, has_group_room, is_echo_chat, is_organizer, organized_by, plan_for_chat, same_user_id,
 };
 use crate::app_state::{AppEvent, AppState, CaptionLine, Selection, chat_title, selection_for};
 use crate::notice::NoticeAction;
@@ -2050,6 +2050,45 @@ fn joinable(meeting: Option<&LiveMeeting>) -> bool {
     meeting.is_some_and(|meeting| meeting.is_running(now_unix()) && meeting.target().is_some())
 }
 
+/// The post of a running "Meet now" meeting: the newest root "Meeting started"
+/// post the organizer began that no "Meeting ended" post has closed. Starts by
+/// anyone else, replies and ended meetings do not count.
+fn started_post_id(records: &[store::MessageRecord], organizer_id: Option<&str>) -> Option<String> {
+    let organizer = organizer_id?.trim();
+    if organizer.is_empty() {
+        return None;
+    }
+    let mut ended: Vec<String> = Vec::new();
+    let mut started = Vec::new();
+    for record in records {
+        if record.deleted {
+            continue;
+        }
+        let Some(event) = teams_core::call_event(record) else {
+            continue;
+        };
+        match event.phase {
+            teams_core::CallPhase::Ended => ended.push(event.call_id),
+            teams_core::CallPhase::Started
+                if record.reply_to_id.is_none()
+                    && event.call_type == teams_core::CallType::Meeting
+                    && event
+                        .initiator_id
+                        .as_deref()
+                        .is_some_and(|initiator| same_user_id(initiator, organizer)) =>
+            {
+                started.push((record.created_at, event.call_id, record.message_id.clone()));
+            }
+            _ => {}
+        }
+    }
+    started
+        .iter()
+        .filter(|(_, call_id, _)| !ended.contains(call_id))
+        .max_by_key(|(created_at, _, _)| *created_at)
+        .map(|(_, _, message_id)| message_id.clone())
+}
+
 /// Writes a live state that has no join target to diagnostics.log, once per distinct shape.
 fn note_unjoinable_live_state(summary: &str) {
     let Ok(mut logged) = LOGGED_LIVE_SHAPES.lock() else {
@@ -2147,6 +2186,18 @@ impl AppState {
             let Some(mut meeting) = meeting else {
                 return Ok::<_, String>((None, summary));
             };
+            // A "Meet now" live state names no post ("0" or none): the calling
+            // service posts "Meeting started" in the channel, and that stored
+            // post is the meeting's anchor.
+            let no_post = meeting
+                .message_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty() && *id != "0")
+                .is_none();
+            if no_post && let Ok(records) = store.messages(&thread_id, None, 200) {
+                meeting.message_id = started_post_id(&records, meeting.organizer_id.as_deref());
+            }
             // A channel's anchor can be the actual call-start event, or an
             // earlier scheduled post. Only the former dates the live session.
             if let Some(post) = meeting.message_id.as_ref().filter(|id| *id != "0")
@@ -2254,7 +2305,12 @@ impl AppState {
             .filter_map(|call| call.meeting_target.as_mut())
             .find(|target| {
                 target.thread_id == conversation_id
-                    && target.message_id.is_none()
+                    && target
+                        .message_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty() && *id != "0")
+                        .is_none()
                     && organized_by(meeting, &target.organizer_id)
             })
         else {
@@ -4000,6 +4056,88 @@ mod tests {
                 state.apply_live_meeting(channel.into(), Some(mine("1790000000001")), cx);
                 let target = state.held_call.as_ref().unwrap().meeting_target.clone();
                 assert_eq!(target.unwrap().message_id.as_deref(), Some("1790000000001"));
+            })
+        });
+    }
+
+    fn call_record(
+        message_id: &str,
+        phase: teams_core::CallPhase,
+        call_id: &str,
+        initiator: &str,
+        created_at: i64,
+    ) -> store::MessageRecord {
+        store::MessageRecord {
+            message_id: message_id.into(),
+            created_at: chrono::DateTime::from_timestamp(created_at, 0).unwrap(),
+            call_event_json: Some(
+                serde_json::to_string(&teams_core::CallEvent {
+                    phase,
+                    call_type: teams_core::CallType::Meeting,
+                    call_id: call_id.into(),
+                    duration_seconds: None,
+                    initiator_id: Some(initiator.into()),
+                    initiator_name: None,
+                    participant_ids: Vec::new(),
+                    participant_names: Vec::new(),
+                    recording: None,
+                })
+                .unwrap(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_meet_now_post_is_the_running_started_post_the_organizer_began() {
+        use teams_core::CallPhase;
+        let records = vec![
+            call_record("1", CallPhase::Started, "ended-call", "me", 100),
+            call_record("2", CallPhase::Ended, "ended-call", "me", 200),
+            call_record("3", CallPhase::Started, "their-call", "someone", 300),
+            call_record("4", CallPhase::Started, "my-call", "8:orgid:me", 400),
+        ];
+        assert_eq!(super::started_post_id(&records, Some("me")).as_deref(), Some("4"));
+        assert_eq!(
+            super::started_post_id(&records, Some("someone")).as_deref(),
+            Some("3")
+        );
+        assert_eq!(super::started_post_id(&records, None), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_zero_post_target_anchors_when_the_post_appears(cx: &mut TestAppContext) {
+        let channel = "19:channel@thread.tacv2";
+        let (app, _control) = app_with_commands(cx, live_meeting(false), Some(channel));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.call.as_mut().unwrap().meeting_target = Some(calling::MeetingTarget {
+                    thread_id: channel.into(),
+                    message_id: Some("0".into()),
+                    organizer_id: "O".into(),
+                    ..main_target()
+                });
+                assert!(state.call_chat_target().is_none());
+                let meeting = calling::meeting::LiveMeeting {
+                    subject: None,
+                    started_at: None,
+                    attendance: Default::default(),
+                    thread_id: channel.into(),
+                    message_id: Some("1790000000000".into()),
+                    conversation_url: None,
+                    expiration: None,
+                    organizer_id: Some("o".into()),
+                    tenant_id: None,
+                    meeting_code: None,
+                    passcode: None,
+                };
+                state.apply_live_meeting(channel.into(), Some(meeting), cx);
+                let target = state.call.as_ref().unwrap().meeting_target.clone().unwrap();
+                assert_eq!(target.message_id.as_deref(), Some("1790000000000"));
+                assert_eq!(
+                    state.call_chat_target().unwrap().thread_root,
+                    Some("1790000000000")
+                );
             })
         });
     }

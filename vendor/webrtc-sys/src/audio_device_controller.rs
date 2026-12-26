@@ -64,6 +64,7 @@ pub mod ffi {
 
         fn acquire_platform_adm(self: &AudioDeviceController) -> bool;
         fn release_platform_adm(self: &AudioDeviceController);
+        fn reinitialize_platform_adm(self: &AudioDeviceController) -> bool;
         fn platform_adm_ref_count(self: &AudioDeviceController) -> i32;
         fn is_platform_adm_active(self: &AudioDeviceController) -> bool;
     }
