@@ -287,8 +287,17 @@ pub(super) async fn on_stats(
                         ),
                     );
         #[cfg(not(windows))]
-        if live.audio.as_ref().is_some_and(AudioSetup::uses_devices) {
+        if let Some(audio) = live.audio.as_ref().filter(|audio| {
+            audio.uses_devices() || (cfg!(target_os = "linux") && audio.uses_platform_playout())
+        }) {
             let listed = devices::list_devices(&s.factory);
+            #[cfg(target_os = "linux")]
+            if follow_sound_server(s, options, live, control, timeline, listed.outputs.len()) {
+                return Ok(DriveStep::Stay);
+            }
+            if !audio.uses_devices() {
+                return Ok(DriveStep::Stay);
+            }
             let previous_ids: Vec<String> = s
                 .device_lists
                 .inputs
@@ -346,6 +355,55 @@ pub(super) async fn on_device_settle(
     }
 
     Ok(DriveStep::Stay)
+}
+
+/// Brings the audio back after the sound server went away. True while that is in progress: the
+/// device list is not worth comparing then.
+#[cfg(target_os = "linux")]
+fn follow_sound_server(
+    s: &mut DriveState,
+    options: &CallOptions,
+    live: &Live,
+    control: &CallControl,
+    timeline: &Timeline,
+    outputs: usize,
+) -> bool {
+    use crate::audio_server::{self, ServerState};
+    use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
+    // The call that plays recovers the shared devices, not one parked next to it.
+    let playing = s.playout_enabled();
+    if !playing && s.factory.platform_adm_ref_count() > 1 {
+        return false;
+    }
+    let was_lost = s.sound_server.is_lost();
+    match s.sound_server.observe(outputs, Instant::now()) {
+        ServerState::Present => return false,
+        ServerState::Waiting => return true,
+        ServerState::Reconnect => {}
+    }
+    if !was_lost {
+        timeline.record("sound server", "connection lost, reconnecting");
+    }
+    if !audio_server::reconnect(&s.factory) {
+        s.sound_server.failed(Instant::now());
+        return true;
+    }
+    // Every stream ended with the connection, so both devices are selected again.
+    s.applied_input = None;
+    s.applied_output = None;
+    refresh_devices(s, options, live, control, timeline, Some(&[]));
+    if playing && s.applied_output.is_none() {
+        timeline.record("sound server", "connected, but the speaker did not start");
+        s.sound_server.failed(Instant::now());
+        return true;
+    }
+    // The input switch reports the selection, not whether the recording started.
+    if playing && s.factory.adm_recording_enabled() && !s.factory.recording_is_initialized() {
+        super::mic_start::note_input_switch(s, false);
+    }
+    s.sound_server.recovered();
+    timeline.record("sound server", "reconnected");
+    true
 }
 
 // Device lists are per call, but the actual selection is shared. Force a

@@ -76,6 +76,7 @@ class AudioDeviceController {
   // Platform ADM lifecycle management
   bool acquire_platform_adm() const;
   void release_platform_adm() const;
+  bool reinitialize_platform_adm() const;
   int platform_adm_ref_count() const;
   bool is_platform_adm_active() const;
 
