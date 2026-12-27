@@ -130,7 +130,7 @@ pub fn lock_banner(app: &Entity<AppState>, model: &CallModel) -> Option<AnyEleme
 
 fn people_menu(popup: PopupMenu, app: &Entity<AppState>, model: &CallModel) -> PopupMenu {
     let popup = popup.min_w(px(MENU_WIDTH));
-    if !model.organizes_meeting() {
+    if !model.can_mute_others() {
         return popup;
     }
     let capability = model.capability;
@@ -141,12 +141,15 @@ fn people_menu(popup: PopupMenu, app: &Entity<AppState>, model: &CallModel) -> P
         app.clone(),
         app.clone(),
     );
+    let popup = popup.item(
+        PopupMenuItem::new(tr("calls.people.mute_all"))
+            .icon(IconName::MicOff)
+            .on_click(move |_, _, cx| mute_app.update(cx, |state, cx| state.mute_all_call(cx))),
+    );
+    if !model.organizes_meeting() {
+        return popup;
+    }
     popup
-        .item(
-            PopupMenuItem::new(tr("calls.people.mute_all"))
-                .icon(IconName::MicOff)
-                .on_click(move |_, _, cx| mute_app.update(cx, |state, cx| state.mute_all_call(cx))),
-        )
         .item(
             PopupMenuItem::new(if capability.locked {
                 tr("calls.people.unlock_meeting")
@@ -207,7 +210,7 @@ fn people_menu(popup: PopupMenu, app: &Entity<AppState>, model: &CallModel) -> P
 }
 
 fn has_people_menu(model: &CallModel) -> bool {
-    model.organizes_meeting()
+    model.can_mute_others()
 }
 
 fn panel_header(app: &Entity<AppState>, model: &CallModel, count: usize) -> Div {
