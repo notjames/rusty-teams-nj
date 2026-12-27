@@ -358,6 +358,14 @@ impl PeerConnectionFactory {
         self.sys_handle.audio_device().release_platform_adm()
     }
 
+    /// Terminates and re-inits the Platform ADM after its PulseAudio server went away.
+    ///
+    /// Nothing plays or records afterwards until the devices are selected again. Returns
+    /// false when the ADM is not in use, is not PulseAudio, or the server does not answer.
+    pub fn reinitialize_platform_adm(&self) -> bool {
+        self.sys_handle.audio_device().reinitialize_platform_adm()
+    }
+
     /// Returns the current reference count for the Platform ADM.
     pub fn platform_adm_ref_count(&self) -> i32 {
         self.sys_handle.audio_device().platform_adm_ref_count()

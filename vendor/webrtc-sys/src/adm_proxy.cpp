@@ -247,6 +247,27 @@ void AdmProxy::ReleasePlatformAdm() {
   });
 }
 
+bool AdmProxy::ReinitializePlatformAdm() {
+  return RunOnWorker([this] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    if (!platform_adm_ || platform_adm_ref_count_ <= 0) {
+      return false;
+    }
+    AudioLayer layer = AudioLayer::kDummyAudio;
+    if (platform_adm_->ActiveAudioLayer(&layer) != 0 ||
+        layer != AudioLayer::kLinuxPulseAudio) {
+      return false;
+    }
+    platform_adm_->StopPlayout();
+    platform_adm_->StopRecording();
+    if (platform_adm_->Terminate() != 0) {
+      RTC_LOG(LS_ERROR) << "AdmProxy: Platform ADM Terminate() failed";
+      return false;
+    }
+    return InitPlatformAdm();
+  });
+}
+
 int AdmProxy::platform_adm_ref_count() const {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);

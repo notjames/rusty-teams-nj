@@ -210,6 +210,7 @@ pub mod native {
         // when the last reference is released.
         fn acquire_platform_adm(&self) -> bool;
         fn release_platform_adm(&self);
+        fn reinitialize_platform_adm(&self) -> bool;
         fn platform_adm_ref_count(&self) -> i32;
         fn is_platform_adm_active(&self) -> bool;
     }
@@ -358,6 +359,10 @@ pub mod native {
 
         fn release_platform_adm(&self) {
             self.handle.release_platform_adm()
+        }
+
+        fn reinitialize_platform_adm(&self) -> bool {
+            self.handle.reinitialize_platform_adm()
         }
 
         fn platform_adm_ref_count(&self) -> i32 {
