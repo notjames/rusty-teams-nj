@@ -9,6 +9,7 @@ pub mod custom;
 mod omarchy;
 mod overrides;
 mod schemes;
+mod type_scale;
 pub mod watch;
 
 pub use overrides::{
@@ -18,6 +19,10 @@ pub use schemes::{
     ColorScheme, HIGH_CONTRAST, Palette, SCHEMES, Shade, activate_scheme,
     active_scheme as scheme, active_shade as shade, default_scheme, palettes, scheme_by_id,
     schemes, set_active_scheme, set_active_shade, set_thread_scheme, set_thread_shade,
+};
+
+pub use type_scale::{
+    TEXT_SMALL, text_body, text_caption, text_heading, text_label, text_small, text_title,
 };
 
 const FONT_FAMILY: &str = "Google Sans Flex";
@@ -458,6 +463,16 @@ pub fn calendar_color(index: usize) -> Hsla {
         0 => accent(),
         index => avatar_color(index - 1),
     }
+}
+
+/// Outline of the Join button of a running group call: purple to blue like Teams, plain in high
+/// contrast.
+pub fn running_call_outline() -> Background {
+    let (from, to) = match shade() {
+        Shade::HighContrast => (text(), text()),
+        Shade::Dark | Shade::Light => (color(0x8B5CF6), color(0x2F80ED)),
+    };
+    linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))
 }
 
 /// Outlook's category presets in order (`preset0` Red .. `preset24` DarkCranberry).

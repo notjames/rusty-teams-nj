@@ -9,16 +9,16 @@ use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::ButtonVariants as _,
     input::{
-        InlineToken, InputContent, InputEvent, InputState, RangeDecorationCollection,
+        InlineToken, InputContent, InputEvent, InputState, Paste, RangeDecorationCollection,
         TextDecoration, TextDecorationCollection, TextareaMode, TextareaState,
     },
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use teams_core::{
-    CODE_HEADER_MARK, CUSTOM_EMOJI_MARK, Draft, DraftLine, Edit, EnterKeyBehavior,
-    MentionCandidate, MentionInput, OBJECT_MARK, TABLE_MARK, TypingStyle, UpArrowBehavior,
-    UploadedFile, changed_span, map_offset, reverse_edits,
+    CODE_HEADER_MARK, CUSTOM_EMOJI_MARK, Draft, DraftLine, Edit, EnterKeyBehavior, FormatState,
+    MarkKind, MentionCandidate, MentionInput, OBJECT_MARK, TABLE_MARK, TypingStyle,
+    UpArrowBehavior, UploadedFile, changed_span, map_offset, reverse_edits,
 };
 
 mod attach_menu;
@@ -27,10 +27,12 @@ mod code_language;
 mod custom_emoji;
 pub mod delivery;
 mod drafts;
+mod emoji_pictures;
 mod format_menus;
+mod menu_press;
 pub mod plus_menu;
 mod post;
-mod rewrite;
+pub mod rewrite;
 pub use post::SUBJECT_PLACEHOLDER;
 #[cfg(any(test, feature = "test-support"))]
 pub use post::{
@@ -62,10 +64,11 @@ use super::format_toolbar::FormatButton;
 use super::fun_picker::{FunPicker, FunPickerEvent};
 use super::link_preview::ComposeLink;
 use super::submitted_text::submitted_text;
+use crate::active_locale::{ActiveLocale, follow_placeholder};
 use crate::app_state::{AppEvent, AppState};
 use crate::emoji;
 use crate::i18n::tr;
-pub use crate::outgoing::{EditPreview, Outgoing, ReplyPreview};
+pub use crate::outgoing::{EditPreview, MAX_REPLIES, Outgoing, ReplyPreview};
 #[cfg(test)]
 use crate::remote_image::RemoteImage;
 use crate::theme;
@@ -142,10 +145,16 @@ pub enum ComposerEvent {
     },
     EditLast,
     FocusMessages,
-    Typing(bool),
+    Typing,
     Edited,
     ClosePost,
     RestorePost(Option<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MentionAction {
+    AddSomeone,
+    ShareContact,
 }
 
 struct MentionPopup {
@@ -154,7 +163,9 @@ struct MentionPopup {
     candidates: Vec<MentionCandidate>,
     /// Offers "Add someone to the chat" as the row below the candidates.
     add_someone: bool,
-    /// `None` while nobody matches: Enter then sends the message, the arrow keys reach the row.
+    /// Offers "Share someone's contact info" as the last row.
+    share_contact: bool,
+    /// `None` while nobody matches: Enter then sends the message, unless a row was `displaced`.
     highlighted: Option<usize>,
     /// The user moved the highlight, so an answer for the same text keeps it.
     moved: bool,
@@ -165,10 +176,26 @@ struct MentionPopup {
 
 impl MentionPopup {
     fn row_count(&self) -> usize {
-        self.candidates.len() + usize::from(self.add_someone)
+        self.candidates.len() + self.actions().len()
     }
 
-    /// The "Add someone" row is outside the list and always in view.
+    /// The rows below the candidates.
+    fn actions(&self) -> Vec<MentionAction> {
+        [
+            (self.add_someone, MentionAction::AddSomeone),
+            (self.share_contact, MentionAction::ShareContact),
+        ]
+        .into_iter()
+        .filter_map(|(offered, action)| offered.then_some(action))
+        .collect()
+    }
+
+    fn action_at(&self, row: usize) -> Option<MentionAction> {
+        let index = row.checked_sub(self.candidates.len())?;
+        self.actions().get(index).copied()
+    }
+
+    /// The action rows are outside the list and always in view.
     fn scroll_to_highlighted(&self) {
         if let Some(row) = self.highlighted.filter(|row| *row < self.candidates.len()) {
             self.scroll.scroll_to_item(row);
@@ -232,9 +259,10 @@ pub struct Composer {
     conversation_id: Option<String>,
     #[cfg(test)]
     prefetched_channel: Option<String>,
+    /// Root post of the channel thread the box writes in: each thread keeps its own draft.
     draft_thread: Option<String>,
     inline: bool,
-    reply: Option<ReplyPreview>,
+    replies: Vec<ReplyPreview>,
     editing: Option<EditPreview>,
     /// The text the edit started from.
     edited_text: Option<String>,
@@ -266,7 +294,6 @@ pub struct Composer {
     paste_hint: Option<Task<()>>,
     /// The clipboard HTML read of a paste in progress; dropped when the draft is replaced.
     paste: Option<Task<()>>,
-    copied: Option<(String, Vec<DraftLine>)>,
     toolbar_dismissed: Option<Range<usize>>,
     mouse_selecting: bool,
     link_editor: Option<LinkEditor>,
@@ -281,9 +308,20 @@ pub struct Composer {
     draft_save: Option<Task<()>>,
     draft_writes: drafts::DraftWrites,
     saved_images: Option<drafts::ImageFingerprint>,
+    /// The draft as this composer last loaded or stored it, `None` while that is not known.
+    synced_draft: Option<drafts::DraftContent>,
+    /// When that draft was saved, in milliseconds.
+    synced_at: Option<i64>,
     schedule: Option<schedule::SchedulePopover>,
-    scheduling: Option<String>,
+    /// What is on its way to Teams.
+    scheduling: Option<schedule::ScheduledContent>,
+    /// The uploaded files of that message, by tray item. Teams may already point at them, so
+    /// nothing here deletes them until the request has failed.
+    scheduled_files: Vec<(u64, teams_core::UploadedFile)>,
     scheduling_for: Option<String>,
+    scheduling_thread: Option<String>,
+    /// The subject of a post draft just loaded, until the view has put it in its field.
+    restored_subject: Option<Option<String>>,
     /// With the pictures in it and the places of those still loading.
     draft_before_edit: Option<(Outgoing, Vec<u64>, HashMap<u64, usize>)>,
     pending_anchors: HashMap<u64, usize>,
@@ -312,6 +350,9 @@ pub struct Composer {
     cloud_picker: Option<(Entity<cloud_picker::CloudPicker>, Subscription)>,
     delivery_menu: bool,
     plus_menu: bool,
+    /// The menus that were open when the mouse button went down.
+    menus_at_press: menu_press::OpenMenus,
+    _placeholder: Subscription,
     _subscriptions: [Subscription; 6],
 }
 
@@ -350,6 +391,7 @@ impl Composer {
                 .submit_on_enter(true)
                 .placeholder(tr("composer.placeholder"))
         });
+        let placeholder = follow_placeholder(&input, || tr("composer.placeholder"), window, cx);
         let subscription = cx.subscribe_in(&input, window, Self::on_input_event);
         let observer = cx.observe_in(&input, window, |this, _, window, cx| {
             this.track_spelling_input(cx);
@@ -365,12 +407,11 @@ impl Composer {
         let emoji_observer = cx.subscribe_in(&app, window, Self::on_emoji_event);
         let fun_picker = cx.new(|cx| FunPicker::new(app.clone(), window, cx));
         let picker_subscription = cx.subscribe_in(&fun_picker, window, Self::on_fun_pick);
-        let locale_observer =
-            cx.observe_global::<crate::active_locale::ActiveLocale>(|this, cx| {
-                this.emoji_popup = None;
-                this.update_emoji(cx);
-                cx.notify();
-            });
+        let locale_observer = cx.observe_global::<ActiveLocale>(|this, cx| {
+            this.emoji_popup = None;
+            this.update_emoji(cx);
+            cx.notify();
+        });
         let spelling_decorations = input.update(cx, |state, cx| {
             state.create_decorations_collection(Vec::new(), cx)
         });
@@ -390,7 +431,7 @@ impl Composer {
             prefetched_channel: None,
             draft_thread: None,
             inline: false,
-            reply: None,
+            replies: Vec::new(),
             editing: None,
             edited_text: None,
             mention_inputs: HashMap::new(),
@@ -424,7 +465,6 @@ impl Composer {
             pasted_markdown: None,
             paste_hint: None,
             paste: None,
-            copied: None,
             toolbar_dismissed: None,
             mouse_selecting: false,
             link_editor: None,
@@ -439,9 +479,14 @@ impl Composer {
             draft_save: None,
             draft_writes: drafts::DraftWrites::default(),
             saved_images: None,
+            synced_draft: None,
+            synced_at: None,
             schedule: None,
             scheduling: None,
+            scheduled_files: Vec::new(),
             scheduling_for: None,
+            scheduling_thread: None,
+            restored_subject: None,
             draft_before_edit: None,
             pending_anchors: HashMap::new(),
             link: ComposeLink::default(),
@@ -468,6 +513,8 @@ impl Composer {
             cloud_picker: None,
             delivery_menu: false,
             plus_menu: false,
+            menus_at_press: menu_press::OpenMenus::default(),
+            _placeholder: placeholder,
             _subscriptions: [
                 subscription,
                 observer,
@@ -495,6 +542,7 @@ impl Composer {
         }
         if matches!(event, InputEvent::Change) {
             self.on_change(window, cx);
+            self.sync_text_pictures(window, cx);
             self.update_emoji(cx);
             self.update_mention(cx);
             self.update_slash(cx);
@@ -511,7 +559,7 @@ impl Composer {
         }
     }
 
-    fn close_popup(&mut self) {
+    pub fn close_popup(&mut self) {
         self.close_mention_popup();
         self.emoji_popup = None;
         self.slash_popup = None;
@@ -521,13 +569,13 @@ impl Composer {
         if self.editing.is_some() {
             return;
         }
-        if let Some(active) = self.typing.on_text(has_text, Instant::now()) {
-            cx.emit(ComposerEvent::Typing(active));
+        if self.typing.on_text(has_text, Instant::now()) {
+            cx.emit(ComposerEvent::Typing);
         }
     }
 
-    pub fn stop_typing(&mut self) -> bool {
-        self.typing.stop()
+    pub fn stop_typing(&mut self) {
+        self.typing.reset();
     }
 
     fn on_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -914,11 +962,40 @@ impl Composer {
     }
 
     fn leave_quote(&mut self, caret: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.leave_block_at_end(caret, Draft::leave_quote_at_end, window, cx)
+    }
+
+    fn leave_code_block(
+        &mut self,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.input.focus_handle(cx).is_focused(window) || !self.on_last_row(caret, cx) {
+            return false;
+        }
+        self.leave_block_at_end(caret, Draft::leave_code_block_at_end, window, cx)
+    }
+
+    /// A long line wraps, and Down goes through all of its rows first.
+    fn on_last_row(&self, caret: usize, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        let top = |at: usize| input.range_to_bounds(&(at..at)).map(|bounds| bounds.top());
+        top(caret) == top(self.draft.text().len())
+    }
+
+    fn leave_block_at_end(
+        &mut self,
+        caret: usize,
+        leave: fn(&mut Draft, usize) -> Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let selection = self.selection(cx);
         if !selection.is_empty() || self.input.read(cx).value().as_ref() != self.draft.text() {
             return false;
         }
-        match self.draft.leave_quote_at_end(caret) {
+        match leave(&mut self.draft, caret) {
             Some(cursor) => {
                 self.commit(Some(cursor), window, cx);
                 true
@@ -960,13 +1037,19 @@ impl Composer {
     }
 
     fn paste_plain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cell = self.focused_cell_input(window, cx);
+        if cell.is_none() && !self.input.focus_handle(cx).is_focused(window) {
+            window.dispatch_action(Box::new(Paste), cx);
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            self.paste_html_without_text(true, window, cx);
             return;
         };
         let text = text
             .replace("\r\n", "\n")
             .replace([OBJECT_MARK, TABLE_MARK, CUSTOM_EMOJI_MARK], "");
-        if let Some(input) = self.focused_cell_input(window, cx) {
+        if let Some(input) = cell {
             input.update(cx, |state, cx| state.replace(text, window, cx));
             return;
         }
@@ -1003,30 +1086,15 @@ impl Composer {
         if text.is_empty() {
             return true;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
-            text.clone(),
-            lines.clone(),
-        ));
-        self.copied = Some((text, lines));
+        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, lines));
         true
     }
 
-    fn copied_lines(&self, item: &ClipboardItem, text: &str) -> Option<Vec<DraftLine>> {
-        item.entries()
-            .iter()
-            .find_map(|entry| match entry {
-                ClipboardEntry::String(string) if string.text() == text => {
-                    string.metadata_json::<Vec<DraftLine>>()
-                }
-                _ => None,
-            })
-            .or_else(|| {
-                let normalized = text.replace("\r\n", "\n");
-                self.copied
-                    .as_ref()
-                    .filter(|(copied, _)| *copied == normalized)
-                    .map(|(_, lines)| lines.clone())
-            })
+    fn copied_lines(item: &ClipboardItem, text: &str) -> Option<Vec<DraftLine>> {
+        item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::String(string) if string.text() == text => string.metadata_json(),
+            _ => None,
+        })
     }
 
     fn remember_emoji(&mut self, glyph: &str, cx: &App) {
@@ -1086,6 +1154,17 @@ impl Composer {
             }),
             cx,
         );
+        let glyphs: Vec<String> = popup
+            .matches
+            .iter()
+            .filter_map(|found| match found {
+                emoji::Suggestion::BuiltIn(found) => {
+                    Some(crate::emoticons::with_tone(found.glyph, popup.skin_tone))
+                }
+                _ => None,
+            })
+            .collect();
+        self.request_pictures_of(glyphs.iter().map(String::as_str), cx);
         self.emoji_popup = Some(popup);
     }
 
@@ -1137,7 +1216,7 @@ impl Composer {
         })
     }
 
-    fn popup_takes_enter(&self) -> bool {
+    fn popup_row_is_highlighted(&self) -> bool {
         self.popup_is_open()
             && (self.slash_popup.is_some()
                 || self.emoji_popup.is_some()
@@ -1145,6 +1224,20 @@ impl Composer {
                     .popup
                     .as_ref()
                     .is_some_and(|popup| popup.highlighted.is_some()))
+    }
+
+    /// Whether Up moves in the open list. A mention list without a picked row closes: the key
+    /// belongs to the caret then, as in "@nobody".
+    fn popup_takes_up(&mut self, cx: &mut Context<Self>) -> bool {
+        let displaced = self.popup.as_ref().is_some_and(|popup| popup.displaced);
+        if displaced || self.popup_row_is_highlighted() {
+            return true;
+        }
+        if self.popup.is_some() {
+            self.close_mention_popup();
+            cx.notify();
+        }
+        false
     }
 
     /// Page Up, Page Down, Home and End scroll the messages only from the message
@@ -1209,15 +1302,17 @@ impl Composer {
         self
     }
 
-    pub fn with_draft_thread(mut self, root: Option<String>) -> Self {
-        self.draft_thread = root;
-        self
-    }
-
-    pub fn set_placeholder(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = text.to_owned();
-        self.input
-            .update(cx, |state, cx| state.set_placeholder(text, window, cx));
+    /// `placeholder` runs again when the language changes.
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Fn() -> String + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder(), window, cx)
+        });
+        self._placeholder = follow_placeholder(&self.input, placeholder, window, cx);
     }
 
     pub fn set_conversation(
@@ -1226,15 +1321,36 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_placeholder(&tr("composer.placeholder"), window, cx);
-        if self.conversation_id.as_deref() != Some(conversation_id) {
+        self.set_conversation_thread(conversation_id, None, window, cx);
+    }
+
+    /// Whether the box writes in this conversation and, for a channel, in this thread.
+    pub fn is_in(&self, conversation_id: &str, thread_root: Option<&str>) -> bool {
+        self.conversation_id.as_deref() == Some(conversation_id)
+            && self.draft_thread.as_deref() == thread_root
+    }
+
+    /// Moves the box to a conversation, or to one thread of a channel. The text typed so far
+    /// stays behind as the draft of the place it was written in.
+    pub fn set_conversation_thread(
+        &mut self,
+        conversation_id: &str,
+        thread_root: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_placeholder(|| tr("composer.placeholder"), window, cx);
+        if !self.is_in(conversation_id, thread_root) {
             self.save_draft_now(cx);
             self.preserve_stored_draft = None;
             self.draft_save = None;
             self.saved_images = None;
+            self.synced_draft = None;
             self.draft_before_edit = None;
             let carry = self.carry_images_into.take().as_deref() == Some(conversation_id);
             self.conversation_id = Some(conversation_id.to_owned());
+            self.draft_thread = thread_root.map(str::to_owned);
+            self.restored_subject = None;
             self.close_rewrite();
             self.close_attach_menu(window, cx);
             self.cancel_uploads();
@@ -1245,7 +1361,7 @@ impl Composer {
             };
             self.discard_uploaded(dropped, cx);
             self.remove_orphan_image_tokens(window, cx);
-            self.reply = None;
+            self.replies.clear();
             self.link.reset();
             if self.editing.take().is_some() {
                 self.load_draft(Draft::default(), InputContent::new(""), window, cx);
@@ -1272,17 +1388,34 @@ impl Composer {
 
     /// The draft's images follow the user into this chat; any other switch clears the tray.
 
-    pub fn set_reply(&mut self, reply: Option<ReplyPreview>, cx: &mut Context<Self>) {
-        self.reply = reply;
-        if self.reply.is_some() {
-            self.editing = None;
+    /// Quotes one more message after the others. `false` when Teams allows no further quote.
+    pub fn add_reply(&mut self, reply: ReplyPreview, cx: &mut Context<Self>) -> bool {
+        self.editing = None;
+        let known = self.quotes(&reply.message_id);
+        let fits = known || self.replies.len() < MAX_REPLIES;
+        if fits && !known {
+            self.replies.push(reply);
+            self.schedule_draft_save(cx);
         }
+        cx.notify();
+        fits
+    }
+
+    /// Drops the quotes `keep` says no to.
+    pub fn retain_replies(&mut self, keep: impl Fn(&str) -> bool, cx: &mut Context<Self>) {
+        self.replies.retain(|reply| keep(&reply.message_id));
         self.schedule_draft_save(cx);
         cx.notify();
     }
 
-    pub fn reply_target_id(&self) -> Option<&str> {
-        self.reply.as_ref().map(|reply| reply.message_id.as_str())
+    pub fn quotes(&self, message_id: &str) -> bool {
+        self.replies
+            .iter()
+            .any(|reply| reply.message_id == message_id)
+    }
+
+    pub fn has_replies(&self) -> bool {
+        !self.replies.is_empty()
     }
 
     pub fn begin_edit(&mut self, draft: Outgoing, window: &mut Window, cx: &mut Context<Self>) {
@@ -1443,7 +1576,7 @@ impl Composer {
             draft,
             subject: self.post_subject_text(cx),
             mentions,
-            reply: self.reply.clone(),
+            replies: self.replies.clone(),
             // Without the subject field, as in a thread, the edit must leave the post's title alone.
             edit: self.editing.clone().map(|edit| EditPreview {
                 post: edit.post && self.post_layout(),
@@ -1487,9 +1620,24 @@ impl Composer {
     fn can_send(&self, cx: &App) -> bool {
         let has_text = !self.is_draft_blank(cx);
         if self.editing.is_some() {
-            return has_text;
+            return has_text || self.edits_scheduled_files(cx);
         }
         (has_text || self.has_attachments(cx)) && !self.tray.blocks_send()
+    }
+
+    /// A scheduled message that keeps its files or pictures needs no text.
+    fn edits_scheduled_files(&self, cx: &App) -> bool {
+        let Some(edit) = (self.editing.as_ref()).filter(|edit| edit.scheduled.is_some()) else {
+            return false;
+        };
+        (self.app.read(cx).scheduled.iter())
+            .find(|draft| draft.id == edit.message_id)
+            .is_some_and(|draft| {
+                !crate::scheduled_rows::scheduled_outgoing(draft)
+                    .files
+                    .is_empty()
+                    || !teams_core::scheduled_pictures(&draft.html).is_empty()
+            })
     }
 
     fn has_attachments(&self, cx: &App) -> bool {
@@ -1528,19 +1676,62 @@ impl Composer {
         match event {
             FunPickerEvent::Emoji(glyph) => self.insert_emoji(glyph, window, cx),
             FunPickerEvent::Image(image) => self.insert_remote_image(image.clone(), window, cx),
+            FunPickerEvent::EditedSticker(png) => {
+                let picture = Image::from_bytes(ImageFormat::Png, png.clone());
+                self.add_pasted_image(picture, window, cx);
+                self.focus(window, cx);
+            }
         }
     }
 
     fn insert_emoji(&mut self, glyph: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // IME text can sit in the field before the draft has it, and the selection counts it.
+        self.on_change(window, cx);
         let range = self.selection(cx);
         let cursor = range.end;
-        self.replace_text(range, glyph, cursor, window, cx);
+        // A custom emoji is an object, so it cannot take the Code format of the text it replaces
+        // or of the style switched on at the caret.
+        let into_code = self.draft.in_code(range.start)
+            || match self.draft.text()[range.clone()].chars().next() {
+                Some(first) => {
+                    let first = range.start..range.start + first.len_utf8();
+                    self.draft.state(first, &MarkKind::Code) == FormatState::On
+                }
+                None => self.pending_style.as_ref().is_some_and(|style| {
+                    style.at == range.start && style.add.contains(&MarkKind::Code)
+                }),
+            };
+        match chatsvc::custom_emoji(glyph) {
+            Some(_) if !into_code => {
+                let start = range.start;
+                let style = self.pending_style.take().filter(|style| style.at == start);
+                let before = self.draft.clone();
+                let end = self.draft.replace_with_custom_emoji(range, glyph);
+                self.finish_conversion(before, end, window, cx);
+                // The format switched on at the caret goes on after the emoji.
+                self.pending_style = style.map(|style| TypingStyle { at: end, ..style });
+                // Backspace removes the emoji, there is no typed text to bring back.
+                self.conversion = None;
+                self.schedule_draft_save(cx);
+            }
+            // Code keeps plain text.
+            Some(emoji) => {
+                let name = format!(":{}:", emoji.name);
+                self.replace_text(range, &name, cursor, window, cx);
+            }
+            None => {
+                self.replace_text(range, glyph, cursor, window, cx);
+            }
+        }
         self.remember_emoji(glyph, cx);
         cx.notify();
     }
 
     pub fn submit_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scheduling.is_some() && self.scheduling_for == self.conversation_id {
+        if self.scheduling.is_some()
+            && self.scheduling_for == self.conversation_id
+            && self.scheduling_thread == self.draft_thread
+        {
             return;
         }
         if self.files_refused(cx) && self.drop_refused_files(cx) {
@@ -1558,7 +1749,7 @@ impl Composer {
             self.tray.clear();
             self.clear_stored_draft(cx);
         }
-        self.reply = None;
+        self.replies.clear();
         self.editing = None;
         self.link.reset();
         self.close_popup();
@@ -1590,6 +1781,9 @@ impl Composer {
             let mut token = InlineToken::new(token_id.clone(), text[range.clone()].to_owned());
             if matches!(mention.target, teams_core::MentionTarget::User { .. }) {
                 token = token.display_as_text();
+            }
+            if matches!(mention.target, teams_core::MentionTarget::Contact { .. }) {
+                token = token.with_label(mention.text.clone());
             }
             if let Ok(next) = content.clone().with_token(range.clone(), token) {
                 content = next;
@@ -1629,13 +1823,15 @@ impl Composer {
         }
         let content = self.with_mention_tokens(content, &outgoing.draft, &outgoing.mentions);
         self.load_draft(outgoing.draft.clone(), content, window, cx);
-        self.reply = outgoing.reply.clone();
+        self.replies = outgoing.replies.clone();
         self.editing = outgoing.edit.clone();
         self.edited_text = outgoing.edit.is_some().then(|| text.to_owned());
         self.link.restore(outgoing.link_preview.clone());
         if outgoing.edit.is_none() {
+            self.importance = outgoing.importance;
             self.restore_announcement(outgoing.banner.as_ref(), window, cx);
             if !self.inline && (outgoing.subject.is_some() || outgoing.banner.is_some()) {
+                self.restored_subject = Some(outgoing.subject.clone());
                 cx.emit(ComposerEvent::RestorePost(outgoing.subject.clone()));
             }
         }

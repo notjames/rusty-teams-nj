@@ -423,6 +423,7 @@ impl BrowserHost {
         let mut tracker = HideAfterLogin::default();
         let mut follow = PersonalFollow::default();
         let mut shown_host = None;
+        let mut noted_sign_in = None;
         let mut last_poll_diag: Option<String> = None;
         loop {
             tokio::time::sleep(HIDE_POLL).await;
@@ -525,7 +526,17 @@ impl BrowserHost {
                     status,
                     session_ready,
                 ) {
-                    Some(tab) => browser.personal_sign_in(tab).await,
+                    Some(tab) => {
+                        let sign_in = browser.personal_sign_in(tab).await;
+                        let seen = (sign_in.ready, sign_in.account.is_some());
+                        if noted_sign_in.replace(seen) != Some(seen) {
+                            app_base::diagnostics::record(format!(
+                                "browser_sign_in: Teams Free is open, token ready: {}, account named: {}",
+                                seen.0, seen.1
+                            ));
+                        }
+                        sign_in
+                    }
                     None => browser::PersonalSignIn::default(),
                 }
             };
@@ -543,12 +554,7 @@ impl BrowserHost {
                     account: Some(account),
                 });
             }
-            if sign_in_window_step(
-                &mut tracker,
-                &self.0.typed_email,
-                status,
-                session_ready,
-            ) {
+            if sign_in_window_step(&mut tracker, &self.0.typed_email, status, session_ready) {
                 if guest.is_some()
                     && let Ok(mut slot) = self.0.guest_signed_in_at.lock()
                 {
@@ -1135,6 +1141,10 @@ fn discard_personal_profile(profile: &str) {
     }
 }
 
+fn is_guest_upn(value: &str) -> bool {
+    value.to_ascii_lowercase().contains("#ext#@")
+}
+
 /// Whose sign-in the Teams start URLs name: the account the app is signed in as. Until the first
 /// sign-in it is the email typed at the cold-start prompt, so Microsoft does not ask for it again.
 /// A cache that knows its user means the app has signed in, perhaps as another account, and a
@@ -1144,11 +1154,14 @@ fn login_hint<E>(
     typed_email: &TypedEmail,
 ) -> Option<String> {
     let known = |key: &str| meta(key).map(|value| value.filter(|value| !value.is_empty()));
-    if let Ok(Some(upn)) = known(META_UPN) {
-        return Some(upn);
+    let upn = known(META_UPN).ok().flatten();
+    if upn.as_deref().is_some_and(|name| !is_guest_upn(name)) {
+        return upn;
     }
     match known(META_EMAIL) {
-        Ok(Some(email)) => return Some(email),
+        Ok(Some(email)) => return (!is_guest_upn(&email)).then_some(email),
+        // A guest UPN identifies a known account, even if its mailbox is missing.
+        Ok(None) if upn.is_some() => return None,
         Ok(None) => {}
         Err(_) => return None,
     }
@@ -1810,6 +1823,29 @@ mod tests {
             context: TeamsContext::Work,
             account_key: "ada@contoso.example".to_owned(),
             personal_account: None,
+        }
+    }
+
+    #[test]
+    fn guest_sign_in_uses_only_the_guests_mailbox() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("account-context.json");
+        typed_context().save(&path).unwrap();
+        let typed = TypedEmail::new(Some(path), TeamsContext::Work, false);
+        for upn in [
+            "guest_other.example#EXT#@org.example",
+            "guest_other.example#ext#@org.example",
+        ] {
+            assert_eq!(
+                hint(
+                    &[(META_UPN, upn), (META_EMAIL, "guest@other.example")],
+                    &typed
+                )
+                .as_deref(),
+                Some("guest@other.example")
+            );
+            assert_eq!(hint(&[(META_UPN, upn)], &typed), None);
+            assert_eq!(hint(&[(META_UPN, upn), (META_EMAIL, upn)], &typed), None);
         }
     }
 

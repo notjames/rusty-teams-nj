@@ -1,3 +1,5 @@
+pub(crate) mod actions;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -15,6 +17,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -26,9 +29,13 @@ use crate::i18n::{tr, tr_args};
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::avatar::person_avatar;
 use crate::views::image_memory::bounded;
+use crate::views::meeting_options_dialog::open_meeting_options;
+use crate::views::new_meeting_dialog::open_edit_meeting;
 use crate::window_corners::WindowCorners as _;
 use crate::{CalendarState, calendar};
 
+pub(super) const EVENT_TOOLTIP_TAG: &str = "calendar-event-tooltip";
+const TOOLTIP_MAX_WIDTH: f32 = 360.;
 const CARD_WIDTH: f32 = 440.;
 const CARD_RADIUS: f32 = 10.;
 const CARD_PADDING: f32 = 16.;
@@ -107,9 +114,11 @@ impl EventPeek {
             "calendar peek: open {event_key} preview_chars={opening_preview}"
         ));
         let calendar = calendar(&state, cx);
-        calendar.update(cx, |calendar, cx| {
-            calendar.enrich_calendar_event(&event_key, cx)
-        });
+        calendar
+            .update(cx, |calendar, cx| {
+                calendar.enrich_calendar_event(&event_key, cx)
+            })
+            .detach();
         let message = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr("calendar.peek.message_placeholder"))
         });
@@ -204,27 +213,7 @@ impl EventPeek {
     }
 
     fn pull_event(&mut self, cx: &mut Context<Self>) {
-        let key = self.event.object_id.clone();
-        let app = self.state.read(cx);
-        let best = self
-            .calendar
-            .read(cx)
-            .calendar_week
-            .events
-            .iter()
-            .chain(app.calendar_events.iter())
-            .filter(|event| event.object_id == key)
-            .cloned()
-            .reduce(|best, candidate| {
-                if event_detail_score(&candidate) > event_detail_score(&best) {
-                    candidate
-                } else {
-                    best
-                }
-            });
-        if let Some(event) = best {
-            self.event = event;
-        }
+        self.event = known_details(&self.event, &self.calendar, &self.state, cx);
         self.refresh_agenda(cx);
     }
 
@@ -327,7 +316,7 @@ impl EventPeek {
                 div()
                     .w_full()
                     .min_w(px(0.))
-                    .text_size(px(14.))
+                    .text_size(theme::text_body())
                     .text_color(theme::text())
                     .child(v_flex().w_full().gap(px(6.)).children(children))
                     .into_any_element(),
@@ -343,7 +332,7 @@ impl EventPeek {
                 .w_full()
                 .min_w(px(0.))
                 .whitespace_normal()
-                .text_size(px(13.))
+                .text_size(theme::text_label())
                 .text_color(theme::text_soft())
                 .child(preview)
                 .into_any_element(),
@@ -470,22 +459,11 @@ impl EventPeek {
     }
 
     fn subject_label(&self) -> String {
-        let event = &self.event;
-        if event.cancelled {
-            format!("{}{}", tr("calendar.peek.canceled_prefix"), event.subject)
-        } else if event.subject.is_empty() {
-            tr("calendar.peek.no_title")
-        } else {
-            event.subject.clone()
-        }
+        subject_label(&self.event)
     }
 
     fn organizer_label(&self) -> String {
-        self.event
-            .organizer_name
-            .clone()
-            .or_else(|| self.event.organizer_address.clone())
-            .unwrap_or_default()
+        organizer_label(&self.event)
     }
 
     fn expand_button(&self, cx: &mut Context<Self>) -> Button {
@@ -520,7 +498,7 @@ impl EventPeek {
                 .child(icon(IconName::Calendar, theme::text_muted()))
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(theme::text_body())
                         .text_color(theme::text())
                         .child(name),
                 ),
@@ -541,7 +519,7 @@ impl EventPeek {
                         .gap(px(2.))
                         .children(self.event.reminders.iter().map(|minutes| {
                             div()
-                                .text_size(px(14.))
+                                .text_size(theme::text_body())
                                 .text_color(theme::text())
                                 .child(reminder_label(*minutes))
                         })),
@@ -563,7 +541,7 @@ impl EventPeek {
                         .min_w(px(0.))
                         .child(
                             div()
-                                .text_size(px(14.))
+                                .text_size(theme::text_body())
                                 .text_color(theme::text())
                                 .whitespace_normal()
                                 .child(title),
@@ -571,7 +549,7 @@ impl EventPeek {
                         .child(
                             div()
                                 .id("calendar-peek-view-source")
-                                .text_size(px(12.))
+                                .text_size(theme::text_small())
                                 .text_color(theme::accent_text())
                                 .cursor_pointer()
                                 .child(tr("calendar.peek.view_source"))
@@ -614,7 +592,7 @@ impl EventPeek {
             .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(theme::text_small())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text_muted())
                     .child(calendar),
@@ -631,7 +609,7 @@ impl EventPeek {
                 div()
                     .w_full()
                     .whitespace_normal()
-                    .text_size(px(20.))
+                    .text_size(theme::text_title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text())
                     .child(self.subject_label()),
@@ -651,7 +629,7 @@ impl EventPeek {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(14.))
+                        .text_size(theme::text_body())
                         .text_color(theme::text_soft())
                         .child(line),
                 ),
@@ -665,6 +643,7 @@ impl EventPeek {
                 .gap(px(8.))
                 .flex_wrap()
                 .items_center()
+                .children(self.edit_button(cx))
                 .children(self.join_chat_buttons(cx))
                 .children(self.rsvp_menu(cx))
                 .children(self.google_action_buttons()),
@@ -690,7 +669,7 @@ impl EventPeek {
             .items_center()
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(theme::text_body())
                     .text_color(theme::text_soft())
                     .child(peek_when_label(&self.event)),
             )
@@ -702,7 +681,7 @@ impl EventPeek {
                         .child(icon(IconName::Repeat, theme::text_muted()))
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(theme::text_label())
                                 .text_color(theme::text_soft())
                                 .child(tr("calendar.peek.series")),
                         ),
@@ -716,7 +695,7 @@ impl EventPeek {
             div()
                 .w_full()
                 .whitespace_normal()
-                .text_size(px(14.))
+                .text_size(theme::text_body())
                 .text_color(theme::text_soft())
                 .child(location)
         })
@@ -740,11 +719,15 @@ impl EventPeek {
         // The card has no "Email organizer" box, so its menu shows that setting.
         let send_response = (!self.expanded).then(|| self.calendar.read(cx).rsvp_send_response);
         let peek = cx.entity();
+        // Beside Accept and Decline, Teams has only an arrow for the other answers.
+        let button = Button::new("calendar-peek-rsvp");
+        let button = if self.expanded && self.has_quick_replies() {
+            button.ghost().icon(IconName::ChevronDown).tooltip(label)
+        } else {
+            button.outline().label(label).dropdown_caret(true)
+        };
         Some(
-            Button::new("calendar-peek-rsvp")
-                .outline()
-                .label(label)
-                .dropdown_caret(true)
+            button
                 .dropdown_menu(move |menu, _, _| {
                     let mut menu = menu;
                     if series {
@@ -841,6 +824,65 @@ impl EventPeek {
         buttons
     }
 
+    fn edit_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.state.read(cx).mode.read_only || !crate::call::can_edit(&self.event, &chrono::Local)
+        {
+            return None;
+        }
+        let state = self.state.clone();
+        let event = self.event.clone();
+        Some(
+            Button::new("calendar-peek-edit")
+                .outline()
+                .label(tr("calendar.peek.edit"))
+                .icon(IconName::Pencil)
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let loaded = state.update(cx, |state, cx| {
+                        state.load_meeting_for_edit(event.clone(), cx)
+                    });
+                    let state = state.clone();
+                    cx.spawn_in(window, async move |this, cx| {
+                        let outcome = loaded.await.unwrap_or_else(|_| {
+                            Err(app_base::ui_locale::tr("calls.meeting.err_cancelled"))
+                        });
+                        this.update_in(cx, |peek, window, cx| match outcome {
+                            Ok(event) => {
+                                // First, because closing gives the focus back to the shell.
+                                peek.close(cx);
+                                open_edit_meeting(state.clone(), &event, window, cx);
+                            }
+                            Err(message) => {
+                                state.update(cx, |state, cx| state.raise_notice(message, None, cx))
+                            }
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn options_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.state.read(cx).mode.read_only {
+            return None;
+        }
+        let target = crate::call::schedule::options_target(&self.event)?;
+        let state = self.state.clone();
+        Some(
+            Button::new("calendar-peek-options")
+                .outline()
+                .label(tr("calls.options.title"))
+                .icon(IconName::Settings)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // First, because closing gives the focus back to the shell.
+                    this.close(cx);
+                    open_meeting_options(state.clone(), target.clone(), window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn join_chat_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let event = &self.event;
         let can_join = event.online && !event.cancelled && event.join_url.is_some();
@@ -919,11 +961,12 @@ impl EventPeek {
             .py(px(8.))
             .gap(px(8.))
             .items_center()
-            .children(self.rsvp_menu(cx))
-            // Read-only calendars have nothing to delete.
-            .children((!self.event.source.is_read_only()).then(|| self.more_button(cx)))
+            .flex_wrap()
+            .children(self.toolbar_actions(cx))
             .child(div().flex_1())
             .children(self.google_action_buttons())
+            .children(self.edit_button(cx))
+            .children(self.options_button(cx))
             .children(self.join_chat_buttons(cx))
             .child(self.expand_button(cx))
             .child(
@@ -950,7 +993,7 @@ impl EventPeek {
                 fact_row(
                     IconName::Users,
                     div()
-                        .text_size(px(14.))
+                        .text_size(theme::text_body())
                         .text_color(theme::text())
                         .child(names),
                 )
@@ -1012,7 +1055,7 @@ impl EventPeek {
                     .py(px(4.))
                     .rounded_full()
                     .bg(theme::surface_raised())
-                    .text_size(px(13.))
+                    .text_size(theme::text_label())
                     .text_color(theme::text())
                     .child(location),
             )
@@ -1025,7 +1068,7 @@ impl EventPeek {
             .event
             .attendees
             .iter()
-            .filter(|attendee| !is_organizer(&self.event, attendee))
+            .filter(|attendee| !self.event.is_organizer(attendee))
             .cloned()
             .collect();
         let (shown, hidden) = attendee_names(&self.organizer_label(), &invited)?;
@@ -1047,7 +1090,7 @@ impl EventPeek {
             .gap(px(SECTION_GAP))
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(theme::text_heading())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text())
                     .child(tr("calendar.peek.tracking")),
@@ -1063,13 +1106,13 @@ impl EventPeek {
             .event
             .attendees
             .iter()
-            .filter(|attendee| !is_organizer(&self.event, attendee))
+            .filter(|attendee| !self.event.is_organizer(attendee))
             .collect();
         panel = panel.child(section_heading(tr("calendar.peek.attendees")));
         if let Some(reply) = self.your_reply() {
             panel = panel.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(theme::text_label())
                     .text_color(theme::text_muted())
                     .child(reply),
             );
@@ -1080,7 +1123,7 @@ impl EventPeek {
             return panel
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(theme::text_label())
                         .text_color(theme::text_muted())
                         .child(note),
                 )
@@ -1113,7 +1156,7 @@ impl EventPeek {
                     ))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(theme::text_label())
                             .text_color(theme::text_soft())
                             .child(format!("{}: {}", group_label(group), members.len())),
                     ),
@@ -1171,63 +1214,6 @@ impl EventPeek {
         }
         controls
     }
-
-    /// The overflow menu with Forward (occurrence and series, as Teams) and Delete.
-    fn more_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let peek = cx.entity();
-        let delete_state = self.calendar.clone();
-        let delete_key = self.event.object_id.clone();
-        let forwards: Vec<(&'static str, bool)> = if !crate::call::can_forward(&self.event) {
-            Vec::new()
-        } else if self.event.series_master_id.is_some() {
-            vec![
-                ("calendar.peek.forward_occurrence", false),
-                ("calendar.peek.forward_series", true),
-            ]
-        } else {
-            vec![("calendar.peek.forward", false)]
-        };
-        let forward_state = self.state.clone();
-        let forward_event = self.event.clone();
-        Button::new("calendar-peek-more")
-            .ghost()
-            .icon(IconName::Ellipsis)
-            .dropdown_menu(move |menu, _, _| {
-                let delete_state = delete_state.clone();
-                let delete_key = delete_key.clone();
-                let delete_peek = peek.clone();
-                let menu = forwards.iter().fold(menu, |menu, (label, series)| {
-                    let (state, event, series) =
-                        (forward_state.clone(), forward_event.clone(), *series);
-                    let forward_peek = peek.clone();
-                    menu.item(
-                        PopupMenuItem::new(tr(label))
-                            .icon(IconName::Forward)
-                            .on_click(move |_, window, cx| {
-                                forward_peek.update(cx, |peek, cx| peek.close(cx));
-                                super::forward_meeting_dialog::open_forward_meeting(
-                                    state.clone(),
-                                    event.clone(),
-                                    series,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    )
-                });
-                menu.item(
-                    PopupMenuItem::new(tr("common.delete"))
-                        .icon(IconName::Trash)
-                        .on_click(move |_, _, cx| {
-                            delete_state.update(cx, |state, cx| {
-                                state.delete_calendar_event(&delete_key, cx)
-                            });
-                            delete_peek.update(cx, |peek, cx| peek.close(cx));
-                        }),
-                )
-            })
-            .into_any_element()
-    }
 }
 
 /// A rounded panel on the dialog, as Teams groups the meeting details.
@@ -1255,7 +1241,7 @@ fn fact_row(name: IconName, content: impl IntoElement) -> Div {
 
 fn section_heading(text: String) -> Div {
     div()
-        .text_size(px(14.))
+        .text_size(theme::text_body())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text_soft())
         .child(text)
@@ -1291,14 +1277,14 @@ fn person_row(face: AnyElement, name: &str, role: Option<String>) -> Div {
             .min_w(px(0.))
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(theme::text_body())
                     .text_color(theme::text())
                     .truncate()
                     .child(name.to_owned()),
             )
             .children(role.map(|role| {
                 div()
-                    .text_size(px(12.))
+                    .text_size(theme::text_small())
                     .text_color(theme::text_muted())
                     .child(role)
             })),
@@ -1320,7 +1306,7 @@ fn accepted_count(event: &CalendarEvent) -> Option<(u32, u32)> {
     let invited: Vec<&EventAttendee> = event
         .attendees
         .iter()
-        .filter(|attendee| !is_organizer(event, attendee))
+        .filter(|attendee| !event.is_organizer(attendee))
         .collect();
     let (accepted, total) = if invited.is_empty() {
         let counts = event.response_counts.filter(|counts| !counts.is_empty())?;
@@ -1336,18 +1322,6 @@ fn accepted_count(event: &CalendarEvent) -> Option<(u32, u32)> {
         (accepted as u32, invited.len() as u32)
     };
     (total > 0).then_some((accepted, total))
-}
-
-/// Outlook lists the organizer among the attendees, often without the organizer response, so
-/// they are also known by address or, without one, by name.
-fn is_organizer(event: &CalendarEvent, attendee: &EventAttendee) -> bool {
-    if attendee.response == ResponseType::Organizer {
-        return true;
-    }
-    match (&attendee.address, &event.organizer_address) {
-        (Some(address), Some(organizer)) => address.eq_ignore_ascii_case(organizer),
-        _ => event.organizer_name.as_deref() == Some(attendee.name.as_str()),
-    }
 }
 
 /// The first names for the attendee line, organizer first, and how many are left out. The caller
@@ -1400,6 +1374,31 @@ fn copy_join_clipboard(url: &str, dial_in: Option<&DialIn>) -> String {
     }
 }
 
+/// The copy of an event that knows most about it. The grid's copy can lack its text and people.
+pub(super) fn known_details(
+    event: &CalendarEvent,
+    calendar: &Entity<CalendarState>,
+    app: &Entity<AppState>,
+    cx: &App,
+) -> CalendarEvent {
+    calendar
+        .read(cx)
+        .calendar_week
+        .events
+        .iter()
+        .chain(app.read(cx).calendar_events.iter())
+        .filter(|known| known.object_id == event.object_id)
+        .reduce(|best, candidate| {
+            if event_detail_score(candidate) > event_detail_score(best) {
+                candidate
+            } else {
+                best
+            }
+        })
+        .unwrap_or(event)
+        .clone()
+}
+
 fn event_detail_score(event: &CalendarEvent) -> u8 {
     u8::from(event.body_html.is_some()) * 32
         + u8::from(!event.attendees.is_empty()) * 16
@@ -1417,6 +1416,55 @@ fn event_detail_score(event: &CalendarEvent) -> u8 {
         ) * 4
         + u8::from(event.response_counts.is_some()) * 2
         + u8::from(event.series_master_id.is_some())
+}
+
+fn subject_label(event: &CalendarEvent) -> String {
+    if event.cancelled {
+        format!("{}{}", tr("calendar.peek.canceled_prefix"), event.subject)
+    } else if event.subject.is_empty() {
+        tr("calendar.peek.no_title")
+    } else {
+        event.subject.clone()
+    }
+}
+
+fn organizer_label(event: &CalendarEvent) -> String {
+    event
+        .organizer_name
+        .clone()
+        .or_else(|| event.organizer_address.clone())
+        .unwrap_or_default()
+}
+
+fn hover_lines(event: &CalendarEvent) -> Vec<String> {
+    let mut lines = vec![
+        subject_label(event),
+        peek_when_label(event),
+        organizer_label(event),
+        location_label(event),
+    ];
+    lines.retain(|line| !line.is_empty());
+    lines
+}
+
+pub(super) fn event_tooltip(
+    event: &CalendarEvent,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let event = event.clone();
+    move |window, cx| {
+        let lines = hover_lines(&event);
+        Tooltip::element(move |_, _| {
+            v_flex()
+                .debug_selector(|| EVENT_TOOLTIP_TAG.into())
+                .max_w(px(TOOLTIP_MAX_WIDTH))
+                .children(lines.iter().enumerate().map(|(index, line)| {
+                    div()
+                        .when(index == 0, |title| title.font_weight(FontWeight::SEMIBOLD))
+                        .child(line.clone())
+                }))
+        })
+        .build(window, cx)
+    }
 }
 
 fn peek_when_label(event: &CalendarEvent) -> String {
@@ -1687,7 +1735,7 @@ fn agenda_image_fallback(link: Option<&str>, alt: Option<&str>, index: usize) ->
             .id(id)
             .w_full()
             .cursor_pointer()
-            .text_size(px(13.))
+            .text_size(theme::text_label())
             .text_color(theme::accent_text())
             .child(div().underline().child(label.to_owned()))
             .on_click(move |_, _, cx| open_link(&link, cx))
@@ -1695,7 +1743,7 @@ fn agenda_image_fallback(link: Option<&str>, alt: Option<&str>, index: usize) ->
     }
     div()
         .w_full()
-        .text_size(px(13.))
+        .text_size(theme::text_label())
         .text_color(theme::text_muted())
         .child(label.to_owned())
         .into_any_element()
@@ -1786,9 +1834,11 @@ pub fn open_calendar_event(
 
 #[cfg(test)]
 mod tests {
+    use app_base::format::{clock_label, weekday_date_year_label};
     use chatsvc::{AttendeeResponseCounts, CalendarEvent, EventAttendee, ResponseType};
+    use chrono::{Local, NaiveDate, NaiveTime, TimeZone as _, Utc};
 
-    use super::{accepted_count, attendee_names};
+    use super::{accepted_count, attendee_names, hover_lines};
 
     fn person(name: &str, response: ResponseType) -> EventAttendee {
         EventAttendee {
@@ -1797,6 +1847,41 @@ mod tests {
             response,
             required: true,
         }
+    }
+
+    #[test]
+    fn the_hover_lines_skip_what_an_event_does_not_have() {
+        let _guard = crate::i18n::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
+        let at = |day, hour| {
+            let local = Local.with_ymd_and_hms(2026, 11, day, hour, 0, 0);
+            local.unwrap().with_timezone(&Utc)
+        };
+        let date = weekday_date_year_label(NaiveDate::from_ymd_opt(2026, 11, 9).unwrap());
+        let timed = CalendarEvent {
+            subject: "Planning".to_owned(),
+            organizer_name: Some("Mara".to_owned()),
+            location: Some("Room 2".to_owned()),
+            start: at(9, 10),
+            end: at(9, 11),
+            ..Default::default()
+        };
+        let clock = |hour| clock_label(&NaiveTime::from_hms_opt(hour, 0, 0).unwrap());
+        let time = format!("{date} {} - {}", clock(10), clock(11));
+        assert_eq!(
+            hover_lines(&timed),
+            ["Planning", time.as_str(), "Mara", "Room 2"]
+        );
+
+        let all_day = CalendarEvent {
+            subject: "Offsite".to_owned(),
+            all_day: true,
+            start: at(9, 0),
+            end: at(10, 0),
+            ..Default::default()
+        };
+        let time = format!("All day · {date}");
+        assert_eq!(hover_lines(&all_day), ["Offsite", time.as_str()]);
     }
 
     #[test]

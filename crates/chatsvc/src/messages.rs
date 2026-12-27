@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use session::{ApiResponse, IC3, Method, Request, Scope, Session};
 
 use crate::error::{Error, Result};
@@ -159,7 +159,8 @@ impl<T: MessageTransport> Messages<T> {
     }
 
     /// `mentions` is the JSON text of the chatsvc mention entries for the spans in `html`.
-    /// The PUT replaces all properties, so subjects and the `qtdMsgs` JSON must be sent again.
+    /// The PUT replaces all properties: what the message has besides these is read first and sent
+    /// again, or its files, cards, links and importance would be gone for everybody.
     pub async fn edit_message_with_mentions(
         &self,
         conversation: &ConversationRef,
@@ -170,7 +171,8 @@ impl<T: MessageTransport> Messages<T> {
         qtd_msgs: Option<&str>,
     ) -> Result<()> {
         let url = self.message_url(conversation, message_id);
-        let mut body = edit_body(message_id, html);
+        let current = self.current_properties(&url).await?;
+        let mut body = edit_body(message_id, html, kept_properties(&current, html));
         if let Some(mentions) = mentions {
             body["properties"]["mentions"] = json!(mentions);
         }
@@ -250,6 +252,25 @@ impl<T: MessageTransport> Messages<T> {
             .await
     }
 
+    /// Tries `keys` in turn until Teams takes one; only a refused key (400) leads to the next.
+    pub async fn set_first_accepted_emotion(
+        &self,
+        conversation: &ConversationRef,
+        message_id: &str,
+        keys: &[String],
+    ) -> Result<()> {
+        let mut refused = Error::UnexpectedAnswer("no reaction key".into());
+        for key in keys {
+            match self.set_emotion(conversation, message_id, key).await {
+                Err(error @ Error::Session(session::Error::Api { status: 400, .. })) => {
+                    refused = error;
+                }
+                outcome => return outcome,
+            }
+        }
+        Err(refused)
+    }
+
     pub async fn unset_emotion(
         &self,
         conversation: &ConversationRef,
@@ -312,7 +333,7 @@ impl<T: MessageTransport> Messages<T> {
         })
     }
 
-    pub async fn send_typing(&self, conversation: &ConversationRef, active: bool) -> Result<()> {
+    pub async fn send_typing(&self, conversation: &ConversationRef) -> Result<()> {
         let url = format!(
             "{}/{}/messages",
             self.base_url,
@@ -320,7 +341,7 @@ impl<T: MessageTransport> Messages<T> {
         );
         let answer = self
             .transport
-            .send(Request::with_body(Method::Post, &url, typing_body(active)))
+            .send(Request::with_body(Method::Post, &url, typing_body()))
             .await?;
         ensure_success(&answer)
     }
@@ -347,6 +368,17 @@ impl<T: MessageTransport> Messages<T> {
         ensure_success(&answer)
     }
 
+    /// Without them nothing is written: an edit that loses a file is worse than none.
+    async fn current_properties(&self, url: &str) -> Result<Value> {
+        let mut answer = self.transport.send(Request::get(url)).await?;
+        if answer.status == 404 {
+            tokio::time::sleep(self.retry_delay).await;
+            answer = self.transport.send(Request::get(url)).await?;
+        }
+        ensure_success(&answer)?;
+        Ok(answer.body["properties"].take())
+    }
+
     async fn put(&self, url: &str, body: &Value) -> Result<ApiResponse> {
         self.transport
             .send(Request::with_body(Method::Put, url, body.clone()))
@@ -354,32 +386,107 @@ impl<T: MessageTransport> Messages<T> {
     }
 }
 
-fn edit_body(message_id: &str, html: &str) -> Value {
+fn edit_body(message_id: &str, html: &str, mut properties: Map<String, Value>) -> Value {
+    let edited_at = Utc::now().timestamp_millis().to_string();
+    properties.insert("edittime".to_owned(), json!(edited_at));
     json!({
         "id": message_id,
         "content": html,
         "messagetype": "RichText/Html",
         "contenttype": "text",
-        "properties": {"edittime": Utc::now().timestamp_millis().to_string()},
+        "properties": properties,
     })
 }
 
-fn rich_text_body(html: &str, display_name: &str, properties: &Value) -> Value {
-    json!({
-        "clientmessageid": new_client_message_id(),
+/// What a client writes into a message. The service makes the others itself, such as the
+/// reactions and the language.
+const KEPT_ON_EDIT: [&str; 8] = [
+    "importance",
+    "subject",
+    "title",
+    "files",
+    "cards",
+    "links",
+    "formatVariant",
+    "crossPostId",
+];
+/// Where a forwarded message comes from. Several have a number behind the name.
+const FORWARD_CONTEXT: &str = "originalMessageContext";
+const MENTION_TYPE: &str = "schema.skype.com/Mention";
+
+fn kept_properties(current: &Value, html: &str) -> Map<String, Value> {
+    let kept = |name: &str| {
+        KEPT_ON_EDIT.contains(&name)
+            || name.starts_with(FORWARD_CONTEXT)
+            // For the spans that are still in the text; new ones replace them.
+            || (name == "mentions" && html.contains(MENTION_TYPE))
+    };
+    let current = current.as_object().into_iter().flatten();
+    let mut properties: Map<String, Value> = current
+        .filter(|(name, value)| kept(name) && !value.is_null())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    if let Some(links) = properties.get_mut("links") {
+        *links = links_in(links, html);
+    }
+    properties
+}
+
+/// The previews of the links that are still in the text.
+fn links_in(links: &Value, html: &str) -> Value {
+    let listed: Option<Vec<Value>> = match links {
+        Value::String(text) => serde_json::from_str(text).ok(),
+        list => serde_json::from_value(list.clone()).ok(),
+    };
+    let Some(mut listed) = listed else {
+        return links.clone();
+    };
+    listed.retain(|link| {
+        let url = link["url"].as_str().or(link["itemid"].as_str());
+        url.is_none_or(|url| html.contains(url) || html.contains(&url.replace('&', "&amp;")))
+    });
+    match links {
+        Value::String(_) => json!(Value::Array(listed).to_string()),
+        _ => Value::Array(listed),
+    }
+}
+
+pub(crate) fn message_body(
+    client_message_id: &str,
+    html: &str,
+    display_name: &str,
+    properties: &Value,
+    message_id: Option<&str>,
+) -> Value {
+    let mut body = json!({
+        "clientmessageid": client_message_id,
         "content": html,
         "messagetype": "RichText/Html",
         "contenttype": "text",
         "imdisplayname": display_name,
         "amsreferences": [],
         "properties": properties,
-    })
+    });
+    if let Some(id) = message_id {
+        body["id"] = json!(id);
+    }
+    body
+}
+
+fn rich_text_body(html: &str, display_name: &str, properties: &Value) -> Value {
+    message_body(
+        &new_client_message_id(),
+        html,
+        display_name,
+        properties,
+        None,
+    )
 }
 
 const CLIENT_MESSAGE_ID_LENGTH: usize = 19;
 
 /// Teams web: two random `uint32` as decimal strings, joined and cut to 19 characters.
-pub(crate) fn new_client_message_id() -> String {
+pub fn new_client_message_id() -> String {
     let random = uuid::Uuid::new_v4().as_u128();
     let first = (random >> 96) as u32;
     let second = (random >> 64) as u32;
@@ -388,10 +495,11 @@ pub(crate) fn new_client_message_id() -> String {
     id
 }
 
-fn typing_body(active: bool) -> Value {
+/// Teams web tells when somebody types, never that they stopped: it runs out by itself.
+fn typing_body() -> Value {
     json!({
         "content": "",
-        "messagetype": if active { "Control/Typing" } else { "Control/ClearTyping" },
+        "messagetype": "Control/Typing",
         "contenttype": "Application/Message",
     })
 }
@@ -466,6 +574,7 @@ fn response_shape(body: &Value) -> String {
 }
 
 const MISSING_THREAD_SUB_CODE: &str = "LocationLookupFailed";
+const NO_CONVERSATION: &str = "Conversation was not found";
 
 /// A failed message post is reported by status and response shape only; the body can hold
 /// private error text. Of it only the sub code that asks for a new 1:1 thread is kept.
@@ -523,8 +632,17 @@ pub(crate) fn acl_check_failed(body: &Value) -> bool {
         && has_sub_code(body, "AclCheckFailed")
 }
 
+/// The answer names the thread when it reads or writes messages, and only says that there is no
+/// such conversation when it writes a property, such as hide.
 pub fn missing_thread(status: u16, body: &Value) -> bool {
-    status == 404 && has_sub_code(body, MISSING_THREAD_SUB_CODE)
+    status == 404 && (has_sub_code(body, MISSING_THREAD_SUB_CODE) || says_not_found(body))
+}
+
+fn says_not_found(body: &Value) -> bool {
+    body["message"]
+        .as_str()
+        .and_then(|message| serde_json::from_str::<Value>(message).ok())
+        .is_some_and(|inner| inner["message"] == NO_CONVERSATION)
 }
 
 #[cfg(test)]
@@ -557,6 +675,24 @@ mod acl_check_tests {
         assert!(!super::missing_thread(403, &missing));
         assert!(!super::missing_thread(403, &denied()));
         assert!(!super::missing_thread(404, &denied()));
+    }
+
+    #[test]
+    fn a_property_of_an_unknown_conversation_counts_as_a_missing_thread() {
+        let answer = |message: &str| json!({"errorCode": 404, "message": message});
+        let unknown = answer(
+            r#"{"errorCode":404,"message":"Conversation was not found","subErrorCode":"x"}"#,
+        );
+        assert!(super::missing_thread(404, &unknown));
+        assert!(!super::missing_thread(500, &unknown));
+        assert!(!super::missing_thread(
+            404,
+            &answer("Conversation was not found")
+        ));
+        assert!(!super::missing_thread(
+            404,
+            &answer(r#"{"message":"Message was not found"}"#)
+        ));
     }
 
     #[test]
