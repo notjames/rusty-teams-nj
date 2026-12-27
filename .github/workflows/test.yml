@@ -185,8 +185,8 @@ jobs:
     concurrency:
       group: test-macos-${{ github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}
       cancel-in-progress: false
-    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.macos != 'false' }}
-    runs-on: macos-latest
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.code != 'false' }}
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
