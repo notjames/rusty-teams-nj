@@ -376,7 +376,7 @@ class FoundInCodeTests(unittest.TestCase):
             "`crates/core/src/people.rs:10`",
             "`crates/core/src/people.rs:10-20`",
             "`crates/core/src/people.rs#L10-L20`",
-            "[here](https://github.com/danieldaeschle/rusty-teams/blob/main/crates/core/src/people.rs#L10)",
+            "[here](https://github.com/notjames/rusty-teams-nj/blob/main/crates/core/src/people.rs#L10)",
         ):
             with self.subTest(reference):
                 self.assertTrue(triage.found_in_code(f"See {reference}."))

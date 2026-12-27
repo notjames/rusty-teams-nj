@@ -32,7 +32,7 @@ Wayland is the supported Linux session. X11 is a best-effort fallback, not a ful
 - CI runs the tests on Linux and Windows for every pull request that is not a draft.
 - Commit and PR title format: `type(scope): message`, with `type` one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `chore`, `ci`, `build`, a lowercase scope and no emoji.
 - The PR title becomes the squash commit and a line in the release notes (`feat` under New, `fix` under Fixes). Write it as a user would read it: `fix(chat): a sent image no longer blinks`, not `fix(chat): handle download race`.
-- Rebase on `main` instead of merging it in. Answer actionable review comments or say that you will not.
+- Rebase on `candidate` instead of merging it in. Answer actionable review comments or say that you will not.
 
 ## When a PR is ready for review
 
