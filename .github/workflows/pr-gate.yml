@@ -1,6 +1,7 @@
 # Checks that a pull request is ready for review (CONTRIBUTING.md, "When a PR is ready for review").
 # pull_request_target so it also runs on forks of first-time contributors without approval.
-# It checks out main only and reads the PR as data through the API: never check out or run PR code here.
+# It checks out candidate only (this fork's PR base; master, the default branch, changes only at release
+# promotion) and reads the PR as data through the API: never check out or run PR code here.
 name: PR gate
 
 on:
@@ -29,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: candidate
           persist-credentials: false
           sparse-checkout: .github/scripts
 

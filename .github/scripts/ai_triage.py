@@ -279,7 +279,7 @@ def evaluate(repository: str, token: str, copilot_token: str, count: int) -> int
 
 def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--eval" and sys.argv[2].isdigit():
-        repository = os.environ.get("GITHUB_REPOSITORY") or "danieldaeschle/rusty-teams"
+        repository = os.environ.get("GITHUB_REPOSITORY") or "notjames/rusty-teams-nj"
         return evaluate(
             repository, os.environ.get("GITHUB_TOKEN", ""), os.environ.get("COPILOT_GITHUB_TOKEN", ""), int(sys.argv[2])
         )
