@@ -7,7 +7,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::calendar_event_dialog::open_calendar_event;
+use super::calendar_event_dialog::{event_tooltip, open_calendar_event};
 use super::calendar_view::event_menu;
 use crate::CalendarState;
 use crate::call::week_grid::{
@@ -72,8 +72,10 @@ fn event_chip(
         }
     };
     let time = start.map(|start| clock_label(&start));
+    let subject_tag = format!("calendar-event/{}", event.subject);
     h_flex()
         .id(id)
+        .debug_selector(move || subject_tag)
         .h(px(CHIP_HEIGHT))
         .flex_none()
         .w_full()
@@ -83,7 +85,7 @@ fn event_chip(
         .rounded(px(6.))
         .bg(color.opacity(if all_day { 0.28 } else { 0.14 }))
         .hover(move |chip| chip.bg(color.opacity(if all_day { 0.4 } else { 0.24 })))
-        .text_size(px(11.5))
+        .text_size(theme::text_caption())
         .text_color(theme::text())
         .children(time.map(|time| div().flex_none().text_color(theme::text_soft()).child(time)))
         .child(div().flex_1().min_w_0().truncate().child({
@@ -94,12 +96,15 @@ fn event_chip(
                 format!("{} · {label}", event.subject)
             }
         }))
+        .tooltip(event_tooltip(event))
         // The chip opens its meeting; the rest of the cell opens the day.
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             open_calendar_event(open_state.clone(), open_event.clone(), window, cx);
         })
-        .context_menu(move |menu, _, _| event_menu(menu, &menu_state, &menu_event, send_response))
+        .context_menu(move |menu, window, cx| {
+            event_menu(menu, &menu_state, &menu_event, send_response, window, cx)
+        })
         .into_any_element()
 }
 
@@ -154,7 +159,7 @@ fn day_cell(
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .text_size(px(12.))
+                    .text_size(theme::text_small())
                     .when(is_today, |number| {
                         number
                             .bg(theme::accent())
@@ -189,7 +194,7 @@ fn day_cell(
             cell.child(
                 div()
                     .px(px(6.))
-                    .text_size(px(11.5))
+                    .text_size(theme::text_caption())
                     .text_color(theme::text_muted())
                     .child(more_label(hidden)),
             )
@@ -314,7 +319,7 @@ pub fn month_grid(
                     div()
                         .flex_1()
                         .px(px(10.))
-                        .text_size(px(12.))
+                        .text_size(theme::text_small())
                         .text_color(theme::text_muted())
                         .child(weekday_name(*day, WeekdayWidth::Short))
                 })),

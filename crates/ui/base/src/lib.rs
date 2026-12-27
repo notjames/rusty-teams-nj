@@ -11,6 +11,7 @@ pub mod fuzzy;
 pub mod image_clipboard;
 pub mod image_view_math;
 pub mod inline_image;
+pub mod link_handler;
 #[cfg(target_os = "linux")]
 pub mod linux_desktop;
 #[cfg(target_os = "linux")]
@@ -23,14 +24,19 @@ mod linux_idle;
 pub mod linux_mic_mute;
 #[cfg(locales_from_disk)]
 mod locale_catalogs;
+pub mod month_grid;
 pub mod native_dumps;
 pub mod open_link;
 pub mod orgs;
+pub mod os_version;
+mod peer_user;
+pub mod print_page;
 pub mod regional;
 pub mod release_feed;
 pub mod release_signature;
 pub mod runtime;
 pub mod schedule_time;
+pub mod shell_console;
 pub mod start_flags;
 pub mod support;
 pub mod task_dialog;
@@ -38,6 +44,7 @@ pub mod ui_locale;
 pub mod updater;
 pub mod user_activity;
 pub mod version;
+pub mod wake;
 pub mod window_focus;
 
 pub const APP_NAME: &str = "Rusty Teams NJ";

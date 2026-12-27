@@ -106,11 +106,12 @@ Nightly builds of `main` are pre-releases tagged `v<next version>-nightly.<date>
 
 **Agents (MCP)**
 
-- Local MCP server, off by default (Settings > MCP)
-- Choose which chats and channels agents can read. With write access, they can also send messages, edit or delete your messages, and add or remove your reactions.
+- Local MCP server, off by default (Settings > MCP and CLI)
+- Choose which chats and channels agents can read, with their pictures and attached files. With write access, they can also send messages, edit or delete your messages, and add or remove your reactions.
 - You review each change by default. You can [skip review temporarily in one chat](docs/agent-actions.md#message-permissions).
 - One-click setup for Claude Code, Codex CLI, Copilot CLI, VS Code and Cursor
 - Hand a message to a coding-agent CLI from the message toolbar
+- Read your chats in scripts with the [`teams` command](docs/command-line.md), under the same access rules
 
 **App**
 
@@ -125,7 +126,7 @@ After each call, a pseudonymized call report is saved to the app data folder `ca
 
 | | Windows | Linux | macOS |
 |---|---|---|---|
-| Supported | x64 and ARM64 | x86_64 on Wayland | macOS 14+ on Apple Silicon only (no Intel builds) |
+| Supported | x64 and ARM64 | x86_64 and ARM64 on Wayland | macOS 14+ on Apple Silicon only (no Intel builds) |
 | Download | `.exe` | `.tar.gz`, AppImage, deb, rpm, Arch package, Flatpak | `.app` |
 | Sign-in | Embedded WebView2 | Your browser, headless | Your browser, headless |
 | Tray | Yes | StatusNotifierItem | Menu bar |
@@ -134,12 +135,13 @@ After each call, a pseudonymized call report is saved to the app data folder `ca
 <details>
 <summary><b>Sign-in on Linux and macOS</b></summary>
 
-- Uses your default browser if it is Chromium- or Firefox-based, else the first one installed: Chrome, Chromium, Edge, Brave, Helium, Vivaldi, Firefox, Zen, LibreWolf, Floorp.
+- Uses your default browser if it is Chromium- or Firefox-based, else the first one installed: Chrome, Chromium, Edge, Brave, Brave Origin, Helium, Vivaldi, Firefox, Zen, LibreWolf, Floorp.
 - Settings > General > Teams session browser picks another one.
 - The browser runs headless with its own profile and only shows a window when Teams asks you to sign in.
 - `--endpoint` connects to a Chrome you started yourself.
 - On macOS, if clicking Chrome in the Dock opens no window after Rusty Teams starts, quit both apps and run `open --env TEAMS_CHROME_FIRST=1 -a "Rusty Teams"`. For that run, Rusty Teams starts Google Chrome hidden before its own headless Chrome if Chrome is closed. This can restore personal tabs. The two profiles stay separate.
 - On macOS, Rusty Teams starts Firefox, Zen, LibreWolf or Floorp in the background first when that app is closed, so the Dock icon still opens your own browser. This can restore personal tabs. The two profiles stay separate.
+- `--chrome-approval` attaches to a Chrome you already have running. Turn on remote debugging in Chrome first: `chrome://inspect/#remote-debugging`. Keep a Teams tab open, start the app with `--chrome-approval`, then click Allow in Chrome's dialog. The app connects over 127.0.0.1 and does not close your browser. `--chrome-user-data <dir>` picks another profile. Experimental.
 
 </details>
 
@@ -215,6 +217,8 @@ Google Calendar refresh tokens use the OS keyring, keyed by account id; access t
 | Write | Sends, edits and reactions go out through Graph or the chat service, then the cache updates |
 | Search | Local FTS5 index over cached messages |
 
+The SQLite cache migrates forward only. A newer build can raise its schema version (for example schema 44 adds section icons) and an older build then refuses that database with a schema-too-new error. To go back to an older build, keep using the newer build for that data folder, or restore a copy of `cache.sqlite3` (with its `-wal` and `-shm` files, if present) taken before the newer build started; deleting the database also starts signed out and loses local-only cached state.
+
 </details>
 
 <details>
@@ -247,13 +251,13 @@ Google Calendar refresh tokens use the OS keyring, keyed by account id; access t
 | `core` | Sync engine, draft model, people ranking, cards |
 | `store` | SQLite cache, migrations, search, image file cache |
 | `calling` | Native calls: Teams signaling, SDP translation, libwebrtc audio and video |
-| `mcp` | Local MCP server |
+| `mcp` | Local MCP server and the route of the `teams` command |
+| `command-line` | The `teams` command |
 | `graph` | Typed Microsoft Graph client with batching and paging |
 | `chatsvc` | Teams chat service: Trouter realtime, pins, folders, receipts |
 | `session` | `Transport` trait, CDP session, in-page fetch |
 | `webview` | Hidden WebView2 host (Windows only) |
 | `browser` | Chrome lifecycle and watchdog for the CDP transport |
-| `cli` | `teams-probe`, a read-only end-to-end check |
 
 </details>
 
@@ -285,6 +289,7 @@ sudo apt install clang mold sccache pkg-config libclang-dev libglib2.0-dev libfo
 | macOS `.app` for Intel Macs (unsupported source build) | `MACOS_TARGET=x86_64-apple-darwin scripts/build-macos.sh crates/app teams` |
 | Linux packages in `dist/release` (deb and rpm need [nfpm](https://nfpm.goreleaser.com)) | `packaging/linux/package.sh` |
 | Against Chrome on a debug port | `cargo run -p app -- --endpoint http://127.0.0.1:9222` |
+| Attach to a running Chrome 144+ session (enable `chrome://inspect/#remote-debugging` first, click Allow once) | `cargo run -p app -- --chrome-approval` |
 
 </details>
 

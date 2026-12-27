@@ -148,6 +148,31 @@ pub fn share_id(url: &str) -> String {
     format!("u!{}", URL_SAFE_NO_PAD.encode(url))
 }
 
+/// A download link opens the file without a sign-in, so an error only names its host.
+fn without_download_link(error: session::Error) -> session::Error {
+    match error {
+        session::Error::Api {
+            status,
+            url,
+            message,
+            body,
+        } => session::Error::Api {
+            status,
+            url: url
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .splitn(4, '/')
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("/"),
+            message,
+            body,
+        },
+        other => other,
+    }
+}
+
 /// Inclusive ranges of at most `chunk` bytes that cover `total` bytes.
 pub fn download_ranges(total: u64, chunk: u64) -> Vec<(u64, u64)> {
     let mut ranges = Vec::new();
@@ -371,6 +396,28 @@ impl Graph {
         self.drive_item_request(&url).await
     }
 
+    /// What the file at `open_url` says, as HTML. Only for the formats Graph converts, such as
+    /// Loop components.
+    pub async fn shared_file_as_html(&self, open_url: &str) -> Result<String> {
+        let url = urls::shared_drive_item_as_html(&share_id(open_url));
+        match self.html_request(self.session(), &url).await {
+            Err(error) if unauthorized(&error) && self.has_home_drive() => {
+                self.html_request(self.drive_session(true)?, &url).await
+            }
+            other => other,
+        }
+    }
+
+    async fn html_request(&self, session: &Session, url: &str) -> Result<String> {
+        let answer = session
+            .request(Method::Get, url, &Scope::graph(FILES_SCOPE), None)
+            .await?;
+        match answer.body {
+            serde_json::Value::String(html) => Ok(html),
+            _ => Err(Error::Download("the file did not come as HTML".into())),
+        }
+    }
+
     pub async fn resolve_drive_item(&self, drive_id: &str, item_id: &str) -> Result<SharedFile> {
         let url = urls::drive_item(drive_id, item_id);
         self.drive_item_request(&url).await
@@ -407,7 +454,8 @@ impl Graph {
         let answer = self
             .session()
             .send(request, &Scope::graph(FILES_SCOPE))
-            .await?;
+            .await
+            .map_err(without_download_link)?;
         if start > 0 && answer.status != 206 {
             return Err(Error::Download(format!(
                 "range ignored (HTTP {})",
@@ -584,6 +632,19 @@ mod tests {
         assert_eq!(share_id("a?>"), "u!YT8-");
         let id = share_id("https://contoso.sharepoint.com/:w:/r/sites/x/Doc.docx?d=w1&csf=1");
         assert!(id.starts_with("u!") && !id.contains(['=', '+', '/']));
+    }
+
+    #[test]
+    fn a_failed_download_does_not_show_the_link() {
+        let error = session::Error::api(
+            403,
+            "https://contoso.sharepoint.com/_layouts/15/download.aspx?tempauth=secret",
+            json!("expired"),
+        );
+        assert_eq!(
+            without_download_link(error).to_string(),
+            "HTTP 403: \"expired\" (https://contoso.sharepoint.com)"
+        );
     }
 
     #[test]

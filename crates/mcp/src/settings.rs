@@ -30,6 +30,28 @@ pub fn load(store: &Store) -> AgentPolicy {
     policy
 }
 
+/// Where the running app listens, for the `teams` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalServer {
+    pub port: u16,
+    pub token: String,
+}
+
+/// Reads the app's data without writing to it. None when local access is off.
+pub fn local_server(database: &std::path::Path) -> store::Result<Option<LocalServer>> {
+    let read = |key| store::read_meta(database, key);
+    let (Some(settings), Some(token)) = (read(SETTINGS_KEY)?, read(TOKEN_KEY)?) else {
+        return Ok(None);
+    };
+    let policy = parse(&settings);
+    Ok(
+        (policy.enabled && !token.is_empty()).then_some(LocalServer {
+            port: policy.port,
+            token,
+        }),
+    )
+}
+
 pub fn save(store: &Store, policy: &AgentPolicy) {
     let _ = store.set_meta(SETTINGS_KEY, &serialize(policy));
 }
@@ -88,8 +110,15 @@ fn serialize(policy: &AgentPolicy) -> String {
         ("write", policy.write.to_string()),
         ("review", policy.review.to_string()),
         ("calendar", policy.calendar.to_string()),
+        ("calendar_details", policy.calendar_details.to_string()),
         ("transcripts", policy.transcripts.to_string()),
         ("meetings", policy.meetings.to_string()),
+        ("organize", policy.organize.to_string()),
+        ("manage", policy.manage.to_string()),
+        ("status", policy.status.to_string()),
+        ("calls", policy.calls.to_string()),
+        ("runs", policy.runs.to_string()),
+        ("settings", policy.settings.to_string()),
     ]
     .iter()
     .map(|(key, value)| format!("{key}={value}"))
@@ -112,10 +141,20 @@ fn parse(text: &str) -> AgentPolicy {
             "write" | "propose" => policy.write = flag,
             "review" => policy.review = flag,
             "calendar" => policy.calendar = flag,
+            "calendar_details" => policy.calendar_details = flag,
             "transcripts" => policy.transcripts = flag,
             "meetings" => policy.meetings = flag,
+            "organize" => policy.organize = flag,
+            "manage" => policy.manage = flag,
+            "status" => policy.status = flag,
+            "calls" => policy.calls = flag,
+            "runs" => policy.runs = flag,
+            "settings" => policy.settings = flag,
             _ => {}
         }
+    }
+    if !policy.calendar {
+        policy.calendar_details = false;
     }
     policy
 }
@@ -139,11 +178,25 @@ mod tests {
             write: true,
             review: false,
             calendar: true,
+            calendar_details: true,
             transcripts: true,
             meetings: true,
+            organize: true,
+            manage: true,
+            status: true,
+            calls: true,
+            runs: true,
+            settings: true,
             granted: BTreeSet::new(),
         };
         assert_eq!(parse(&serialize(&policy)), policy);
+    }
+
+    #[test]
+    fn calendar_details_cannot_stay_on_without_calendar_access() {
+        let policy = parse("calendar=false\ncalendar_details=true");
+        assert!(!policy.calendar);
+        assert!(!policy.calendar_details);
     }
 
     #[test]
@@ -204,6 +257,22 @@ mod tests {
             .unwrap();
         assert_eq!(load(&store), AgentPolicy::default());
         assert_eq!(store.meta(SETTINGS_KEY).unwrap(), None);
+    }
+
+    #[test]
+    fn a_server_without_a_token_is_not_found() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("db.sqlite");
+        let store = Store::open(&path).unwrap();
+        let policy = AgentPolicy {
+            enabled: true,
+            ..AgentPolicy::default()
+        };
+        save(&store, &policy);
+        store.set_meta(TOKEN_KEY, "").unwrap();
+        assert!(local_server(&path).unwrap().is_none());
+        let token = load_or_create_token(&store).unwrap();
+        assert_eq!(local_server(&path).unwrap().unwrap().token, token);
     }
 
     #[test]

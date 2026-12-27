@@ -1,3 +1,4 @@
+use crate::hub::ReviewedChange;
 use std::collections::BTreeSet;
 
 pub const DEFAULT_PORT: u16 = 40615;
@@ -36,8 +37,22 @@ pub struct AgentPolicy {
     pub write: bool,
     pub review: bool,
     pub calendar: bool,
+    pub calendar_details: bool,
     pub transcripts: bool,
     pub meetings: bool,
+    /// Pin, mute and hide conversations: changes only the user's own list.
+    pub organize: bool,
+    /// Rename group chats, change their members and leave them. Always with a review.
+    pub manage: bool,
+    /// Set the user's own status. Always with a review.
+    pub status: bool,
+    /// See the call list and the running call, hang up, turn the microphone and camera off, open
+    /// the screen before a meeting. Starting a call always has a review.
+    pub calls: bool,
+    /// See the agents, their runs and what they answered, and stop a run.
+    pub runs: bool,
+    /// Read and change the settings of the app on this device.
+    pub settings: bool,
     /// Conversations with a running write window: readable and writable while it lasts.
     pub granted: BTreeSet<String>,
 }
@@ -52,8 +67,15 @@ impl Default for AgentPolicy {
             write: false,
             review: true,
             calendar: false,
+            calendar_details: false,
             transcripts: false,
             meetings: false,
+            organize: false,
+            manage: false,
+            status: false,
+            calls: false,
+            runs: false,
+            settings: false,
             granted: BTreeSet::new(),
         }
     }
@@ -75,6 +97,34 @@ impl AgentPolicy {
     pub fn can_write(&self, kind: ConversationKind, conversation_id: &str) -> bool {
         self.can_read(kind, conversation_id)
             && (self.write || self.granted.contains(conversation_id))
+    }
+
+    /// Whether the user may still accept this change.
+    pub fn can_change(&self, change: &ReviewedChange, conversation_id: &str) -> bool {
+        match change {
+            ReviewedChange::Respond(_)
+            | ReviewedChange::DeleteMeeting { .. }
+            | ReviewedChange::EditMeeting(_)
+            | ReviewedChange::SetMeetingOptions { .. }
+            | ReviewedChange::ForwardMeeting(_) => self.can_organize_meetings(),
+            ReviewedChange::Call { .. } => {
+                self.calls && self.can_read(ConversationKind::Chat, conversation_id)
+            }
+            ReviewedChange::AddFiles { channel_id, .. } => {
+                self.can_write(ConversationKind::Channel, channel_id)
+            }
+            ReviewedChange::NewChat { .. } => self.enabled && self.manage,
+            change if change.is_personal() => self.enabled && self.status,
+            _ => self.can_manage(ConversationKind::Chat, conversation_id),
+        }
+    }
+
+    pub fn can_propose_changes(&self) -> bool {
+        self.enabled && (self.manage || self.status || self.meetings || self.calls || self.write)
+    }
+
+    pub fn can_manage(&self, kind: ConversationKind, conversation_id: &str) -> bool {
+        self.manage && self.can_read(kind, conversation_id)
     }
 
     pub fn can_organize_meetings(&self) -> bool {
@@ -227,7 +277,14 @@ mod tests {
                 && !policy.write
                 && policy.review
                 && !policy.calendar
+                && !policy.calendar_details
                 && !policy.transcripts
+                && !policy.organize
+                && !policy.manage
+                && !policy.status
+                && !policy.calls
+                && !policy.runs
+                && !policy.settings
         );
         assert_eq!(policy.chats, Access::None);
         assert_eq!(policy.channels, Access::None);

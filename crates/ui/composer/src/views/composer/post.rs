@@ -8,6 +8,7 @@ use crate::banner_image::prepare_banner_image;
 use teams_core::{AnnouncementBanner, BannerBackground};
 
 use super::{COMPOSER_BUTTON_SIZE, COMPOSER_ICON_SIZE, Composer, ComposerEvent};
+use crate::active_locale::localized_input;
 use crate::i18n::{tr, tr_with};
 use crate::runtime;
 use crate::theme;
@@ -90,6 +91,11 @@ impl Composer {
         }
     }
 
+    /// `Some` while a loaded post draft still waits for its card.
+    pub fn take_restored_subject(&mut self) -> Option<Option<String>> {
+        self.restored_subject.take()
+    }
+
     pub(super) fn post_layout(&self) -> bool {
         self.post_subject.is_some() && self.editing.as_ref().is_none_or(|edit| edit.post)
     }
@@ -146,11 +152,22 @@ impl Composer {
     }
 
     /// Saves the draft with its post subject and banner before the post card closes.
-    pub fn leave_conversation(&mut self, next_conversation_id: &str, cx: &mut Context<Self>) {
-        if self.conversation_id.as_deref() != Some(next_conversation_id) {
+    pub fn leave_conversation(
+        &mut self,
+        next_conversation_id: &str,
+        next_thread_root: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_in(next_conversation_id, next_thread_root) {
             self.save_draft_now(cx);
             self.conversation_id = None;
         }
+    }
+
+    pub fn has_headline(&self, cx: &App) -> bool {
+        self.announcement
+            .as_ref()
+            .is_some_and(|draft| !draft.headline.read(cx).value().trim().is_empty())
     }
 
     pub(super) fn announcement_banner(&self, cx: &App) -> Option<AnnouncementBanner> {
@@ -220,8 +237,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let headline =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr(HEADLINE_PLACEHOLDER)));
+        let headline = localized_input(|| tr(HEADLINE_PLACEHOLDER), window, cx);
         let changes = cx.subscribe(&headline, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.schedule_draft_save(cx);
@@ -329,19 +345,22 @@ impl Composer {
                 .items_center()
                 .rounded(px(10.))
                 .bg(theme::surface_raised())
-                .text_size(px(12.))
+                .text_size(theme::text_small())
                 .text_color(theme::text_muted())
                 .child(audience_hint(*count))
         })
     }
 
-    pub fn sync_subject_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = if self.announcement.is_some() {
+    pub fn subject_placeholder(&self) -> String {
+        if self.announcement.is_some() {
             tr(SUBHEADING_PLACEHOLDER)
         } else {
             tr(SUBJECT_PLACEHOLDER)
-        };
-        self.set_subject_placeholder(placeholder, window, cx);
+        }
+    }
+
+    pub fn sync_subject_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_subject_placeholder(self.subject_placeholder(), window, cx);
     }
 
     fn set_subject_placeholder(
@@ -489,7 +508,7 @@ impl Composer {
                 ))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(theme::text_label())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::text_strong())
                         .child(me.display_name.clone()),
@@ -577,7 +596,7 @@ impl Composer {
                     .items_center()
                     .rounded(px(6.))
                     .bg(theme::accent())
-                    .text_size(px(13.))
+                    .text_size(theme::text_label())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::on_accent())
                     .child(tr(POST_LABEL))

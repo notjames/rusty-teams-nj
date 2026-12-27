@@ -48,12 +48,16 @@ impl Composer {
         allowed_importance(self.importance, self.urgent_availability(cx))
     }
 
+    pub fn set_importance(&mut self, importance: MessageImportance) {
+        self.importance = importance;
+    }
+
     pub(super) fn reset_importance(&mut self) {
         self.importance = MessageImportance::Normal;
         self.delivery_menu = false;
     }
 
-    fn choose_importance(
+    pub(super) fn choose_importance(
         &mut self,
         importance: MessageImportance,
         window: &mut Window,
@@ -61,6 +65,7 @@ impl Composer {
     ) {
         self.importance = importance;
         self.delivery_menu = false;
+        self.schedule_draft_save(cx);
         self.focus(window, cx);
         cx.notify();
     }
@@ -137,14 +142,14 @@ impl Composer {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(theme::text_label())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text())
                             .child(option.header_text()),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(theme::text_small())
                             .text_color(theme::text_muted())
                             .child(option.content_text()),
                     ),
@@ -211,7 +216,7 @@ impl Composer {
                 .items_center()
                 .rounded(px(10.))
                 .bg(theme::red().opacity(BANNER_TINT))
-                .text_size(px(12.))
+                .text_size(theme::text_small())
                 .text_color(theme::red_tint())
                 .child(symbol(
                     "notification_important",

@@ -393,6 +393,47 @@ impl AttachmentTray {
         ids
     }
 
+    /// Whether a proposal's attachments fit next to the files that stay. Says so when they don't.
+    pub fn check_room(&mut self, needed: usize) -> bool {
+        let kept = self.items.iter().filter(|item| !item.kind.is_object());
+        let over = (kept.count() + needed).saturating_sub(MAX_ATTACHMENTS);
+        if over > 0 {
+            self.notice = Some(limit_notice(over));
+        }
+        over == 0
+    }
+
+    /// Keep explicitly attached files as documents even if their bytes look like an image.
+    pub fn add_document(&mut self, name: String, bytes: Arc<Vec<u8>>) -> Option<UploadJob> {
+        let id = *self.add_pending(std::slice::from_ref(&name)).first()?;
+        let position = self.items.len() - 1;
+        Some(self.start_file(position, id, name, bytes, false))
+    }
+
+    fn start_file(
+        &mut self,
+        position: usize,
+        id: u64,
+        name: String,
+        bytes: Arc<Vec<u8>>,
+        sent_as_file: bool,
+    ) -> UploadJob {
+        let item = &mut self.items[position];
+        item.name = name.clone();
+        item.size = bytes.len() as u64;
+        item.kind = ItemKind::File {
+            bytes: bytes.clone(),
+            upload: UploadState::Uploading(0),
+            sent_as_file,
+        };
+        UploadJob {
+            id,
+            name,
+            bytes,
+            kind: JobKind::Upload,
+        }
+    }
+
     /// Returns the upload to start when the item turned out to be a file.
     pub fn finish_reading(
         &mut self,
@@ -431,21 +472,7 @@ impl AttachmentTray {
                 None
             }
             Classification::File { sent_as_file } => {
-                let bytes = Arc::new(loaded.bytes);
-                let item = &mut self.items[position];
-                item.name = name.clone();
-                item.size = size;
-                item.kind = ItemKind::File {
-                    bytes: bytes.clone(),
-                    upload: UploadState::Uploading(0),
-                    sent_as_file,
-                };
-                Some(UploadJob {
-                    id,
-                    name,
-                    bytes,
-                    kind: JobKind::Upload,
-                })
+                Some(self.start_file(position, id, name, Arc::new(loaded.bytes), sent_as_file))
             }
         }
     }
@@ -535,6 +562,34 @@ impl AttachmentTray {
         match self.items.remove(position).kind {
             ItemKind::File { upload, .. } => upload.uploaded(),
             _ => None,
+        }
+    }
+
+    /// A message on its way points at these files, so removing their chips deletes nothing.
+    pub fn hand_over_files(&mut self) -> Vec<(u64, UploadedFile)> {
+        self.items
+            .iter_mut()
+            .filter_map(|item| match &mut item.kind {
+                ItemKind::File {
+                    upload: UploadState::Done(done),
+                    ..
+                } => Some((item.id, done.uploaded.take()?)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The message did not go out. A file whose chip is gone stays in the cloud, because Teams
+    /// may have taken the message although the answer got lost.
+    pub fn take_back_files(&mut self, files: Vec<(u64, UploadedFile)>) {
+        for (id, uploaded) in files {
+            if let Some(ItemKind::File {
+                upload: UploadState::Done(done),
+                ..
+            }) = self.kind_of_mut(id)
+            {
+                done.uploaded = Some(uploaded);
+            }
         }
     }
 
@@ -1139,14 +1194,14 @@ fn chip<T: 'static>(
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(theme::text_small())
                         .text_color(theme::text())
                         .child(item.name.clone()),
                 )
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(theme::text_caption())
                         .text_color(subtitle_color)
                         .child(state.subtitle),
                 ),
@@ -1156,7 +1211,7 @@ fn chip<T: 'static>(
                 div()
                     .id(ElementId::Name(format!("attachment-retry-{id}").into()))
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_size(theme::text_small())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::accent_text())
                     .cursor_pointer()
@@ -1445,6 +1500,36 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_a_message_on_its_way_is_not_deleted() {
+        let done = |uploaded| {
+            let reference = FileReference {
+                attachment_id: "f1".into(),
+                content_url: "https://x".into(),
+                name: "plan.pdf".into(),
+            };
+            UploadResult::Done(DoneFile {
+                reference,
+                uploaded: Some(uploaded),
+            })
+        };
+        let (mut tray, id) = tray_with_file();
+        tray.finish_upload(id, done(sample_upload()));
+        let handed_over = tray.hand_over_files();
+        assert_eq!(handed_over, [(id, sample_upload())]);
+        assert_eq!(tray.clone().clear(), []);
+        assert_eq!(tray.clone().remove(id), None);
+        assert_eq!(tray.outgoing_files().len(), 1);
+
+        let mut switched = tray.clone();
+        switched.clear();
+        switched.take_back_files(handed_over.clone());
+        assert!(switched.items().is_empty());
+
+        tray.take_back_files(handed_over);
+        assert_eq!(tray.remove(id), Some(sample_upload()));
+    }
+
+    #[test]
     fn a_failed_share_retries_only_the_share_and_keeps_the_upload() {
         let (mut tray, id) = tray_with_file();
         let uploaded = sample_upload();
@@ -1548,6 +1633,25 @@ mod tests {
         gif.extend_from_slice(&[10, 0, 20, 0]);
         assert_eq!(LoadedFile::new(gif).dimensions, Some((10, 20)));
         assert_eq!(LoadedFile::new(b"%PDF".to_vec()).dimensions, None);
+    }
+
+    #[test]
+    fn editing_an_explicit_file_keeps_its_bytes_and_waits_for_upload() {
+        let mut tray = AttachmentTray::default();
+        let bytes = std::sync::Arc::new(png(8, 8));
+        let job = tray
+            .add_document("figure.png".into(), bytes.clone())
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(&bytes, &job.bytes));
+        assert!(tray.blocks_send());
+        assert!(tray.image(job.id).is_none());
+        tray.finish_upload(job.id, UploadResult::Failed);
+        assert!(tray.blocks_send());
+        let retry = tray.retry(job.id).unwrap();
+        assert_eq!(retry.bytes, bytes);
+        tray.finish_upload(job.id, done("figure.png"));
+        assert!(!tray.blocks_send());
+        assert_eq!(tray.outgoing_files()[0].reference.name, "figure.png");
     }
 
     #[test]

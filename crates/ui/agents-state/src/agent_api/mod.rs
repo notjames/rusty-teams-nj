@@ -1,9 +1,15 @@
+mod agent_runs;
+mod app_requests;
 pub mod body;
 pub mod bridge;
+pub mod changes;
 mod demo;
 pub mod extras;
+pub mod files;
 pub mod image_scale;
+mod meeting_options;
 pub mod meetings;
+mod new_chat;
 pub mod pending;
 pub mod source;
 
@@ -21,14 +27,16 @@ use mcp::{
 use store::Store;
 
 use crate::app_state::{AppEvent, AppState, CaptionLine};
-use crate::backend::Engine;
 use crate::runtime;
+pub use app_requests::AppControl;
 use pending::PendingProposal;
 use source::AppSource;
+use state::account_context::TeamsContext;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProposalStatus {
     Pending,
+    Uploading,
     Stale { answered_at: DateTime<Local> },
     Failed { reason: String },
 }
@@ -42,6 +50,8 @@ pub struct Thumbnail {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProposalPicture {
     pub name: String,
+    /// Where the app read it. None when the agent sent the bytes itself.
+    pub path: Option<String>,
     pub bytes: Arc<Vec<u8>>,
     pub thumbnail: Option<Thumbnail>,
 }
@@ -50,6 +60,7 @@ pub struct ProposalPicture {
 pub struct ProposalEntry {
     pub proposal: Proposal,
     pub body: Arc<Vec<crate::render::Block>>,
+    pub message_bodies: Vec<Arc<Vec<crate::render::Block>>>,
     pub mention_labels: Vec<String>,
     pub images: Vec<ProposalPicture>,
     pub status: ProposalStatus,
@@ -79,8 +90,15 @@ pub struct AgentApi {
     reinstall_note: Option<String>,
     demo: bool,
     announced_meetings: HashSet<String>,
+    announced_changes: HashSet<String>,
     revision_watchers: HashMap<String, Task<()>>,
+    personal_messages: bridge::PersonalMessages,
 }
+
+/// The command wrote or removed a draft in the store of the home org.
+pub struct TypedDraftChanged;
+
+impl EventEmitter<TypedDraftChanged> for AgentApi {}
 
 struct AgentApiHandle(Entity<AgentApi>);
 
@@ -151,6 +169,7 @@ pub fn describe_server_error(error: &mcp::ServerError) -> String {
             "agent_api.cannot_start_server",
             &[("port", &port.to_string()), ("error", &source.to_string())],
         ),
+        mcp::ServerError::NoToken => error.to_string(),
     }
 }
 
@@ -160,6 +179,8 @@ pub fn agent_label(agent: Option<&str>) -> &'static str {
         Some("claude") => "Claude",
         Some("copilot") => "Copilot",
         Some("codex") => "Codex",
+        // `mcp::command` writes under this name.
+        Some("command-line") => "CLI",
         _ => "Agent",
     }
 }
@@ -192,7 +213,9 @@ pub fn init(store: Arc<Store>, demo: bool, cx: &mut App) {
         reinstall_note: None,
         demo,
         announced_meetings: HashSet::new(),
+        announced_changes: HashSet::new(),
         revision_watchers: HashMap::new(),
+        personal_messages: bridge::PersonalMessages::from_now(),
     });
     bridge::drain_ui_events(receiver, api.downgrade(), cx);
     api.update(cx, |api, cx| {
@@ -212,28 +235,63 @@ pub fn init(store: Arc<Store>, demo: bool, cx: &mut App) {
 
 /// Follows one org: its session and the captions of its calls.
 pub fn watch(app: &Entity<AppState>, cx: &mut App) {
-    if let Some(engine) = app.read(cx).engine.clone() {
-        engine_ready(engine, cx);
-    }
+    session_ready(app, cx);
     cx.subscribe(app, |app, event: &AppEvent, cx| match event {
-        AppEvent::EngineReady => {
-            if let Some(engine) = app.read(cx).engine.clone() {
-                engine_ready(engine, cx);
-            }
-        }
+        AppEvent::EngineReady | AppEvent::PersonalSessionChanged => session_ready(&app, cx),
+        AppEvent::Messages(chat_id) => personal_chat_changed(&app, chat_id, cx),
         AppEvent::Caption(line) => note_caption(line, cx),
         AppEvent::CaptionsEnded { thread, call_id } => clear_captions(thread, *call_id, cx),
         _ => {}
     })
     .detach();
+    let Some(api) = handle(cx) else {
+        return;
+    };
+    let app = app.downgrade();
+    cx.subscribe(&api, move |api, _: &TypedDraftChanged, cx| {
+        let store = api.read(cx).store.clone();
+        app.update(cx, |state, cx| {
+            if Arc::ptr_eq(&state.store, &store) {
+                state.stored_drafts_changed(cx);
+            }
+        })
+        .ok();
+    })
+    .detach();
 }
 
-fn engine_ready(engine: Arc<Engine>, cx: &mut App) {
+fn personal_chat_changed(app: &Entity<AppState>, chat_id: &str, cx: &mut App) {
+    if app.read(cx).mode.context != TeamsContext::Personal {
+        return;
+    }
+    let Some(api) = handle(cx) else {
+        return;
+    };
+    api.update(cx, |api, _| {
+        let my_id = mcp::TeamsSource::me_id(api.source.as_ref());
+        api.personal_messages
+            .chat_changed(&api.store, &api.hub, chat_id, my_id.as_deref());
+    });
+}
+
+fn session_ready(app: &Entity<AppState>, cx: &mut App) {
     let Some(api) = handle(cx) else {
         return;
     };
     let api = api.read(cx);
-    if api.source.set_engine(engine.clone()) {
+    let state = app.read(cx);
+    if state.mode.context == TeamsContext::Personal {
+        if Arc::ptr_eq(&state.store, &api.store) {
+            api.source
+                .set_personal_session(state.personal_session.clone());
+        }
+        return;
+    }
+    let Some(engine) = state.engine.clone() else {
+        return;
+    };
+    let files_folder = files::folder(&state.account, state.database.as_deref());
+    if api.source.set_engine(engine.clone(), files_folder) {
         bridge::spawn_message_bridge(engine, api.hub.clone(), api.source.clone());
     }
 }
@@ -280,7 +338,7 @@ pub fn revoke_session_token(session_id: &str, cx: &App) {
     }
 }
 
-pub fn set_app_sessions(sessions: HashMap<String, Option<String>>, cx: &App) {
+pub fn set_app_sessions(sessions: HashMap<String, mcp::AppSession>, cx: &App) {
     if let Some(api) = handle(cx) {
         api.read(cx).hub.set_app_sessions(sessions);
     }
@@ -300,6 +358,34 @@ pub fn chat_allowed(conversation_id: &str, cx: &App) -> bool {
     let policy = api.hub.policy();
     policy.can_read_any_kind(conversation_id)
         && (policy.write || policy.granted.contains(conversation_id))
+}
+
+pub fn me_id(cx: &App) -> Option<String> {
+    let api = handle(cx)?;
+    mcp::TeamsSource::me_id(api.read(cx).source.as_ref())
+}
+
+/// Gets what was written there meanwhile, for example while the app was closed. None in the demo.
+pub fn fetch_newest(conversation_id: &str, cx: &App) -> Option<Task<bool>> {
+    let api = handle(cx)?.read(cx);
+    if api.demo {
+        return None;
+    }
+    let source = api.source.clone();
+    let ids = vec![conversation_id.to_owned()];
+    let receiver = runtime::spawn(async move {
+        mcp::TeamsSource::refresh_recent(source.as_ref(), ids)
+            .await
+            .is_ok()
+    });
+    Some(cx.background_spawn(async move { receiver.await.unwrap_or(false) }))
+}
+
+pub fn conversation_readable(conversation_id: &str, cx: &App) -> bool {
+    let Some(api) = handle(cx) else {
+        return false;
+    };
+    api.read(cx).hub.conversation_authorized(conversation_id)
 }
 
 pub fn allow_chat(conversation_id: &str, cx: &mut App) {
@@ -369,7 +455,7 @@ pub fn allow_free_writing(conversation_id: &str, minutes: u32, proposal: &Propos
     );
 }
 
-/// A write window the user opens from the chat menu: any agent, also in a chat not allowed in Settings > MCP.
+/// A write window the user opens from the chat menu: any agent, also in a chat not allowed in Settings > MCP and CLI.
 pub fn let_agents_write(conversation_id: &str, until: DateTime<chrono::Utc>, cx: &mut App) {
     grant_free_writing_until(conversation_id, until, None, None, true, cx);
 }
@@ -428,11 +514,110 @@ pub fn direct_reactions(cx: &App) -> Vec<ReactionProposal> {
         .collect()
 }
 
+pub fn owns_store(store: &Arc<Store>, cx: &App) -> bool {
+    handle(cx).is_some_and(|api| Arc::ptr_eq(&api.read(cx).store, store))
+}
+
+pub fn take_for_edit(proposal: &Proposal, cx: &mut App) -> bool {
+    handle(cx).is_some_and(|api| {
+        api.update(cx, |api, cx| {
+            // The hub let go of an outdated draft already, only its card still holds the files.
+            let outdated = api
+                .proposals
+                .get(&proposal.conversation_id)
+                .is_some_and(|entry| {
+                    entry.proposal.id == proposal.id
+                        && matches!(entry.status, ProposalStatus::Stale { .. })
+                });
+            if !outdated && !api.hub.resolve(&proposal.id, Outcome::Edited) {
+                return false;
+            }
+            api.proposals.remove(&proposal.conversation_id);
+            cx.notify();
+            true
+        })
+    })
+}
+
+/// Teams has taken the message of this draft. False when the draft is gone meanwhile.
+pub fn take_sent(proposal: &Proposal, cx: &mut App) -> bool {
+    handle(cx).is_some_and(|api| {
+        api.update(cx, |api, cx| {
+            if !api.hub.resolve(&proposal.id, Outcome::Sent) {
+                return false;
+            }
+            api.proposals.remove(&proposal.conversation_id);
+            cx.notify();
+            true
+        })
+    })
+}
+
+/// Right before a draft goes out: resolves it as sent. False when the user took the right to
+/// write without a review away meanwhile; then it stays as a draft that waits for them.
+pub fn take_for_sending(proposal: &Proposal, target: store::OutboxTarget, cx: &mut App) -> bool {
+    if !proposal.direct {
+        resolve_proposal(&proposal.conversation_id, Outcome::Sent, cx);
+        return true;
+    }
+    handle(cx).is_some_and(|api| {
+        api.update(cx, |api, cx| {
+            let taken = api.hub.take_direct(proposal, target);
+            let conversation_id = &proposal.conversation_id;
+            let current = (api.proposals.get_mut(conversation_id))
+                .filter(|entry| entry.proposal.id == proposal.id);
+            if let Some(entry) = current {
+                entry.proposal.direct = false;
+                if taken {
+                    api.proposals.remove(conversation_id);
+                }
+            }
+            cx.notify();
+            taken
+        })
+    })
+}
+
+pub fn begin_upload(proposal: &Proposal, cx: &mut App) -> Option<Arc<AgentHub>> {
+    handle(cx)?.update(cx, |api, cx| {
+        let entry = api.proposals.get_mut(&proposal.conversation_id)?;
+        if entry.proposal.id != proposal.id
+            || !matches!(
+                entry.status,
+                ProposalStatus::Pending | ProposalStatus::Failed { .. }
+            )
+            || !api.hub.begin_upload(proposal)
+        {
+            return None;
+        }
+        entry.status = ProposalStatus::Uploading;
+        cx.notify();
+        Some(api.hub.clone())
+    })
+}
+
+pub fn upload_failed(proposal: &Proposal, reason: String, cx: &mut App) {
+    if let Some(api) = handle(cx) {
+        api.update(cx, |api, cx| {
+            api.hub.hold(&proposal.id);
+            if let Some(entry) = api.proposals.get_mut(&proposal.conversation_id)
+                && entry.proposal.id == proposal.id
+                && entry.status == ProposalStatus::Uploading
+            {
+                entry.proposal.direct = false;
+                entry.status = ProposalStatus::Failed { reason };
+                cx.notify();
+            }
+        });
+    }
+}
+
 pub fn hold_for_review(conversation_id: &str, cx: &mut App) {
     if let Some(api) = handle(cx) {
         api.update(cx, |api, cx| {
             if let Some(entry) = api.proposals.get_mut(conversation_id) {
                 entry.proposal.direct = false;
+                api.hub.hold(&entry.proposal.id);
                 cx.notify();
             }
         });
@@ -554,6 +739,38 @@ fn mark_proposals_seen(cx: &mut App, matches: impl Fn(&PendingProposal) -> bool)
     api.update(cx, |api, cx| api.mark_seen(fresh, cx));
 }
 
+/// The pending draft of a conversation goes out as this outbox row.
+pub fn expect_delivery(proposal_id: &str, outbox_id: &str, cx: &App) {
+    if let Some(api) = handle(cx) {
+        api.read(cx).hub.expect_delivery(proposal_id, outbox_id);
+    }
+}
+
+pub fn settle_delivery(outbox_id: &str, result: mcp::DeliveryResult, cx: &App) {
+    if let Some(api) = handle(cx) {
+        api.read(cx).hub.settle_delivery(outbox_id, result);
+    }
+}
+
+pub fn report_message_batch(
+    proposal_id: &str,
+    conversation_id: &str,
+    sent: Vec<String>,
+    held: Vec<String>,
+    reason: Option<String>,
+    cx: &App,
+) {
+    if let Some(api) = handle(cx) {
+        api.read(cx)
+            .hub
+            .report_message_batch(proposal_id, conversation_id, sent, held, reason);
+    }
+}
+
+pub fn may_continue_direct(proposal: &Proposal, target: store::OutboxTarget, cx: &App) -> bool {
+    handle(cx).is_some_and(|api| api.read(cx).hub.may_continue_direct(proposal, target))
+}
+
 pub fn resolve_proposal(conversation_id: &str, outcome: Outcome, cx: &mut App) {
     if let Some(api) = handle(cx) {
         api.update(cx, |api, cx| api.resolve(conversation_id, outcome, cx));
@@ -568,7 +785,11 @@ pub fn request_revision(conversation_id: &str, proposal_id: &str, feedback: &str
         let Some(entry) = api.proposals.get(conversation_id) else {
             return;
         };
-        if entry.proposal.id != proposal_id || matches!(entry.status, ProposalStatus::Stale { .. })
+        if entry.proposal.id != proposal_id
+            || matches!(
+                entry.status,
+                ProposalStatus::Stale { .. } | ProposalStatus::Uploading
+            )
         {
             return;
         }
@@ -675,8 +896,14 @@ fn forward_revision(hub: &AgentHub, revision: &mcp::Revision, cx: &mut Context<A
     if writer.as_deref() != Some(format!("session:{session_id}").as_str()) {
         return;
     }
+    let keep_send_at = revision.send_at.map_or_else(String::new, |send_at| {
+        format!(
+            " Keep send_at {} unless the feedback says otherwise.",
+            send_at.to_rfc3339()
+        )
+    });
     let prompt = format!(
-        "The user asked for changes to your draft in conversation {} (proposal {}): {}\nWrite the message again with write_message.",
+        "The user asked for changes to your draft in conversation {} (proposal {}): {}\nWrite the message again with write_message.{keep_send_at}",
         revision.conversation_id, revision.proposal_id, revision.feedback
     );
     let step = tr_with(
@@ -854,6 +1081,70 @@ impl AgentApi {
             }
             return;
         }
+        if let mcp::UiEvent::FollowUpScheduled(follow_up) = event {
+            if let Some(runs) = crate::agents::runs_handle(cx) {
+                cx.defer(move |cx| {
+                    runs.update(cx, |runs, cx| runs.schedule_follow_up(follow_up, cx))
+                });
+            }
+            return;
+        }
+        if let mcp::UiEvent::MessageArrived {
+            conversation_id,
+            sender_is_me,
+            created_at,
+        } = event
+        {
+            if let Some(runs) = crate::agents::runs_handle(cx) {
+                cx.defer(move |cx| {
+                    runs.update(cx, |runs, cx| {
+                        runs.message_arrived(&conversation_id, sender_is_me, created_at, cx)
+                    })
+                });
+            }
+            return;
+        }
+        if let mcp::UiEvent::NewChatDrafted(draft) = event {
+            let id = draft.id.clone();
+            if !self.hub.new_chat_waits(&id) {
+                return;
+            }
+            let policy = self.hub.policy();
+            // The addresses were looked up since the first check.
+            let answer = if policy.enabled && policy.write {
+                new_chat::offer(draft, cx).map_err(|refused| new_chat::refusal(refused, &policy))
+            } else {
+                Err("writing is turned off".to_owned())
+            };
+            self.hub.new_chat_answered(&id, answer);
+            return;
+        }
+        if let mcp::UiEvent::AppAsked { id, request } = event {
+            // The answer reads the app state, which can be reading this entity.
+            let hub = self.hub.clone();
+            cx.defer(move |cx| hub.app_answered(id, app_requests::answer(request, cx)));
+            return;
+        }
+        if matches!(event, mcp::UiEvent::TypedDraftChanged) {
+            cx.emit(TypedDraftChanged);
+            return;
+        }
+        if matches!(event, mcp::UiEvent::ChangeProposalsChanged) {
+            // The notice reads this entity.
+            cx.defer(|cx| {
+                let Some(api) = handle(cx) else {
+                    return;
+                };
+                let (pending, mut announced) = api.update(cx, |api, _| {
+                    let announced = std::mem::take(&mut api.announced_changes);
+                    (api.hub.pending_changes(), announced)
+                });
+                changes::announce(&mut announced, pending, cx);
+                api.update(cx, |api, _| api.announced_changes = announced);
+            });
+            cx.notify();
+            return;
+        }
         if matches!(event, mcp::UiEvent::MeetingProposalsChanged) {
             let pending = self.hub.pending_meetings();
             for proposal in meetings::unannounced(&self.announced_meetings, &pending) {
@@ -939,6 +1230,10 @@ impl AgentApi {
         self.generation += 1;
         let generation = self.generation;
         let previous = self.server.take();
+        if self.token.is_empty() {
+            // It could not be read or saved when the app started.
+            self.token = mcp::load_or_create_token(&self.store).unwrap_or_default();
+        }
         let (hub, source, token) = (self.hub.clone(), self.source.clone(), self.token.clone());
         let port = self.hub.policy().port;
         self.status = ServerStatus::Starting;
@@ -994,12 +1289,99 @@ impl AgentApi {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use gpui_kit::{AppContext as _, TestAppContext};
+    use mcp::{NewProposal, Proposal, ProposalFile};
     use store::Store;
 
-    use super::{agent_label, demo_port, handle, init, update_policy, watch};
+    use super::{
+        ProposalStatus, agent_label, begin_upload, demo_port, handle, init, proposal,
+        take_for_edit, update_policy, upload_failed, watch,
+    };
     use crate::app_state::{AppEvent, AppState, CaptionLine, Mode};
+
+    /// The demo's agent server answers from the network thread.
+    fn start_demo(store: Arc<Store>, cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| init(store, true, cx));
+    }
+
+    fn propose_file(cx: &mut TestAppContext) -> Proposal {
+        start_demo(Arc::new(Store::open_in_memory().unwrap()), cx);
+        let draft = cx.update(|cx| {
+            handle(cx)
+                .unwrap()
+                .read(cx)
+                .hub
+                .add_proposal(NewProposal {
+                    conversation_id: "c1".into(),
+                    files: vec![ProposalFile {
+                        name: "notes.md".into(),
+                        path: None,
+                        bytes: Arc::new(b"# Notes".to_vec()),
+                    }],
+                    ..Default::default()
+                })
+                .unwrap()
+        });
+        cx.run_until_parked();
+        draft
+    }
+
+    #[gpui_kit::test]
+    fn an_outdated_draft_can_still_be_edited_once(cx: &mut TestAppContext) {
+        let draft = propose_file(cx);
+        cx.update(|cx| super::user_sent("c1", cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let entry = proposal("c1", cx).unwrap();
+            assert!(matches!(entry.status, ProposalStatus::Stale { .. }));
+            assert_eq!(entry.proposal.files, draft.files);
+            assert!(take_for_edit(&draft, cx));
+            assert!(proposal("c1", cx).is_none());
+            assert!(!take_for_edit(&draft, cx));
+        });
+    }
+
+    /// The demo starts without write access, as after the user took it back.
+    #[gpui_kit::test]
+    fn a_failed_upload_keeps_the_draft_for_a_retry_or_an_edit(cx: &mut TestAppContext) {
+        let draft = propose_file(cx);
+        cx.update(|cx| {
+            assert!(begin_upload(&draft, cx).is_some());
+            assert!(begin_upload(&draft, cx).is_none(), "one upload at a time");
+            super::user_sent("c1", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let status = |cx: &gpui_kit::App| proposal("c1", cx).unwrap().status;
+            assert_eq!(status(cx), ProposalStatus::Uploading);
+            upload_failed(&draft, "offline".into(), cx);
+            assert!(matches!(status(cx), ProposalStatus::Failed { .. }));
+            assert!(begin_upload(&draft, cx).is_some());
+            upload_failed(&draft, "offline".into(), cx);
+            assert!(take_for_edit(&draft, cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_scheduled_draft_stays_until_teams_took_it(cx: &mut TestAppContext) {
+        let draft = propose_file(cx);
+        cx.update(|cx| {
+            assert!(begin_upload(&draft, cx).is_some());
+            super::user_sent("c1", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            upload_failed(&draft, "offline".into(), cx);
+            assert!(proposal("c1", cx).is_some());
+            assert!(begin_upload(&draft, cx).is_some());
+            assert!(super::take_sent(&draft, cx));
+            assert!(proposal("c1", cx).is_none());
+            assert!(!super::take_sent(&draft, cx), "discarded meanwhile");
+        });
+    }
 
     #[test]
     fn demo_port_is_free_unless_configured() {
@@ -1020,11 +1402,37 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_edited_command_decides_at_once_whether_its_session_can_be_woken(cx: &mut TestAppContext) {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let run = crate::agents::fixtures::finished_run(1);
+        crate::agents::store::save_runs(&store, std::slice::from_ref(&run));
+        start_demo(store.clone(), cx);
+        cx.update(|cx| {
+            let app = cx.new(|_| AppState::new(store, Mode::default()));
+            crate::agents::install(app, cx);
+        });
+        let schedule_with = |command: &str| {
+            cx.update(|cx| {
+                let runs = crate::agents::runs_handle(cx).unwrap();
+                runs.update(cx, |runs, cx| {
+                    runs.update_settings(|settings| settings.agents[0].command = command.into(), cx)
+                });
+                let hub = handle(cx).unwrap().read(cx).hub.clone();
+                hub.schedule_wakeup(&run.session_id, Duration::from_secs(600), "check", "PR")
+            })
+        };
+        assert!(schedule_with("claude -p --session-id {session_id}").is_ok());
+        let refusal = schedule_with("codex exec {prompt}").unwrap_err();
+        assert!(refusal.contains("can't be woken"), "{refusal}");
+        assert!(schedule_with("claude -p --session-id {session_id}").is_ok());
+    }
+
+    #[gpui_kit::test]
     fn captions_of_a_watched_org_reach_the_hub_and_end_with_the_call(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
+        start_demo(store.clone(), cx);
         let app = cx.update(|cx| {
-            init(store.clone(), true, cx);
             update_policy(cx, |policy| policy.transcripts = true);
             let app = cx.new(|_| AppState::new(store, Mode::default()));
             watch(&app, cx);

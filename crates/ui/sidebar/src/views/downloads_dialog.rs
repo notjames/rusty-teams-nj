@@ -205,6 +205,13 @@ impl DownloadsDialog {
     }
 
     fn retry(&mut self, key: DownloadKey, cx: &mut Context<Self>) {
+        if self
+            .app
+            .update(cx, |state, cx| state.retry_bulk_download(&key, None, cx))
+            .is_some()
+        {
+            return;
+        }
         let Some(request) = self.app.read(cx).download_request(&key) else {
             return;
         };
@@ -327,21 +334,21 @@ impl DownloadsDialog {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(13.))
+                            .text_size(theme::text_label())
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(entry.name.clone()),
                     )
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(theme::text_caption())
                             .text_color(theme::text_muted())
                             .child(entry.source.clone()),
                     )
                     .children(failed_reason.map(|reason| {
                         div()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(theme::text_caption())
                             .text_color(theme::red_soft())
                             .child(tr_with("downloads.failed", &[("reason", reason.as_str())]))
                     })),
@@ -358,13 +365,15 @@ impl DownloadsDialog {
         match &entry.state {
             DownloadState::Saving(percent) => {
                 let fraction = downloads::progress_fraction(Some(&entry.state)).unwrap_or(0.);
-                v_flex()
+                let can_cancel = self.app.read(cx).can_cancel_folder_archive(&entry.key);
+                let key = entry.key.clone();
+                let progress = v_flex()
                     .flex_none()
                     .items_end()
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(theme::text_caption())
                             .text_color(theme::text_muted())
                             .child(percent_label(*percent)),
                     )
@@ -381,7 +390,23 @@ impl DownloadsDialog {
                                     .bg(theme::accent())
                                     .w(relative(fraction)),
                             ),
-                    )
+                    );
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(progress)
+                    .children(can_cancel.then(|| {
+                        action_button(
+                            format!("downloads-cancel-archive-{index}"),
+                            IconName::X,
+                            tr("common.cancel"),
+                            cx.listener(move |this, _, _, cx| {
+                                this.app
+                                    .update(cx, |state, cx| state.cancel_folder_archive(&key, cx))
+                            }),
+                        )
+                    }))
                     .into_any_element()
             }
             DownloadState::Saved(path) => {
@@ -432,7 +457,7 @@ impl DownloadsDialog {
                 .items_center()
                 .justify_center()
                 .py(px(32.))
-                .text_size(px(13.))
+                .text_size(theme::text_label())
                 .text_color(theme::text_muted())
                 .child(tr("downloads.empty"))
                 .into_any_element();

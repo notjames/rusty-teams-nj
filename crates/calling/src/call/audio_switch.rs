@@ -191,6 +191,14 @@ pub(super) fn silence_for_hold(
     }
 }
 
+/// Computer sound goes out in the same track as the microphone, but the mute covers only the
+/// microphone samples. A hold switches the whole track off.
+pub(super) fn hold_computer_sound(held: bool, software: Option<&SoftwareAudio>) {
+    if let Some(software) = software {
+        software.track.set_enabled(!held);
+    }
+}
+
 pub(super) fn meeting_audio<'a>(
     held: bool,
     muted: bool,
@@ -201,10 +209,7 @@ pub(super) fn meeting_audio<'a>(
 ) {
     let silent = held || no_audio;
     silence_for_hold(silent, muted, audio, software);
-    // Software mute only covers microphone samples, not shared computer sound.
-    if let Some(software) = software {
-        software.track.set_enabled(!silent);
-    }
+    hold_computer_sound(silent, software);
     for track in receivers {
         track.set_enabled(!silent);
     }
@@ -244,6 +249,11 @@ pub(super) fn software_wanted(
         sharing_sound,
         audio.is_some_and(AudioSetup::uses_devices),
     )
+    .or_else(|| {
+        audio
+            .is_some_and(AudioSetup::device_track_failed)
+            .then(|| SoftwareAudioPlan::microphone(mic_settings))
+    })
 }
 
 /// Hold has already disabled both tracks. Replace the stopped bridge without
@@ -293,6 +303,7 @@ pub(super) fn sync_software_audio(
     options: &CallOptions,
     input: &DeviceChoice,
     muted: bool,
+    on_hold: bool,
     remote_audio: Option<RtcAudioTrack>,
     peer: &PeerConnection,
     device_track: &RtcAudioTrack,
@@ -309,6 +320,11 @@ pub(super) fn sync_software_audio(
     if running.is_some() {
         timeline.record("software audio", "stopping");
     }
+    // A start or restart during a hold, for example for another microphone, stays silent.
+    let held = on_hold
+        || software_audio
+            .as_ref()
+            .is_some_and(|audio| !audio.track.enabled());
     *software_audio = None;
     let was_sharing_sound = running.is_some_and(|plan| plan.computer_sound);
     let Some(plan) = wanted else {
@@ -316,16 +332,23 @@ pub(super) fn sync_software_audio(
         control.send(CallUpdate::ShareSound(false));
         return;
     };
+    // Before the mix can send a frame, so a hang-up meanwhile ends it too.
+    let running = Arc::new(AtomicBool::new(true));
+    control.urgent().sound_started(running.clone());
     let started = SoftwareAudio::start(
         factory,
         options.audio,
         options.tone_hz,
         input,
         plan,
-        muted,
+        muted || on_hold,
         remote_audio,
+        running,
     )
-    .and_then(|audio| swap_audio_track(peer, &audio.track).map(|()| audio));
+    .and_then(|audio| {
+        hold_computer_sound(held, Some(&audio));
+        swap_audio_track(peer, &audio.track).map(|()| audio)
+    });
     match started {
         Ok(audio) => {
             timeline.record(
@@ -431,6 +454,7 @@ mod recording_tests {
                 plan,
                 true,
                 None,
+                Arc::new(AtomicBool::new(true)),
             )
             .unwrap(),
         );
