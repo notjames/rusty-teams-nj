@@ -2477,7 +2477,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_screen_takes_one_mid_and_signals_the_stream_teams_sends() {
+    fn a_folded_shared_screen_signals_the_stream_teams_sends_on_its_carrier() {
         let offer = folded_carrier_neighbor_taken("applicationsharing-video").replace(
             "a=x-multi-stream:2 1 1 1\r\n",
             "a=x-multi-stream:2 329915 100 50\r\na=x-ssrc-range:329915-330014\r\na=ssrc-group:FID 329915 329965\r\n",
@@ -2488,8 +2488,10 @@ mod tests {
             .iter()
             .find(|line| line.role == LineRole::ScreenShare)
             .expect("share line");
-        assert_eq!(share.browser_mids, vec!["3".to_owned()]);
-        assert!(remote.plan().fold_groups.is_empty());
+        // The carrier comes last and takes the base stream, the one Teams sends.
+        let mids = vec!["3-0".to_owned(), "3".to_owned()];
+        assert_eq!(share.browser_mids, mids);
+        assert_eq!(remote.plan().fold_groups, vec![mids]);
 
         let browser = parse(&remote.browser_sdp).unwrap();
         let line = browser
