@@ -2,7 +2,8 @@
 # An edited issue gets the labels its new text changes, and the needs-info request updated.
 # A new issue also gets a model's suggestion (ai_triage.py) where the rules leave a gap.
 # pull_request_target so a fork PR is labelled without running the PR's code.
-# It checks out main only and reads the issue or PR through the API.
+# It checks out candidate only (this fork's PR base; master, the default branch, changes only at release
+# promotion) and reads the issue or PR through the API.
 name: Triage
 
 on:
@@ -32,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: candidate
           persist-credentials: false
           sparse-checkout: .github/scripts
 

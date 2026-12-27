@@ -46,7 +46,7 @@ def missing_keys(pull_request):
 @patch.dict("os.environ", GITHUB_REPOSITORY=pr_gate.DEFAULT_REPOSITORY)
 class DryRunTests(unittest.TestCase):
     def test_uses_pull_number_even_when_the_link_ends_in_another_number(self):
-        url = "https://github.com/danieldaeschle/rusty-teams/pull/42"
+        url = "https://github.com/notjames/rusty-teams-nj/pull/42"
         for value in ("42", "#42", url, url + "/", url + "#issuecomment-987", url + "/files?diff=split#r123"):
             with self.subTest(value=value), patch("sys.argv", ["pr_gate.py", "--dry-run", value]), patch.object(
                 pr_gate, "dry_run", return_value=0
@@ -55,7 +55,7 @@ class DryRunTests(unittest.TestCase):
                 dry_run.assert_called_once_with(ANY, 42)
 
     def test_rejects_unrelated_links_before_loading_a_pull_request(self):
-        for value in ("typo42", "https://github.com/danieldaeschle/rusty-teams/issues/42", "https://github.com/a/b/pull/42"):
+        for value in ("typo42", "https://github.com/notjames/rusty-teams-nj/issues/42", "https://github.com/a/b/pull/42"):
             with self.subTest(value=value), patch("sys.argv", ["pr_gate.py", "--dry-run", value]), patch.object(
                 pr_gate, "dry_run"
             ) as dry_run, patch("sys.stderr"):
@@ -99,7 +99,7 @@ class SectionTests(unittest.TestCase):
     def test_any_issue_reference_counts(self):
         self.assertEqual(linked_issue_numbers("Closes #12, part of #3, see #99"), [3, 12, 99])
         self.assertEqual(linked_issue_numbers("<!-- Closes #123 -->"), [])
-        self.assertEqual(linked_issue_numbers("Refs https://github.com/danieldaeschle/rusty-teams/issues/42"), [42])
+        self.assertEqual(linked_issue_numbers("Refs https://github.com/notjames/rusty-teams-nj/issues/42"), [42])
         self.assertEqual(linked_issue_numbers("it&#39;s https://example.com/page#5 a/#6"), [])
 
 

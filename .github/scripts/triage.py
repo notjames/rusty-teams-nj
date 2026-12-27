@@ -34,7 +34,7 @@ COMMENT_MARKER = "<!-- triage -->"
 LABEL_NEEDS_INFO = "status: needs info"
 # Authors whose issues never get a needs-info request.
 MAINTAINER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
-DEFAULT_REPOSITORY = "danieldaeschle/rusty-teams"
+DEFAULT_REPOSITORY = "notjames/rusty-teams-nj"
 
 SCOPE_AREA = {
     "chat": "area: chat",
