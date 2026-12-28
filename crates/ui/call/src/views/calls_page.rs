@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -15,7 +15,8 @@ use super::scroll_edge::{scroll_offset, with_top_edge};
 use super::widgets::{icon, menu_icon, symbol};
 use crate::app_state::{AppEvent, AppState};
 use crate::call::{
-    CALL_ROW_HEIGHT, CallRow, EMPTY_HEIGHT, HistoryFilter, ListEntry, SpeedDialEntry,
+    CALL_ROW_HEIGHT, CallRow, EMPTY_HEIGHT, HistoryFilter, ListEntry, OngoingMeeting,
+    SpeedDialEntry,
 };
 use crate::i18n::tr;
 use crate::theme;
@@ -187,11 +188,129 @@ fn call_row(
         .into_any_element()
 }
 
-fn history_filters(state: &Entity<AppState>, current: HistoryFilter) -> AnyElement {
+fn ongoing_meeting_row(state: &Entity<AppState>, meeting: &OngoingMeeting) -> AnyElement {
+    let click_state = state.clone();
+    let click_thread = meeting.thread_id.clone();
+    let button_state = state.clone();
+    let button_thread = meeting.thread_id.clone();
+    let in_call = meeting.in_call;
+    let joinable = meeting.joinable;
+    let ring_id = meeting.ring_id;
+    let ring_video = meeting.ring_video;
+    let join_url = meeting.join_url.clone();
+    let button_join_url = meeting.join_url.clone();
+    let join_title = meeting.title.clone();
+    let button_join_title = meeting.title.clone();
+    let subline = match (in_call, ring_id.is_some()) {
+        (true, _) => "In call",
+        (false, true) => "Ringing",
+        (false, false) => "In progress",
+    };
+    let button_label = match (in_call, ring_id.is_some()) {
+        (true, _) => "Return",
+        (false, true) => "Accept",
+        (false, false) => "Join",
+    };
+    h_flex()
+        .id(SharedString::from(format!("ongoing-{}", meeting.thread_id)))
+        .h(px(CALL_ROW_HEIGHT))
+        .flex_none()
+        .px(px(10.))
+        .gap(px(12.))
+        .items_center()
+        .rounded(px(8.))
+        .when(joinable || in_call, |row| {
+            row.cursor_pointer()
+                .hover(|row| row.bg(theme::row_hover()))
+                .on_click(move |_, _, cx| {
+                    click_state.update(cx, |state, cx| match (in_call, ring_id, &join_url) {
+                        (true, _, _) => state.show_call(true, cx),
+                        (false, Some(id), _) => state.accept_ring(
+                            id,
+                            if ring_video {
+                                calling::AcceptMode::Video
+                            } else {
+                                calling::AcceptMode::Audio
+                            },
+                            cx,
+                        ),
+                        (false, None, Some(url)) => {
+                            state.join_calendar_meeting(Some(url), &join_title, cx)
+                        }
+                        (false, None, None) => state.join_meeting_call(&click_thread, cx),
+                    });
+                })
+        })
+        .child(meeting_avatar())
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.))
+                        .text_color(theme::text())
+                        .child(meeting.title.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(theme::text_muted())
+                        .child(subline),
+                ),
+        )
+        .when(joinable || in_call, |row| {
+            row.child(
+                Button::new(SharedString::from(format!(
+                    "ongoing-join-{}",
+                    meeting.thread_id
+                )))
+                .xsmall()
+                .when(!in_call, |btn| btn.primary())
+                .label(button_label)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    button_state.update(cx, |state, cx| {
+                        match (in_call, ring_id, &button_join_url) {
+                            (true, _, _) => state.show_call(true, cx),
+                            (false, Some(id), _) => state.accept_ring(
+                                id,
+                                if ring_video {
+                                    calling::AcceptMode::Video
+                                } else {
+                                    calling::AcceptMode::Audio
+                                },
+                                cx,
+                            ),
+                            (false, None, Some(url)) => {
+                                state.join_calendar_meeting(Some(url), &button_join_title, cx)
+                            }
+                            (false, None, None) => state.join_meeting_call(&button_thread, cx),
+                        }
+                    });
+                }),
+            )
+        })
+        .into_any_element()
+}
+
+fn history_filters(
+    state: &Entity<AppState>,
+    current: HistoryFilter,
+    ongoing_count: usize,
+) -> AnyElement {
     let filters = HistoryFilter::ALL.into_iter().enumerate();
     let pills = filters.map(|(index, filter)| {
         let selected = filter == current;
         let state = state.clone();
+        let text = if filter == HistoryFilter::Live && ongoing_count > 0 {
+            format!("{} ({ongoing_count})", filter.label())
+        } else {
+            filter.label().to_owned()
+        };
         div()
             .id(SharedString::from(format!(
                 "calls-filter-{}",
@@ -214,7 +333,7 @@ fn history_filters(state: &Entity<AppState>, current: HistoryFilter) -> AnyEleme
                     .text_color(theme::text_soft())
                     .hover(|pill| pill.bg(theme::border_strong()))
             })
-            .child(filter.label())
+            .child(text)
             .on_click(move |_, _, cx| {
                 state.update(cx, |state, cx| state.set_call_history_filter(filter, cx))
             })
@@ -339,6 +458,7 @@ fn calls_event(event: &AppEvent) -> bool {
         event,
         AppEvent::CallHistory
             | AppEvent::Call
+            | AppEvent::LiveMeeting
             | AppEvent::Directory
             | AppEvent::Sidebar
             | AppEvent::Status
@@ -599,6 +719,19 @@ impl CallsPage {
     }
 
     fn history_list(&self, window_height: f32, cx: &mut Context<Self>) -> Div {
+        let state = self.app.read(cx);
+        if state.calls_list.filter() == HistoryFilter::Live {
+            let meetings = state.ongoing_meetings();
+            let mut list = v_flex().w_full().px(px(PAGE_PADDING - 10.)).py(px(8.));
+            if meetings.is_empty() {
+                list = list.child(empty_row("No meetings happening now"));
+            } else {
+                for meeting in &meetings {
+                    list = list.child(ongoing_meeting_row(&self.app, meeting));
+                }
+            }
+            return list;
+        }
         let now = Utc::now();
         let offset = Local::now().offset().fix();
         if self.app.read(cx).calls_list.needs_rebuild(now, offset) {
@@ -642,6 +775,7 @@ impl CallsPage {
 
     fn history_column(&self, window_height: f32, cx: &mut Context<Self>) -> Div {
         let filter = self.app.read(cx).calls_list.filter();
+        let ongoing_count = self.app.read(cx).ongoing_meetings().len();
         v_flex()
             .debug_selector(|| CALLS_HISTORY_TAG.into())
             .flex_1()
@@ -671,7 +805,7 @@ impl CallsPage {
                             .text_color(theme::text())
                             .child(tr("calls.page.history")),
                     )
-                    .child(history_filters(&self.app, filter)),
+                    .child(history_filters(&self.app, filter, ongoing_count)),
             )
             .child(with_top_edge(
                 div()

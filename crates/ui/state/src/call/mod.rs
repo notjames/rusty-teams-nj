@@ -72,7 +72,7 @@ pub use prejoin::{AudioChoice, JoinOptions, PendingJoin, load_join_options};
 pub use preview::CameraPreview;
 pub use record_rights::{RecordBlock, RecordFeature};
 pub use recording_menu::{RecordAction, RecordingChip, record_actions, recording_chip};
-pub use reminder::{MeetingToasts, ReminderPhase, subtitle as meeting_subtitle};
+pub use reminder::{MeetingToasts, OngoingMeeting, ReminderPhase, subtitle as meeting_subtitle};
 pub use report::load_enabled as load_report_enabled;
 pub use ring::{MissedCall, RingEntry, Rings};
 pub use rooms::{RoomList, RoomStatus, RoomStatuses, filter_prejoin_rooms, suggested_rooms};
