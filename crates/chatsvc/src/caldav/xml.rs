@@ -96,10 +96,10 @@ pub fn parse_multistatus(xml: &str) -> Vec<PropfindResponse> {
                         }
                     }
                 }
-                if local == "write" || local == "write-content" || local == "all" {
-                    if path.iter().any(|p| p == "current-user-privilege-set") {
-                        current.writable = true;
-                    }
+                if (local == "write" || local == "write-content" || local == "all")
+                    && path.iter().any(|p| p == "current-user-privilege-set")
+                {
+                    current.writable = true;
                 }
             }
             Ok(Event::End(e)) => {
@@ -232,11 +232,11 @@ impl TextRun {
             return;
         }
         let name = reference.as_ref();
-        match resolve_predefined_entity(&name) {
+        match resolve_predefined_entity(name) {
             Some(value) => self.text.push_str(value),
             None => {
                 self.text.push('&');
-                self.text.push_str(&name);
+                self.text.push_str(name);
                 self.text.push(';');
             }
         }

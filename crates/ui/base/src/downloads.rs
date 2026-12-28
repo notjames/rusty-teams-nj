@@ -864,6 +864,16 @@ pub fn bulk_targets<'a>(
         .collect()
 }
 
+/// The final component of a download target. A target without one (a bare root, `..`) has no
+/// name to publish under, which is an error to report, not a panic.
+fn target_file_name(target: &Path) -> std::io::Result<&OsStr> {
+    target.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the download target has no file name",
+        )
+    })
+}
 fn target_directory(path: &Path) -> &Path {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -988,7 +998,7 @@ impl PartFile {
         }
         self.file.flush()?;
         if let Err(error) = mark(self.file.path()) {
-            crate::diagnostics::record(&format!(
+            crate::diagnostics::record(format!(
                 "download: could not mark internet origin: {error}"
             ));
         }
@@ -1000,7 +1010,7 @@ impl PartFile {
             if self.file.path().parent() != Some(directory.as_path()) {
                 return Err(std::io::Error::other("the download folder changed"));
             }
-            directory.join(self.target.file_name().unwrap())
+            directory.join(target_file_name(&self.target)?)
         };
         #[cfg(windows)]
         let target = extended_target.as_path();
@@ -1017,7 +1027,7 @@ impl PartFile {
             self.file.persist(target).map_err(|error| error.error)?;
             return Ok(self.target);
         }
-        let file_name = target.file_name().unwrap();
+        let file_name = target_file_name(target)?;
         for number in 0usize.. {
             if max_names.is_some_and(|max| number >= max) {
                 return Err(std::io::Error::other(
@@ -1206,6 +1216,16 @@ mod tests {
                     .is_some_and(|ext| ext == "part")
             );
         }
+    }
+
+    #[test]
+    fn a_target_without_a_file_name_is_an_error_not_a_panic() {
+        let error = target_file_name(Path::new("/")).expect_err("a root has no file name");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(
+            target_file_name(Path::new("/tmp/report.pdf")).unwrap(),
+            OsStr::new("report.pdf")
+        );
     }
 
     #[test]

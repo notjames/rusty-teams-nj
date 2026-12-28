@@ -538,17 +538,17 @@ fn header_text(entry: &ProposalEntry, now: DateTime<Utc>) -> (String, Hsla, Opti
         ProposalStatus::Pending => (
             match entry.proposal.subject {
                 _ if entry.proposal.forward.is_some() => {
-                    tr_with("proposal.proposes_forward", &[("agent", &agent)])
+                    tr_with("proposal.proposes_forward", &[("agent", agent)])
                 }
                 _ if !entry.proposal.messages.is_empty() => tr_with(
                     "proposal.proposes_messages",
                     &[
-                        ("agent", &agent),
+                        ("agent", agent),
                         ("count", &entry.proposal.messages.len().to_string()),
                     ],
                 ),
-                Some(_) => tr_with("proposal.proposes_post", &[("agent", &agent)]),
-                None => tr_with("proposal.proposes_reply", &[("agent", &agent)]),
+                Some(_) => tr_with("proposal.proposes_post", &[("agent", agent)]),
+                None => tr_with("proposal.proposes_reply", &[("agent", agent)]),
             },
             theme::accent_text(),
             Some(format!(" - {}", age_label(entry.proposal.created_at, now))),
@@ -557,7 +557,7 @@ fn header_text(entry: &ProposalEntry, now: DateTime<Utc>) -> (String, Hsla, Opti
             tr_with(
                 "proposal.outdated",
                 &[
-                    ("agent", &agent),
+                    ("agent", agent),
                     ("time", &crate::format::clock_label(answered_at)),
                 ],
             ),

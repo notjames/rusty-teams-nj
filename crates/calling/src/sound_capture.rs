@@ -39,7 +39,7 @@ pub fn capture_name_matches(device_name: &str, target: &str) -> bool {
     {
         let device = device_name.to_ascii_lowercase();
         let wanted = target.to_ascii_lowercase();
-        return device.contains(&wanted) || wanted.contains(&device);
+        device.contains(&wanted) || wanted.contains(&device)
     }
     #[cfg(windows)]
     false
@@ -56,7 +56,7 @@ fn named_input(wanted: &str, label: Option<&str>) -> Option<Device> {
     devices.find(|device| {
         device
             .description()
-            .is_ok_and(|description| capture_name_matches(&description.name(), target))
+            .is_ok_and(|description| capture_name_matches(description.name(), target))
     })
 }
 

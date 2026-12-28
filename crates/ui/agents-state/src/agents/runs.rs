@@ -809,7 +809,7 @@ impl AgentRuns {
             cx,
         );
         if delivered && let Some(run) = self.run_mut(run_id) {
-            run.current_step = tr_with("agent_run.delivered_to", &[("name", &session_name)]);
+            run.current_step = tr_with("agent_run.delivered_to", &[("name", session_name)]);
             self.persist(cx);
         }
     }

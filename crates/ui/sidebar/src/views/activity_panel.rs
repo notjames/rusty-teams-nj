@@ -774,7 +774,8 @@ fn headline_with_index(
         actor.clone()
     };
     let channel = sidebar.channel_of(&entry.conversation_id);
-    let verb = match (entry.kind, entry.subtype.as_str()) {
+
+    match (entry.kind, entry.subtype.as_str()) {
         (Kind::Mention, "everyone") => tr_with("activity.mentioned_everyone", &[("names", &names)]),
         (Kind::Mention, "channel") => match channel {
             Some((_, channel_name)) => tr_with(
@@ -801,25 +802,20 @@ fn headline_with_index(
         (Kind::Call, _) => actor,
         (Kind::Posted, "channelReplyMessage") => tr_with("activity.replied", &[("names", &names)]),
         (Kind::Posted, _) => tr_with("activity.posted_new_message", &[("names", &names)]),
-        (Kind::Team, "promotedToTeamAdmin") => {
-            return tr_with(
-                "activity.made_owner",
-                &[("actor", &actor), ("team", &team_label(entry, channel))],
-            );
-        }
-        (Kind::Team, _) => {
-            return tr_with(
-                "activity.added_you",
-                &[("actor", &actor), ("team", &team_label(entry, channel))],
-            );
-        }
+        (Kind::Team, "promotedToTeamAdmin") => tr_with(
+            "activity.made_owner",
+            &[("actor", &actor), ("team", &team_label(entry, channel))],
+        ),
+        (Kind::Team, _) => tr_with(
+            "activity.added_you",
+            &[("actor", &actor), ("team", &team_label(entry, channel))],
+        ),
         (Kind::App, _) => match &entry.title {
-            Some(title) => return title.clone(),
+            Some(title) => title.clone(),
             None => entry.source_label.clone().unwrap_or(actor),
         },
         (Kind::Other, _) => actor,
-    };
-    verb
+    }
 }
 
 fn event_line<Zone: TimeZone>(start: DateTime<Utc>, end: DateTime<Utc>, zone: &Zone) -> String

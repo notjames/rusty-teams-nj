@@ -109,14 +109,13 @@ pub(crate) fn matching_media_foundation_camera<'a>(
         .as_deref()
         .map(without_interface_guid)
         .filter(|path| !path.is_empty())
-    {
-        if let Some(found) = media_foundation_cameras.iter().find(|camera| {
+        && let Some(found) = media_foundation_cameras.iter().find(|camera| {
             let media_foundation_path = without_interface_guid(&camera.key);
             !media_foundation_path.is_empty()
                 && media_foundation_path.eq_ignore_ascii_case(device_path)
-        }) {
-            return Some(found);
-        }
+        })
+    {
+        return Some(found);
     }
     // Pathless DirectShow virtual cameras are deduplicated only when a
     // corroborating filter CLSID matches a Media Foundation symbolic link or a

@@ -62,7 +62,7 @@ pub fn split_strip(
             let mut frame: RgbaImage =
                 image::imageops::crop_imm(&strip, 0, index * side, side, side.min(strip.height()))
                     .to_image();
-            for pixel in frame.chunks_exact_mut(4) {
+            for pixel in frame.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
             Frame::from_parts(frame, 0, 0, delay)

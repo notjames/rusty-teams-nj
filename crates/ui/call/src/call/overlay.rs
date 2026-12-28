@@ -591,7 +591,7 @@ impl CallWindows {
             return IDLE_TICK;
         }
         self.ticks = self.ticks.wrapping_add(1);
-        let slow = self.ticks % SLOW_TICK_EVERY == 0;
+        let slow = self.ticks.is_multiple_of(SLOW_TICK_EVERY);
         self.sync_stage(cx);
         self.sync_preview(cx);
         self.refresh_stage_window();

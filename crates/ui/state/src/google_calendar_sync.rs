@@ -111,7 +111,7 @@ pub async fn insert_google_event(
 ) -> Result<(), String> {
     let oauth = crate::google_oauth_client::resolve(teams_account, store)
         .await
-        .ok_or_else(|| missing_client_id())?;
+        .ok_or_else(missing_client_id)?;
     let index = accounts
         .google_accounts
         .iter()
@@ -138,7 +138,7 @@ pub async fn respond_google_event(
 ) -> Result<(), String> {
     let oauth = crate::google_oauth_client::resolve(teams_account, store)
         .await
-        .ok_or_else(|| missing_client_id())?;
+        .ok_or_else(missing_client_id)?;
     let index = accounts
         .google_accounts
         .iter()
@@ -168,7 +168,7 @@ pub async fn delete_google_event(
 ) -> Result<(), String> {
     let oauth = crate::google_oauth_client::resolve(teams_account, store)
         .await
-        .ok_or_else(|| missing_client_id())?;
+        .ok_or_else(missing_client_id)?;
     let index = accounts
         .google_accounts
         .iter()

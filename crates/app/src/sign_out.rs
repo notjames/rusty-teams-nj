@@ -296,9 +296,7 @@ pub fn finish_pending(account: &Account) -> Option<&'static str> {
         .as_ref()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default();
-    let leftover_read = leftover_file
-        .as_ref()
-        .map(|path| std::fs::read_to_string(path));
+    let leftover_read = leftover_file.as_ref().map(std::fs::read_to_string);
     let (leftover_text, leftover_read_error) = match leftover_read {
         Some(Ok(text)) => (text, None),
         Some(Err(error)) => (String::new(), Some(error.to_string())),
@@ -646,6 +644,7 @@ fn write_leftover(account: &Account, attempts: u32, remaining: &[PathBuf]) -> bo
     std::fs::write(&path, format_marker(attempts, remaining)).is_ok()
 }
 
+#[cfg(test)]
 fn attempts(marker_text: &str) -> u32 {
     parse_marker(marker_text).attempts
 }

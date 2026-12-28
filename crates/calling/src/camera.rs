@@ -716,7 +716,7 @@ fn try_query_camera_infos() -> Option<Vec<nokhwa::utils::CameraInfo>> {
     let queried = query(ApiBackend::Auto).ok()?;
     #[cfg(target_os = "linux")]
     {
-        return Some(queried.into_iter().filter(linux_keeps_camera).collect());
+        Some(queried.into_iter().filter(linux_keeps_camera).collect())
     }
     #[cfg(not(target_os = "linux"))]
     Some(queried)

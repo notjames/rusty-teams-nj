@@ -358,7 +358,7 @@ fn rasterize(svg: &str) -> Option<Picture> {
     let (pixel_width, pixel_height) = (pixmap.width(), pixmap.height());
     let mut pixels = pixmap.take();
     // GPUI wants BGRA, premultiplied: tiny-skia's RGBA is premultiplied already.
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let image = RgbaImage::from_raw(pixel_width, pixel_height, pixels)?;

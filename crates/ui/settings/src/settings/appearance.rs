@@ -124,10 +124,10 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
     );
     v_flex()
         .w_full()
-        .child(caption(&tr("settings.caption.language")))
+        .child(caption(tr("settings.caption.language")))
         .child(control_row(
-            &tr("settings.appearance.language.title"),
-            &tr("settings.appearance.language.detail"),
+            tr("settings.appearance.language.title"),
+            tr("settings.appearance.language.detail"),
             select_with_width(
                 "settings-language",
                 language_label(locale_pref),

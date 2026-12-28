@@ -922,7 +922,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                 .child(
                     div()
                         .text_color(theme::red_soft())
-                        .child(tr_with("shared_tab.load_failed", &[("reason", &reason)])),
+                        .child(tr_with("shared_tab.load_failed", &[("reason", reason)])),
                 )
                 .child(
                     Button::new("library-retry")

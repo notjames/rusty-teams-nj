@@ -534,15 +534,16 @@ fn publish_demo_video(
     }
     for (index, (mri, _)) in people.iter().take(cameras).enumerate() {
         let frame = pattern_frame(PatternKind::Camera, tick + index as u32 * GUEST_PHASE);
-        control
-            .video
-            .publish(VideoKey::Person(mri.clone()), bgra_from_i420(frame));
+        if let Some(picture) = bgra_from_i420(frame) {
+            control
+                .video
+                .publish(VideoKey::Person(mri.clone()), picture);
+        }
     }
     if sharing && sharer.is_some() && tick.is_multiple_of(SCREEN_EVERY_TICKS) {
-        control.video.publish(
-            VideoKey::Screen,
-            bgra_from_i420(pattern_frame(PatternKind::Screen, tick)),
-        );
+        if let Some(picture) = bgra_from_i420(pattern_frame(PatternKind::Screen, tick)) {
+            control.video.publish(VideoKey::Screen, picture);
+        }
     }
 }
 

@@ -139,11 +139,11 @@ fn discover_browsers() -> Vec<(String, String)> {
             ("firefox", "Firefox"),
             ("brave-browser", "Brave"),
         ];
-        return CANDIDATES
+        CANDIDATES
             .into_iter()
             .filter(|(name, _)| which(name).is_some())
             .map(|(name, label)| (name.to_owned(), label.to_owned()))
-            .collect();
+            .collect()
     }
     #[cfg(target_os = "macos")]
     {

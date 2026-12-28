@@ -269,7 +269,7 @@ impl BoundedImages {
         let (pending_count, pending_bytes) = pending.fold((0, 0), |(count, bytes), retired| {
             (count + 1, bytes + retired.bytes)
         });
-        app_base::diagnostics::record(&format!(
+        app_base::diagnostics::record(format!(
             "images: {} kept ({} MB, {} textures), {} textures ({} MB) waiting for release, {} textures ({} MB) released so far",
             self.entries.len(),
             kept_bytes / MEGABYTE,
@@ -394,7 +394,7 @@ fn decode_preview(path: &Path) -> Option<RenderImage> {
         decoded
     };
     let mut pixels = scaled.to_rgba8();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Some(RenderImage::new(vec![Frame::new(pixels)]))

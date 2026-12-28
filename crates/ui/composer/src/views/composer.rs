@@ -774,7 +774,6 @@ impl Composer {
     }
 
     /// Puts the draft's pending edits into the input, then places the selection.
-
     fn apply_to_input(
         &mut self,
         edits: Vec<Edit>,

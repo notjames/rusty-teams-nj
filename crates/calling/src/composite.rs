@@ -237,7 +237,9 @@ pub struct PicturePlanes {
 impl PicturePlanes {
     pub fn new(rgb: &[u8], width: usize, height: usize) -> PicturePlanes {
         let rgba: Vec<u8> = rgb
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect();
         let buffer = i420_from_rgba(&rgba, width as u32, height as u32);

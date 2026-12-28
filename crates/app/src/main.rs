@@ -381,7 +381,7 @@ fn main() {
     if let Some(Err(error)) = folder_move {
         diagnostics::record(format!("data folder: {error}"));
     }
-    store::report_slow_locks_to(|message| diagnostics::record(message));
+    store::report_slow_locks_to(diagnostics::record);
     gpui_kit::report_frames_to(diagnostics::note_frame);
     #[cfg(target_os = "linux")]
     app_base::linux_fonts::hide_system_color_emoji();
@@ -615,7 +615,7 @@ fn main() {
                         })
                     });
                     match opened {
-                        Ok((handle, _)) => Some(handle.into()),
+                        Ok((handle, _)) => Some(handle),
                         Err(error) => {
                             log::error!("failed to open the main window: {error}");
                             None

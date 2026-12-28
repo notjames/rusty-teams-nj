@@ -1053,17 +1053,16 @@ pub fn apply_event_details(event: &mut CalendarEvent, entry: &Value) {
     {
         event.organizer_address = Some(address.to_owned());
     }
-    if event.join_url.is_none() {
-        if let Some(url) = entry
+    if event.join_url.is_none()
+        && let Some(url) = entry
             .pointer("/onlineMeeting/joinUrl")
             .and_then(Value::as_str)
             .map(str::to_owned)
             .or_else(|| text(entry, "skypeTeamsMeetingUrl"))
             .or_else(|| text(entry, "joinUrl"))
-        {
-            event.join_url = Some(url);
-            event.online = true;
-        }
+    {
+        event.join_url = Some(url);
+        event.online = true;
     }
     if let Some(parsed) = dial_in(entry) {
         match &mut event.dial_in {
