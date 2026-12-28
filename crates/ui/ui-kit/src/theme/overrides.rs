@@ -177,11 +177,11 @@ fn strip_inline_comment(value: &str) -> &str {
         match ch {
             '\'' if !in_double => in_single = !in_single,
             '"' if !in_single => in_double = !in_double,
-            '#' if !in_single && !in_double => {
+            '#' if !in_single && !in_double
                 // Allow bare `#RRGGBB` at the start of the value; treat later `#` as comment.
-                if !value[..idx].trim().is_empty() {
-                    return value[..idx].trim();
-                }
+                && !value[..idx].trim().is_empty() =>
+            {
+                return value[..idx].trim();
             }
             _ => {}
         }

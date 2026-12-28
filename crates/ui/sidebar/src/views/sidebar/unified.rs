@@ -664,9 +664,8 @@ impl SidebarView {
                         });
                     }
                 }
-                teams.sort_by(|a, b| a.team_name.to_lowercase().cmp(&b.team_name.to_lowercase()));
-                hidden_teams
-                    .sort_by(|a, b| a.team_name.to_lowercase().cmp(&b.team_name.to_lowercase()));
+                teams.sort_by_key(|a| a.team_name.to_lowercase());
+                hidden_teams.sort_by_key(|a| a.team_name.to_lowercase());
             }
 
             let mut dms: Vec<ChatRecord> = Vec::new();
@@ -2326,7 +2325,7 @@ impl SidebarView {
         let hide_channel_id = item.channel.id.clone();
         let is_hidden = self.hidden_channels.contains(&hide_channel_id);
         let hide_sidebar = sidebar.clone();
-        let notifications = item.notifications.clone();
+        let notifications = item.notifications;
         let selection = Selection::Channel(channel_id);
         let highlight_unread = item.unread && is_hidden;
         let text_color = if selected || item.unread {
@@ -2414,7 +2413,7 @@ impl SidebarView {
                     cx,
                     menu_state.clone(),
                     &menu_channel_id,
-                    notifications.clone(),
+                    notifications,
                 )
                 .separator()
                 .item(
@@ -2520,7 +2519,7 @@ impl SidebarView {
                 row.hover(|row| row.bg(theme::popup_hover()))
             });
         if let Some(row_tag) = row_tag {
-            row = row.debug_selector(move || row_tag.clone().into());
+            row = row.debug_selector(move || row_tag.clone());
         }
         row.child(avatar)
             .child(

@@ -297,7 +297,7 @@ fn call_action<A: Action>(
     action: fn(&mut AppState, &mut Context<AppState>),
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     let app = app.clone();
-    move |_, _, cx| app.update(cx, |state, cx| action(state, cx))
+    move |_, _, cx| app.update(cx, &action)
 }
 
 fn leave_or_dismiss(app: &Entity<AppState>, pending_id: Option<u64>, cx: &mut App) -> bool {

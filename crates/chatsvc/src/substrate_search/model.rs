@@ -292,30 +292,16 @@ pub fn parse_suggestions(body: &Value) -> Suggestions {
     for group in wire.groups {
         let items = group.suggestions.iter();
         match group.group_type.as_str() {
-            PEOPLE_GROUP => suggestions
-                .people
-                .extend(items.filter_map(|item| person(item))),
-            CHAT_GROUP => suggestions
-                .chats
-                .extend(items.filter_map(|item| chat(item))),
-            CHANNEL_GROUP => suggestions
-                .channels
-                .extend(items.filter_map(|item| channel(item))),
-            "Team" => suggestions
-                .teams
-                .extend(items.filter_map(|item| team(item))),
+            PEOPLE_GROUP => suggestions.people.extend(items.filter_map(person)),
+            CHAT_GROUP => suggestions.chats.extend(items.filter_map(chat)),
+            CHANNEL_GROUP => suggestions.channels.extend(items.filter_map(channel)),
+            "Team" => suggestions.teams.extend(items.filter_map(team)),
             MESSAGE_GROUP => suggestions
                 .messages
                 .extend(items.filter_map(|item| message(item, None))),
-            "File" => suggestions
-                .files
-                .extend(items.filter_map(|item| file(item))),
-            "Event" => suggestions
-                .events
-                .extend(items.filter_map(|item| event(item))),
-            "Text" => suggestions
-                .texts
-                .extend(items.filter_map(|item| text(item))),
+            "File" => suggestions.files.extend(items.filter_map(file)),
+            "Event" => suggestions.events.extend(items.filter_map(event)),
+            "Text" => suggestions.texts.extend(items.filter_map(text)),
             _ => {}
         }
     }

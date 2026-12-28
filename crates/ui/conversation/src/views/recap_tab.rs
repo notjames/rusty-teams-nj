@@ -217,7 +217,7 @@ fn recording_section(view: &RecapView, run: &RecapRun) -> Div {
     let body = match view.details {
         Load::Loading => muted(tr("recap.loading_recording")).into_any_element(),
         Load::Failed(reason) => failure(
-            tr_with("recap.recording_unavailable", &[("reason", &reason)]),
+            tr_with("recap.recording_unavailable", &[("reason", reason)]),
             run,
         ),
         Load::Ready(details) => {
@@ -375,7 +375,7 @@ fn transcript_section(view: &RecapView, run: &RecapRun) -> Div {
     let body = match view.transcript {
         Load::Loading => muted(tr("recap.loading_transcript")).into_any_element(),
         Load::Failed(reason) => failure(
-            tr_with("recap.transcript_unavailable", &[("reason", &reason)]),
+            tr_with("recap.transcript_unavailable", &[("reason", reason)]),
             run,
         ),
         Load::Ready(turns) if turns.is_empty() => muted(no_transcript()).into_any_element(),

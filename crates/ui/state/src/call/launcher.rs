@@ -848,7 +848,7 @@ impl CallLauncher {
         start: chrono::DateTime<chrono::Utc>,
         end: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<chatsvc::Reminder>, String> {
-        let session = self.engine().ok_or_else(|| not_ready())?.session();
+        let session = self.engine().ok_or_else(not_ready)?.session();
         chatsvc::Calendar::new(&session)
             .reminder_view(start, end)
             .await

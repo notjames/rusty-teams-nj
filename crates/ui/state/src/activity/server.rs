@@ -157,7 +157,7 @@ fn jump_target(item: &ActivityItem, kind: Kind) -> String {
 }
 
 fn preview_of(item: &ActivityItem) -> String {
-    let fixed = match item.preview_template.as_str() {
+    match item.preview_template.as_str() {
         "sentAFile" => app_base::ui_locale::tr("state.activity.preview.sent_file"),
         "sentAnImage" => app_base::ui_locale::tr("state.activity.preview.sent_image"),
         "sentACard" => app_base::ui_locale::tr("state.activity.preview.sent_card"),
@@ -170,15 +170,12 @@ fn preview_of(item: &ActivityItem) -> String {
         "replyWithQuote" if item.preview.is_empty() => {
             app_base::ui_locale::tr("state.activity.preview.reply_with_quote")
         }
-        _ => {
-            return item
-                .preview
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-        }
-    };
-    fixed
+        _ => item
+            .preview
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
 }
 
 #[cfg(test)]

@@ -2022,7 +2022,7 @@ impl ConversationView {
                     }
                 } else {
                     current.older_empty_rounds = 0;
-                    app_base::diagnostics::record(&format!(
+                    app_base::diagnostics::record(format!(
                         "chat: older page, {} messages",
                         records.len()
                     ));
@@ -2085,7 +2085,7 @@ impl ConversationView {
         };
         let delay = older_retry_delay(current.older_failures);
         current.older_failures += 1;
-        app_base::diagnostics::record(&format!("chat: older page failed: {error}"));
+        app_base::diagnostics::record(format!("chat: older page failed: {error}"));
         if current.older_failures == 1 {
             let notice = format!("{}: {error}", tr("conversation.older_failed"));
             self.older_failed_notice = Some(notice.clone());

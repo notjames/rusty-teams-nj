@@ -1431,22 +1431,20 @@ fn collapse_whitespace(spans: &mut Vec<Span>, block: bool) {
         };
         let mut text = squeeze_spaces(&text);
         let at_edge = |neighbour: Option<&Span>| {
-            matches!(
-                neighbour,
-                None if block
-            ) || matches!(
-                neighbour,
-                Some(
-                    Span::LineBreak
-                        | Span::Rule
-                        | Span::List { .. }
-                        | Span::Table { .. }
-                        | Span::Heading { .. }
-                        | Span::Quote { .. }
-                        | Span::BlockQuote(_)
-                        | Span::Indent { .. }
+            neighbour.is_none() && block
+                || matches!(
+                    neighbour,
+                    Some(
+                        Span::LineBreak
+                            | Span::Rule
+                            | Span::List { .. }
+                            | Span::Table { .. }
+                            | Span::Heading { .. }
+                            | Span::Quote { .. }
+                            | Span::BlockQuote(_)
+                            | Span::Indent { .. }
+                    )
                 )
-            )
         };
         if at_edge(collapsed.last()) {
             text = text.trim_start().to_owned();

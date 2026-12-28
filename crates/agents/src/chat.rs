@@ -111,7 +111,7 @@ pub async fn list_models(profile: &AgentProfile) -> Result<Vec<String>, String> 
     let (url, key, anthropic) = models_endpoint(profile)?;
     let value = get(&key, &url, anthropic).await?;
     let mut names = model_names(&value);
-    names.sort_by(|left, right| left.to_ascii_lowercase().cmp(&right.to_ascii_lowercase()));
+    names.sort_by_key(|left| left.to_ascii_lowercase());
     names.dedup();
     names.truncate(MODEL_LIST_LIMIT);
     if names.is_empty() {

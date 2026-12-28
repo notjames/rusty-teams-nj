@@ -88,7 +88,7 @@ pub fn os_language_tag() -> String {
 }
 
 pub fn effective_locale(pref: LocalePreference) -> &'static str {
-    effective_locale_for(pref, &os_language_tag(), &available_locales())
+    effective_locale_for(pref, &os_language_tag(), available_locales())
 }
 
 pub(crate) fn effective_locale_for(

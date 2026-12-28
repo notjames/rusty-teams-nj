@@ -314,7 +314,7 @@ impl Failures {
         } else {
             self.refused = 0;
             self.other += 1;
-            (self.other == 1 || self.other % LOG_EVERY == 0).then_some(self.other)
+            (self.other == 1 || self.other.is_multiple_of(LOG_EVERY)).then_some(self.other)
         }
     }
 

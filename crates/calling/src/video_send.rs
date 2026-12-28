@@ -1578,15 +1578,13 @@ impl LocalVideo {
         self.camera.capture = None;
         self.camera.capture = Some(self.capture_camera(choice)?);
         self.camera_preview = preview;
-        if !preview {
-            if let Some(lines) = self.lines.as_ref() {
-                Self::begin_sending_on(
-                    &lines.camera,
-                    &self.camera.track,
-                    self.camera_cap_for_begin(),
-                )?;
-                self.limit_camera_again();
-            }
+        if !preview && let Some(lines) = self.lines.as_ref() {
+            Self::begin_sending_on(
+                &lines.camera,
+                &self.camera.track,
+                self.camera_cap_for_begin(),
+            )?;
+            self.limit_camera_again();
         }
         Ok(())
     }

@@ -643,10 +643,10 @@ fn collect_image_urls<'card>(
                 }
             }
             CardElement::Input(input) => {
-                if let crate::card_inputs::CardInputKind::Text(text) = &input.kind {
-                    if let Some(inline) = &text.inline_action {
-                        urls.extend(inline.icon_url.as_deref());
-                    }
+                if let crate::card_inputs::CardInputKind::Text(text) = &input.kind
+                    && let Some(inline) = &text.inline_action
+                {
+                    urls.extend(inline.icon_url.as_deref());
                 }
             }
             CardElement::Media(media) => {

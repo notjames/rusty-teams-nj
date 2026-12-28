@@ -43,9 +43,10 @@ pub fn expand_events(
     for event in events {
         if event.recurrence_id.is_some() {
             overrides.push(event);
-        } else if event.rrule.is_some() || !event.rdates.is_empty() {
-            masters.push(event);
-        } else if event.start < window_end && event.end > window_start {
+        } else if event.rrule.is_some()
+            || !event.rdates.is_empty()
+            || (event.start < window_end && event.end > window_start)
+        {
             masters.push(event);
         }
     }

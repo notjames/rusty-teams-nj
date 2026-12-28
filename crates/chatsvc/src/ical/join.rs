@@ -25,7 +25,7 @@ fn find_in_text(text: &str) -> Option<String> {
         .find(|token| looks_like_teams(token))
         .map(|token| {
             token
-                .trim_end_matches(|c: char| matches!(c, '.' | ',' | ')' | ']' | '>' | '"'))
+                .trim_end_matches(['.', ',', ')', ']', '>', '"'])
                 .to_owned()
         })
 }

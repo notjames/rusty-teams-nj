@@ -168,7 +168,9 @@ fn jpeg_of_frame(frame: &I420Buffer) -> Vec<u8> {
     );
     // ABGR is R,G,B,A in memory on little-endian: drop the alpha.
     let rgb: Vec<u8> = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
         .collect();
     let mut jpeg = Vec::new();

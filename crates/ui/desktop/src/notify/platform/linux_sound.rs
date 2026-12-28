@@ -544,7 +544,7 @@ fn play(bytes: Vec<u8>, looped: bool, stop: Arc<AtomicBool>) -> Result<(), Strin
     }
     #[cfg(target_os = "linux")]
     {
-        return play_linux(bytes, looped, &stop);
+        play_linux(bytes, looped, &stop)
     }
     #[cfg(target_os = "macos")]
     {

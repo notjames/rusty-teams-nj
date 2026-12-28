@@ -688,7 +688,6 @@ impl<R: Remote> SyncEngine<R> {
         // no link stored, the next older load walks from the newest page.
         let has_next = link.is_some() || unfollowed || cycled;
         let newest_fetched = collected.iter().map(|record| record.created_at).max();
-        let mut collected = collected;
         let covered = covered_fetched.filter(|_| has_next);
         let ((), activities) = tokio::join!(
             self.apply_chat_emotions(conversation_id, &mut collected),

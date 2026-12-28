@@ -268,20 +268,20 @@ pub fn picture_from_frame(frame: BoxVideoFrame, max_width: u32) -> Option<VideoP
     let (width, height) = (buffer.width(), buffer.height());
     let (target_width, target_height) = target_dimensions(width, height, max_width)?;
     if let Some(nv12) = buffer.as_nv12() {
-        return Some(if (target_width, target_height) != (width, height) {
+        return if (target_width, target_height) != (width, height) {
             let scaled = nv12.scale(target_width as i32, target_height as i32);
             bgra_from_buffer(&scaled)
         } else {
             bgra_from_buffer(nv12)
-        });
+        };
     }
     if let Some(i420) = buffer.as_i420() {
-        return Some(if (target_width, target_height) != (width, height) {
+        return if (target_width, target_height) != (width, height) {
             let scaled = i420.scale(target_width as i32, target_height as i32);
             bgra_from_buffer(&scaled)
         } else {
             bgra_from_buffer(i420)
-        });
+        };
     }
     picture_from_i420(buffer.to_i420(), max_width)
 }
@@ -291,29 +291,23 @@ pub fn picture_from_i420(i420: I420Buffer, max_width: u32) -> Option<VideoPictur
     let (target_width, target_height) = target_dimensions(width, height, max_width)?;
     if (target_width, target_height) != (width, height) {
         let scaled = i420.scale(target_width as i32, target_height as i32);
-        return Some(bgra_from_buffer(&scaled));
+        return bgra_from_buffer(&scaled);
     }
-    Some(bgra_from_buffer(&i420))
-}
-
-pub fn bgra_from_i420(i420: I420Buffer) -> VideoPicture {
     bgra_from_buffer(&i420)
 }
 
-fn bgra_from_buffer(buffer: &impl VideoBuffer) -> VideoPicture {
+/// `None` when the frame's size does not fit the converter's `i32` and `usize` arithmetic.
+pub fn bgra_from_i420(i420: I420Buffer) -> Option<VideoPicture> {
+    bgra_from_buffer(&i420)
+}
+
+fn bgra_from_buffer(buffer: &impl VideoBuffer) -> Option<VideoPicture> {
     let (width, height) = (buffer.width(), buffer.height());
-    let stride = width
-        .checked_mul(BYTES_PER_PIXEL as u32)
-        .expect("video stride overflow");
-    let width_i32 = i32::try_from(width).expect("video width exceeds i32::MAX");
-    let height_i32 = i32::try_from(height).expect("video height exceeds i32::MAX");
-    assert!(
-        i32::try_from(stride).is_ok(),
-        "video stride exceeds i32::MAX"
-    );
-    let len = (stride as usize)
-        .checked_mul(height as usize)
-        .expect("video buffer size overflow");
+    let stride = width.checked_mul(BYTES_PER_PIXEL as u32)?;
+    let width_i32 = i32::try_from(width).ok()?;
+    let height_i32 = i32::try_from(height).ok()?;
+    i32::try_from(stride).ok()?;
+    let len = (stride as usize).checked_mul(height as usize)?;
     let mut bgra = vec![0u8; len];
     buffer.to_argb(
         VideoFormatType::ARGB,
@@ -322,11 +316,11 @@ fn bgra_from_buffer(buffer: &impl VideoBuffer) -> VideoPicture {
         width_i32,
         height_i32,
     );
-    VideoPicture {
+    Some(VideoPicture {
         width,
         height,
         bgra,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -452,7 +446,7 @@ mod tests {
         y_plane.fill(82);
         u_plane.fill(90);
         v_plane.fill(240);
-        let picture = bgra_from_i420(buffer);
+        let picture = bgra_from_i420(buffer).expect("a 4x4 frame converts");
         let [blue, green, red, alpha] = [
             picture.bgra[0],
             picture.bgra[1],
