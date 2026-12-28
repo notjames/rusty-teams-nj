@@ -16,14 +16,16 @@ const MAX_AGE_SECONDS: i64 = 60;
 pub enum HistoryFilter {
     #[default]
     All,
+    Live,
     Missed,
     Incoming,
     Outgoing,
 }
 
 impl HistoryFilter {
-    pub const ALL: [HistoryFilter; 4] = [
+    pub const ALL: [HistoryFilter; 5] = [
         HistoryFilter::All,
+        HistoryFilter::Live,
         HistoryFilter::Missed,
         HistoryFilter::Incoming,
         HistoryFilter::Outgoing,
@@ -32,6 +34,7 @@ impl HistoryFilter {
     pub fn label(self) -> &'static str {
         match self {
             HistoryFilter::All => app_call_model::i18n::tr_static("calls.model.filter_all"),
+            HistoryFilter::Live => "Live",
             HistoryFilter::Missed => app_call_model::i18n::tr_static("calls.model.filter_missed"),
             HistoryFilter::Incoming => app_call_model::i18n::tr_static("calls.model.log_incoming"),
             HistoryFilter::Outgoing => app_call_model::i18n::tr_static("calls.model.log_outgoing"),
@@ -41,6 +44,7 @@ impl HistoryFilter {
     fn empty_text(self) -> &'static str {
         match self {
             HistoryFilter::All => app_call_model::i18n::tr_static("calls.notice.no_calls"),
+            HistoryFilter::Live => "No meetings happening now",
             HistoryFilter::Missed => app_call_model::i18n::tr_static("calls.model.no_missed"),
             HistoryFilter::Incoming => app_call_model::i18n::tr_static("calls.model.no_incoming"),
             HistoryFilter::Outgoing => app_call_model::i18n::tr_static("calls.model.no_outgoing"),
@@ -50,6 +54,7 @@ impl HistoryFilter {
     fn admits(self, entry: &CallLogEntry) -> bool {
         match self {
             HistoryFilter::All => true,
+            HistoryFilter::Live => false,
             HistoryFilter::Missed => entry.missed(),
             HistoryFilter::Incoming => {
                 entry.direction == CallDirection::Incoming && !entry.missed()

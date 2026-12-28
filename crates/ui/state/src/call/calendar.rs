@@ -218,6 +218,9 @@ impl AppState {
 
     pub fn set_call_history_filter(&mut self, filter: HistoryFilter, cx: &mut Context<Self>) {
         self.calls_list.set_filter(filter);
+        if filter == HistoryFilter::Live {
+            self.tick_live_meetings(Utc::now(), cx);
+        }
         self.rebuild_calls_list(cx);
     }
 
