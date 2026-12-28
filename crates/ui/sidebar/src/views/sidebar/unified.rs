@@ -119,6 +119,25 @@ fn lists_section(shown: bool, searching: bool, has_matches: bool) -> bool {
     shown || (searching && has_matches)
 }
 
+/// Show the bottom Show/Hide toggle only when flipping `show_conversations` would
+/// reveal or hide at least one pill-enabled section with items.
+#[allow(clippy::too_many_arguments)]
+fn show_conversations_toggle(
+    searching: bool,
+    show_done: bool,
+    channels_enabled: bool,
+    channels_has_items: bool,
+    dm_enabled: bool,
+    dm_has_items: bool,
+    meetings_enabled: bool,
+    meetings_has_items: bool,
+) -> bool {
+    let channels_toggleable = channels_enabled && channels_has_items && !searching;
+    let dm_toggleable = dm_enabled && dm_has_items && !searching && !show_done;
+    let meetings_toggleable = meetings_enabled && meetings_has_items && !searching;
+    channels_toggleable || dm_toggleable || meetings_toggleable
+}
+
 fn save_section_order(store: &store::Store, order: &[InboxSection]) {
     let raw: Vec<&str> = order.iter().map(|s| s.key()).collect();
     let _ = store.set_meta(SECTION_ORDER_META_KEY, &raw.join(","));
@@ -722,22 +741,26 @@ impl SidebarView {
         };
 
         let shown = self.show_conversations;
-        let show_channels_section = show_channels_section
-            && lists_section(
-                shown,
-                searching,
-                !teams.is_empty() || !hidden_teams.is_empty(),
-            );
+        let channels_has_items = !teams.is_empty() || !hidden_teams.is_empty();
+        let dm_has_items = !dms.is_empty() || !groups.is_empty() || !done_list.is_empty();
+        let meetings_has_items = !meetings.is_empty();
+        let show_toggle = show_conversations_toggle(
+            searching,
+            show_done,
+            show_channels_section,
+            channels_has_items,
+            show_dm_section,
+            dm_has_items,
+            show_meetings_section,
+            meetings_has_items,
+        );
+        let show_channels_section =
+            show_channels_section && lists_section(shown, searching, channels_has_items);
         // The Done filter lists the archive here, so it opens the section too.
-        let show_dm_section = show_done
-            || (show_dm_section
-                && lists_section(
-                    shown,
-                    searching,
-                    !dms.is_empty() || !groups.is_empty() || !done_list.is_empty(),
-                ));
+        let show_dm_section =
+            show_done || (show_dm_section && lists_section(shown, searching, dm_has_items));
         let show_meetings_section =
-            show_meetings_section && lists_section(shown, searching, !meetings.is_empty());
+            show_meetings_section && lists_section(shown, searching, meetings_has_items);
         let show_dms_bucket = show_dms_bucket && (shown || !dms.is_empty());
         let show_groups_bucket = show_groups_bucket && (shown || !groups.is_empty());
 
@@ -1807,35 +1830,37 @@ impl SidebarView {
             }
         }
 
-        let toggle_label = if shown { "Hide" } else { "Show" };
-        let toggle_sidebar = sidebar_entity.clone();
-        list = list.child(
-            h_flex()
-                .w_full()
-                .px(px(10.))
-                .when(rendered_any, |el| el.mt(px(8.)))
-                .pb(px(2.))
-                .items_center()
-                .child(
-                    div()
-                        .id("inbox-conversations-toggle")
-                        .debug_selector(|| "inbox/conversations-toggle".into())
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::text_muted())
-                        .hover(|el| el.bg(theme::popup_hover()).text_color(theme::text()))
-                        .child(toggle_label)
-                        .on_click(move |_, _, cx| {
-                            toggle_sidebar.update(cx, |this, cx| {
-                                this.toggle_show_conversations(cx);
-                            });
-                        }),
-                ),
-        );
+        if show_toggle {
+            let toggle_label = if shown { "Hide" } else { "Show" };
+            let toggle_sidebar = sidebar_entity.clone();
+            list = list.child(
+                h_flex()
+                    .w_full()
+                    .px(px(10.))
+                    .when(rendered_any, |el| el.mt(px(8.)))
+                    .pb(px(2.))
+                    .items_center()
+                    .child(
+                        div()
+                            .id("inbox-conversations-toggle")
+                            .debug_selector(|| "inbox/conversations-toggle".into())
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text_muted())
+                            .hover(|el| el.bg(theme::popup_hover()).text_color(theme::text()))
+                            .child(toggle_label)
+                            .on_click(move |_, _, cx| {
+                                toggle_sidebar.update(cx, |this, cx| {
+                                    this.toggle_show_conversations(cx);
+                                });
+                            }),
+                    ),
+            );
+        }
         if conv_rendered_any {
             list = list.child(conv_list);
         }
@@ -3056,5 +3081,37 @@ mod tests {
             collect_favorite_items(&folders, &chats, &teams, &pinned, "", true, true, true);
         let unread_ids: Vec<&str> = unread.iter().map(entry_id).collect();
         assert_eq!(unread_ids, vec!["dm-unread"]);
+    }
+
+    #[test]
+    fn conversations_toggle_hidden_when_noop() {
+        use super::show_conversations_toggle;
+
+        // No items in any pill-enabled section -> hidden.
+        assert!(!show_conversations_toggle(
+            false, false, true, false, true, false, true, false,
+        ));
+        // Items exist, but their pills are disabled -> hidden.
+        assert!(!show_conversations_toggle(
+            false, false, false, true, false, true, false, true,
+        ));
+        // Search forces matching sections open -> hidden.
+        assert!(!show_conversations_toggle(
+            true, false, true, true, true, true, true, true,
+        ));
+        // Done filter disables Teams/Meetings and forces Direct open -> hidden.
+        assert!(!show_conversations_toggle(
+            false, true, false, false, true, true, false, false,
+        ));
+        // Any single pill-enabled section with items in normal view -> shown.
+        assert!(show_conversations_toggle(
+            false, false, true, true, false, false, false, false,
+        ));
+        assert!(show_conversations_toggle(
+            false, false, false, false, true, true, false, false,
+        ));
+        assert!(show_conversations_toggle(
+            false, false, false, false, false, false, true, true,
+        ));
     }
 }
