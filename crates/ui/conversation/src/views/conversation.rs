@@ -73,6 +73,7 @@ pub use thread_pane::{THREAD_PANE_HANDLE_TAG, THREAD_PANE_TAG};
 mod unsent;
 
 pub use unsent::any_unsent_message;
+mod side_thread;
 mod side_thread_list;
 
 use super::add_people_dialog::open_add_people;
@@ -140,7 +141,6 @@ use mcp::ReactionProposal;
 use paging::MessageScroll;
 use render_env::RenderEnv;
 use shared::SharedState;
-use side_thread_list::SideThreadList;
 
 pub const MEMBERS_BUTTON: &str = "shell/islands/main/members-button";
 pub const HEADER_DIVIDER: &str = "shell/islands/main/divider-header";
@@ -370,7 +370,6 @@ pub struct ConversationView {
     reply_composer: Option<Entity<Composer>>,
     reply_root: Option<String>,
     reply_drafts: HashMap<String, Outgoing>,
-    folded_posts: HashMap<String, bool>,
     feed_stash: Option<FeedStash>,
     feed_rows_seen: Rc<Cell<usize>>,
     feed_at_top: bool,
@@ -378,11 +377,7 @@ pub struct ConversationView {
     last_feed_shape: (ChannelKind, ChannelPostOrder),
     last_channel_post_order: ChannelPostOrder,
     last_channel_layout: crate::chat_settings_actions::ChannelLayout,
-    side_thread_root: Option<String>,
-    side_thread_width: f32,
-    side_thread_composer: Option<Entity<Composer>>,
-    side_thread_list: Option<Entity<SideThreadList>>,
-    side_thread_subscription: Option<Subscription>,
+    side_thread: side_thread::SideThreadState,
     last_message_density: MessageDensity,
     older_anchor: Option<String>,
     draft: Entity<NewChatDraft>,
@@ -411,7 +406,6 @@ pub struct ConversationView {
     timeline_bounds: TimelineBounds,
     post_message_bounds: PostMessageBounds,
     typing_offset: Rc<Cell<f32>>,
-    side_thread_bounds: TimelineBounds,
     typing_measure: Rc<TypingMeasure>,
     typing_pulse: Entity<TypingPulse>,
     header_width: Rc<Cell<f32>>,
@@ -646,24 +640,6 @@ fn shown_in_view(mode: &ViewMode, record: &store::OutboxRecord) -> bool {
 }
 
 impl ConversationView {
-    pub(super) fn is_post_folded(&self, root_key: &str, default_folded: bool) -> bool {
-        self.folded_posts
-            .get(root_key)
-            .copied()
-            .unwrap_or(default_folded)
-    }
-
-    pub(super) fn toggle_post_fold(
-        &mut self,
-        root_key: String,
-        default_folded: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let current = self.is_post_folded(&root_key, default_folded);
-        self.folded_posts.insert(root_key, !current);
-        cx.notify();
-    }
-
     fn file_actions(
         &self,
         downloads: &Downloads,
@@ -1132,7 +1108,7 @@ impl ConversationView {
         let side_thread_width = app
             .read(cx)
             .store
-            .meta("chat.side_thread_width")
+            .meta("chat.side_thread.width")
             .ok()
             .flatten()
             .and_then(|v| v.parse::<f32>().ok())
@@ -1160,18 +1136,13 @@ impl ConversationView {
             reply_composer: None,
             reply_root: None,
             reply_drafts: HashMap::new(),
-            folded_posts: HashMap::new(),
             feed_stash: None,
             feed_rows_seen: Rc::new(Cell::new(usize::MAX)),
             feed_at_top: true,
             last_feed_shape,
             last_channel_post_order,
             last_channel_layout,
-            side_thread_root: None,
-            side_thread_width,
-            side_thread_composer: None,
-            side_thread_list: None,
-            side_thread_subscription: None,
+            side_thread: side_thread::SideThreadState::new(side_thread_width),
             last_message_density,
             older_anchor: None,
             draft,
@@ -1199,7 +1170,6 @@ impl ConversationView {
             timeline_bounds: TimelineBounds::default(),
             post_message_bounds: PostMessageBounds::default(),
             typing_offset: Rc::new(Cell::new(TYPING_BOTTOM_GAP)),
-            side_thread_bounds: TimelineBounds::default(),
             typing_measure,
             typing_pulse,
             header_width: Rc::default(),
@@ -1486,7 +1456,7 @@ impl ConversationView {
                 if order_changed {
                     self.feed_stash = None;
                     if layout == crate::chat_settings_actions::ChannelLayout::Posts {
-                        self.side_thread_root = None;
+                        self.side_thread.root = None;
                     } else {
                         self.close_new_post(cx);
                     }
@@ -2258,170 +2228,7 @@ impl ConversationView {
 const GROUP_KIND: &str = "group";
 const HEADER_DIVIDER_HEIGHT: f32 = 20.;
 
-impl ConversationView {
-    pub(super) fn open_side_thread(
-        &mut self,
-        root_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.side_thread_root = Some(root_id);
-        let composer = self.ensure_side_thread_composer(window, cx);
-        let conversation_id = self.conversation_id();
-        composer.update(cx, |composer, cx| {
-            if let Some(conversation_id) = conversation_id.as_deref() {
-                composer.set_conversation(conversation_id, window, cx);
-            }
-            composer.set_placeholder(|| tr("composer.reply_in_thread"), window, cx);
-            composer.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    pub(super) fn close_side_thread(&mut self, cx: &mut Context<Self>) {
-        self.side_thread_root = None;
-        cx.notify();
-    }
-
-    fn ensure_side_thread_composer(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<Composer> {
-        if let Some(composer) = &self.side_thread_composer {
-            return composer.clone();
-        }
-        let composer = cx.new(|cx| Composer::new(self.app.clone(), window, cx).inline());
-        let conversation_id = self.conversation_id();
-        composer.update(cx, |composer, cx| {
-            if let Some(conversation_id) = conversation_id.as_deref() {
-                composer.set_conversation(conversation_id, window, cx);
-            }
-            composer.set_placeholder(|| tr("composer.reply_in_thread"), window, cx);
-        });
-        let subscription =
-            cx.subscribe_in(
-                &composer,
-                window,
-                |this, _, event, window, cx| match event {
-                    ComposerEvent::Submit(outgoing) => {
-                        if outgoing.edit.is_some() {
-                            this.send_edit((**outgoing).clone(), None, window, cx);
-                        } else if let Some(root_id) = this.side_thread_root.clone() {
-                            let id = format!(
-                                "side-thread-{}",
-                                chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-                            );
-                            this.send_as(id, (**outgoing).clone(), Some(root_id), window, cx);
-                        }
-                    }
-                    ComposerEvent::Typing => {
-                        this.send_typing_in(this.side_thread_root.clone(), cx);
-                    }
-                    ComposerEvent::FocusMessages => window.focus(&this.focus_handle, cx),
-                    _ => {}
-                },
-            );
-        self.side_thread_subscription = Some(subscription);
-        self.side_thread_composer = Some(composer.clone());
-        composer
-    }
-
-    /// The Thread pane's list is its own view: it reads this conversation when it draws, not while
-    /// this one is rendering (which would re-enter the entity).
-    fn ensure_side_thread_list(
-        &mut self,
-        root_id: &str,
-        conversation_id: &str,
-        cx: &mut Context<Self>,
-    ) -> Entity<SideThreadList> {
-        if let Some(list) = &self.side_thread_list
-            && list.read(cx).is_for(root_id, conversation_id)
-        {
-            return list.clone();
-        }
-        let (view, app) = (cx.weak_entity(), self.app.clone());
-        let list = cx.new(|_| {
-            SideThreadList::new(view, app, root_id.to_owned(), conversation_id.to_owned())
-        });
-        self.side_thread_list = Some(list.clone());
-        list
-    }
-
-    fn render_side_thread_pane(
-        &mut self,
-        root_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let composer = self.ensure_side_thread_composer(window, cx);
-        let Some(conversation_id) = self.current.as_ref().map(|c| match &c.selection {
-            Selection::Chat(id) | Selection::Channel(id) => id.clone(),
-        }) else {
-            return div().into_any_element();
-        };
-        let list = self.ensure_side_thread_list(root_id, &conversation_id, cx);
-
-        v_flex()
-            .w(px(self.side_thread_width))
-            .flex_none()
-            .h_full()
-            .bg(theme::surface())
-            .rounded(px(12.))
-            .shadow(theme::toast_shadow())
-            .overflow_hidden()
-            .child(
-                h_flex()
-                    .h(px(48.))
-                    .flex_none()
-                    .px(px(14.))
-                    .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text())
-                            .child("Thread"),
-                    )
-                    .child(
-                        div()
-                            .id("side-thread-close")
-                            .size(px(28.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|btn| btn.bg(theme::popup_hover()))
-                            .child(icon(IconName::X, 15., theme::text_muted()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_side_thread(cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(record_bounds(&self.side_thread_bounds, px(0.)))
-                    .child(list),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .p(px(10.))
-                    .border_t_1()
-                    .border_color(theme::border())
-                    .child(composer),
-            )
-            .into_any_element()
-    }
-}
+impl ConversationView {}
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2952,13 +2759,14 @@ impl Render for ConversationView {
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseSideThread, _, cx| {
-                if this.side_thread_root.is_some() {
+                if this.side_thread.root.is_some() {
                     this.close_side_thread(cx);
                 }
             }));
         let root = root.child(crate::inline_video::sentinel());
         let side_thread = self
-            .side_thread_root
+            .side_thread
+            .root
             .clone()
             .filter(|_| {
                 self.in_feed()
@@ -2988,12 +2796,12 @@ impl Render for ConversationView {
                     )
                     .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                         if event.click_count() == 2 {
-                            this.side_thread_width = 380.;
+                            this.side_thread.width = 380.;
                             let _ = this
                                 .app
                                 .read(cx)
                                 .store
-                                .set_meta("chat.side_thread_width", "380");
+                                .set_meta("chat.side_thread.width", "380");
                             cx.notify();
                         }
                     }))
@@ -3012,13 +2820,13 @@ impl Render for ConversationView {
                         let pointer_x = f32::from(event.event.position.x);
                         let max_w = (f32::from(event.bounds.size.width) * 0.65).max(320.);
                         let width = (right_edge - pointer_x).clamp(260., max_w);
-                        if (this.side_thread_width - width).abs() > 0.5 {
-                            this.side_thread_width = width;
+                        if (this.side_thread.width - width).abs() > 0.5 {
+                            this.side_thread.width = width;
                             let _ = this
                                 .app
                                 .read(cx)
                                 .store
-                                .set_meta("chat.side_thread_width", &format!("{:.0}", width));
+                                .set_meta("chat.side_thread.width", &format!("{:.0}", width));
                             cx.notify();
                         }
                     },

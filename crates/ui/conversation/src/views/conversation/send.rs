@@ -169,9 +169,10 @@ impl ConversationView {
     ) {
         let composer = if self.in_feed() {
             if self.channel_layout(cx) == crate::chat_settings_actions::ChannelLayout::Threads {
-                self.side_thread_composer
+                self.side_thread
+                    .composer
                     .clone()
-                    .filter(|_| self.side_thread_root.is_some())
+                    .filter(|_| self.side_thread.root.is_some())
             } else {
                 self.reply_composer()
                     .cloned()
@@ -793,7 +794,7 @@ impl ConversationView {
             scheduled: None,
             post,
         };
-        let in_side_thread = self.side_thread_root.as_deref().is_some_and(|root_id| {
+        let in_side_thread = self.side_thread.root.as_deref().is_some_and(|root_id| {
             record.message_id == root_id || record.reply_to_id.as_deref() == Some(root_id)
         });
         let (draft, mut mentions) = if in_chat || in_side_thread {
