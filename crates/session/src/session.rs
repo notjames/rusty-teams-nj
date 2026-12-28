@@ -1028,7 +1028,7 @@ impl Session {
         let control = slot.as_ref().expect("connection set above");
         let mut outcome = control
             .evaluate_request_with_reason(
-                expression.clone(),
+                expression,
                 self.config.evaluate_timeout + extra,
                 has_write,
                 reason,

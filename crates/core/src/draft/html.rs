@@ -319,7 +319,7 @@ pub(super) struct BlockRules<'a> {
 
 pub(super) fn markdown_blocks(sources: &[&str], rules: &BlockRules) -> Vec<MarkdownBlock> {
     let closes = |line: &&str| line.trim() == FENCE;
-    let last_close = sources.iter().rposition(|line| closes(line));
+    let last_close = sources.iter().rposition(&closes);
     let mut blocks = Vec::with_capacity(sources.len());
     let mut position = 0;
     // The end of a table that was refused: its other lines do not start one either.

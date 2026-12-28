@@ -427,7 +427,9 @@ fn blend_dot(dot: [u8; 4], pixel: image::Rgba<u8>, coverage: f32) -> image::Rgba
 
 fn argb_icon(size: u32, rgba: &[u8]) -> Icon {
     let data = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| [pixel[3], pixel[0], pixel[1], pixel[2]])
         .collect();
     Icon {

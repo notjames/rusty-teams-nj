@@ -671,7 +671,7 @@ impl BrowserHost {
                 }
                 Err(error) => {
                     log::warn!("browser launch failed: {error}");
-                    host.publish_sign_in(BrowserSignInState::Failed(describe_browser_error(&error)));
+                    host.publish_sign_in(BrowserSignInState::Failed(describe_browser_error(error)));
                 }
             }
             host.close_stale_guest_logins(&supervisor_browser);
@@ -794,7 +794,7 @@ impl BrowserHost {
         let Some(browser) = self.browser() else {
             return;
         };
-        let _ = app_base::runtime::handle().block_on(async move {
+        app_base::runtime::handle().block_on(async move {
             let _ = tokio::time::timeout(STOP_TIMEOUT, browser.stop()).await;
         });
     }
@@ -1038,13 +1038,10 @@ impl BrowserHost {
         if written.is_err() {
             let restored = self.restore_personal_cookies(&personal, &live).await;
             let stopped = live.stop_personal().await;
-            match written {
-                Err(error) => {
-                    app_base::diagnostics::record(format!(
-                        "browser_sign_in: personal session handoff failed: {error}"
-                    ));
-                }
-                Ok(()) => {}
+            if let Err(error) = written {
+                app_base::diagnostics::record(format!(
+                    "browser_sign_in: personal session handoff failed: {error}"
+                ));
             }
             if stopped && !restored && !live.profile_existed.load(Ordering::SeqCst) {
                 live.discard_if_written();

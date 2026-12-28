@@ -63,10 +63,10 @@ pub(crate) fn as_adaptive_card(root: &Value) -> Option<Value> {
     {
         body.extend(section_items(section));
     }
-    if body.is_empty() {
-        if let Some(summary) = text(root, "summary") {
-            body.push(json!({"type": "TextBlock", "text": summary, "wrap": true}));
-        }
+    if body.is_empty()
+        && let Some(summary) = text(root, "summary")
+    {
+        body.push(json!({"type": "TextBlock", "text": summary, "wrap": true}));
     }
     let actions: Vec<Value> = root
         .get("potentialAction")

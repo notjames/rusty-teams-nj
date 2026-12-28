@@ -1508,7 +1508,7 @@ fn reminder_label(minutes: u32) -> String {
         return tr("calendar.peek.when_starts");
     }
     let mut args = HashMap::new();
-    if minutes % 1440 == 0 {
+    if minutes.is_multiple_of(1440) {
         let days = minutes / 1440;
         args.insert("count".to_owned(), days.to_string());
         return tr_args(
@@ -1520,7 +1520,7 @@ fn reminder_label(minutes: u32) -> String {
             &args,
         );
     }
-    if minutes % 60 == 0 {
+    if minutes.is_multiple_of(60) {
         let hours = minutes / 60;
         args.insert("count".to_owned(), hours.to_string());
         return tr_args(

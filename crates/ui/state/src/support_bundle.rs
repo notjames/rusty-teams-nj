@@ -76,10 +76,10 @@ fn copy_recent_call_reports(bundle: &Path, reports: &Path) -> io::Result<()> {
         };
         fs::copy(path, bundle.join(name))?;
         let json = path.with_extension("json");
-        if json.is_file() {
-            if let Some(json_name) = json.file_name() {
-                fs::copy(&json, bundle.join(json_name))?;
-            }
+        if json.is_file()
+            && let Some(json_name) = json.file_name()
+        {
+            fs::copy(&json, bundle.join(json_name))?;
         }
     }
     Ok(())

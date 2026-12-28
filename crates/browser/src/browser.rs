@@ -1368,7 +1368,7 @@ impl Browser {
     }
 
     async fn open_tab(&self, app: App) -> Result<(), BrowserError> {
-        self.open_url(&app.start_url(self.behind_mcas())).await
+        self.open_url(app.start_url(self.behind_mcas())).await
     }
 
     async fn open_url(&self, url: &str) -> Result<(), BrowserError> {

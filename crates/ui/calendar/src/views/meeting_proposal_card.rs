@@ -70,7 +70,7 @@ fn card(proposal: &MeetingProposal, now: DateTime<Utc>) -> Div {
                 .child(tr_with(
                     "meeting_proposal.proposes",
                     &[
-                        ("agent", &agent),
+                        ("agent", agent),
                         ("age", &age_label(proposal.created_at, now)),
                     ],
                 )),

@@ -98,7 +98,7 @@ impl AvatarPhoto {
                 })
                 .await;
             let evicted = photo.store(side, built);
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 if let Some(evicted) = evicted {
                     cx.drop_image(evicted, None);
                 }
@@ -109,11 +109,11 @@ impl AvatarPhoto {
     }
 
     fn store(&self, side: u32, pixels: Option<image::RgbaImage>) -> Option<Arc<RenderImage>> {
-        if let Some(mut decoding) = self.decoding.lock().ok() {
+        if let Ok(mut decoding) = self.decoding.lock() {
             decoding.remove(&side);
         }
         let Some(pixels) = pixels else {
-            if let Some(mut failed) = self.failed.lock().ok() {
+            if let Ok(mut failed) = self.failed.lock() {
                 failed.insert(side);
             }
             return None;

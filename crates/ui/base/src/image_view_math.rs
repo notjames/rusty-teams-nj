@@ -9,7 +9,7 @@ const SCALE_EPSILON: f32 = 0.001;
 const MIN_PINCH_FACTOR: f32 = 0.5;
 
 pub fn rotated_size(size: Pair, quarter_turns: u8) -> Pair {
-    if quarter_turns % 2 == 0 {
+    if quarter_turns.is_multiple_of(2) {
         size
     } else {
         (size.1, size.0)

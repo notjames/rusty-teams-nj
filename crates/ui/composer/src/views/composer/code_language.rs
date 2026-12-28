@@ -85,8 +85,7 @@ impl Composer {
             _ => None,
         };
         let chosen = language.unwrap_or_else(|| PLAIN_LANGUAGE.to_owned());
-        let name = teams_core::code_language(&chosen)
-            .map_or(chosen.clone(), |language| language_name(language));
+        let name = teams_core::code_language(&chosen).map_or(chosen.clone(), language_name);
         let toggle = composer.clone();
         let button = h_flex()
             .id(ElementId::Name(format!("code-language-{at}").into()))

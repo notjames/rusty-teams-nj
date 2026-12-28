@@ -130,8 +130,7 @@ fn search_summary(summary: &str) -> HighlightedText {
     let mut marked = String::new();
     for (index, segment) in segments.iter().enumerate() {
         let sanitized = segment
-            .replace(HIT_START, "")
-            .replace(HIT_END, "")
+            .replace([HIT_START, HIT_END], "")
             .replace("<c0>", "\u{E000}")
             .replace("</c0>", "\u{E001}");
         let mut segment = sanitized.as_str();

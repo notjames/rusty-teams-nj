@@ -231,42 +231,6 @@ fn host_for_path(path: &str) -> &'static str {
 const CHANNEL_SEGMENT: &str = "channel";
 const CHANNEL_PREFIX: &str = "19:";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MessageLinkTarget {
-    pub conversation_id: String,
-    pub message_id: String,
-    pub parent_message_id: Option<String>,
-}
-
-/// The target of a Teams message link, `https://teams.microsoft.com/l/message/<conversation_id>/<message_id>?...`.
-pub fn parse_message_link(text: &str) -> Option<MessageLinkTarget> {
-    let url = Url::parse(text.trim()).ok()?;
-    if url.scheme() != "https" || !MEETING_HOSTS.contains(&url.host_str()?) {
-        return None;
-    }
-    let segments: Vec<&str> = url.path_segments()?.collect();
-    let (conversation_id, message_id) = match segments.as_slice() {
-        ["l", "message", conv, msg, ..] => (
-            percent_decode_str(conv).decode_utf8().ok()?.into_owned(),
-            percent_decode_str(msg).decode_utf8().ok()?.into_owned(),
-        ),
-        _ => return None,
-    };
-    if conversation_id.is_empty() || message_id.is_empty() {
-        return None;
-    }
-    let parent_message_id = url
-        .query_pairs()
-        .find(|(k, _)| k == "parentMessageId")
-        .map(|(_, v)| v.into_owned())
-        .filter(|v| !v.is_empty());
-    Some(MessageLinkTarget {
-        conversation_id,
-        message_id,
-        parent_message_id,
-    })
-}
-
 /// The channel id of a Teams channel link, `https://teams.microsoft.com/l/channel/<id>/<name>?...`.
 pub fn parse_channel_link(text: &str) -> Option<String> {
     let url = Url::parse(text.trim()).ok()?;

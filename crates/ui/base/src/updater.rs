@@ -289,10 +289,10 @@ pub fn self_update_allowed() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        return std::env::current_exe().is_ok_and(|executable| {
+        std::env::current_exe().is_ok_and(|executable| {
             crate::linux_desktop::Layout::current()
                 .is_some_and(|layout| crate::linux_desktop::is_installed(&executable, &layout))
-        });
+        })
     }
     #[cfg(windows)]
     {

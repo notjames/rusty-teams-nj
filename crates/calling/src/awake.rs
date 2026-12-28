@@ -166,6 +166,13 @@ impl StayAwake {
     }
 }
 
+#[cfg(not(windows))]
+impl Default for StayAwake {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Drop for StayAwake {
     fn drop(&mut self) {
         #[cfg(windows)]

@@ -144,7 +144,7 @@ fn rotate_decoded(decoded: image::DynamicImage, quarter_turns: u8) -> image::Dyn
 
 fn rotated_render(path: &Path, quarter_turns: u8) -> Option<RenderImage> {
     let mut pixels = rotate_decoded(decode(path)?, quarter_turns).to_rgba8();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Some(RenderImage::new(vec![Frame::new(pixels)]))

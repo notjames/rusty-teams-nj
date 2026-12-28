@@ -111,7 +111,7 @@ pub async fn fetch_updates<T: MessageTransport>(
     sync_token: Option<&str>,
 ) -> ChatResult<Value> {
     let answer = transport
-        .send(Request::get(&csa_updates_url(sync_token)))
+        .send(Request::get(csa_updates_url(sync_token)))
         .await?;
     ensure_success(&answer)?;
     Ok(answer.body)
@@ -169,7 +169,7 @@ pub async fn fetch_messages<T: MessageTransport>(
     conversation_id: &str,
 ) -> ChatResult<Vec<Value>> {
     let answer = transport
-        .send(Request::get(&messages_url(conversation_id)))
+        .send(Request::get(messages_url(conversation_id)))
         .await?;
     ensure_success(&answer)?;
     Ok(native_messages_from_list(&answer.body))
@@ -207,7 +207,7 @@ pub async fn fetch_thread<T: MessageTransport>(
     transport: &T,
     thread_id: &str,
 ) -> ChatResult<Value> {
-    let answer = transport.send(Request::get(&thread_url(thread_id))).await?;
+    let answer = transport.send(Request::get(thread_url(thread_id))).await?;
     ensure_success(&answer)?;
     Ok(answer.body)
 }

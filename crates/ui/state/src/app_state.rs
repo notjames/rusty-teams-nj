@@ -2078,8 +2078,7 @@ impl AppState {
         let own_oof_known = self.out_of_office.is_some() || self.server_out_of_office.is_some();
         user_ids
             .iter()
-            .cloned()
-            .filter(|user_id| {
+            .filter(|&user_id| {
                 let Some(raw_kind) = data::presence_kind(&engine, user_id) else {
                     return false;
                 };
@@ -2112,6 +2111,7 @@ impl AppState {
                 }
                 changed || activity_changed
             })
+            .cloned()
             .collect()
     }
 
@@ -2317,7 +2317,7 @@ impl AppState {
                     return;
                 }
                 Err(_) => {
-                    crate::diagnostics::record("personal realtime: start task dropped".to_owned());
+                    crate::diagnostics::record("personal realtime: start task dropped");
                     return;
                 }
             };
@@ -2522,7 +2522,7 @@ impl AppState {
                         Vec::new()
                     }
                     Err(_) => {
-                        crate::diagnostics::record("personal presence: task dropped".to_owned());
+                        crate::diagnostics::record("personal presence: task dropped");
                         Vec::new()
                     }
                 };

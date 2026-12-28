@@ -872,16 +872,14 @@ fn merge_detail_bodies(mut graph: Value, teams: Value) -> Value {
             None => return teams,
         }
     }
-    if let Some(attendees) = teams.get("attendees").cloned() {
-        if graph
+    if let Some(attendees) = teams.get("attendees").cloned()
+        && graph
             .get("attendees")
             .and_then(Value::as_array)
             .is_none_or(|a| a.is_empty())
-        {
-            if let Some(map) = graph.as_object_mut() {
-                map.insert("attendees".into(), attendees);
-            }
-        }
+        && let Some(map) = graph.as_object_mut()
+    {
+        map.insert("attendees".into(), attendees);
     }
     graph
 }
@@ -976,17 +974,18 @@ impl<T: CardTransport> Calendar<T> {
             }
             // Graph can return RSVP fields with an empty body on occurrences;
             // Teams MT beta carries bodyContent + attendees for the same objectId.
-            if let Ok(teams) = self.fetch_teams_event(event_id).await {
-                if teams.is_success() && details_have_agenda(&teams.body) {
-                    return Ok(merge_detail_bodies(answer.body, teams.body));
-                }
+            if let Ok(teams) = self.fetch_teams_event(event_id).await
+                && teams.is_success()
+                && details_have_agenda(&teams.body)
+            {
+                return Ok(merge_detail_bodies(answer.body, teams.body));
             }
             return Ok(answer.body);
         }
-        if let Ok(teams) = self.fetch_teams_event(event_id).await {
-            if teams.is_success() {
-                return Ok(teams.body);
-            }
+        if let Ok(teams) = self.fetch_teams_event(event_id).await
+            && teams.is_success()
+        {
+            return Ok(teams.body);
         }
         let Some(ical_uid) = ical_uid.filter(|_| answer.status == NOT_FOUND) else {
             return Err(api_error(answer, &event_details_url(event_id)));

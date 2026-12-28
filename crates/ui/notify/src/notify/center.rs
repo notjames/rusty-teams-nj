@@ -3909,16 +3909,11 @@ mod tests {
     };
 
     use super::{
-        ActivityCenter, AppState, ChatKind, Decision, Incoming, Instant, NotificationCenter,
-        ReplyState, Slot, WorkArea, demo_incoming, platform, popup_options, preview_lines,
-        unread_conversation_ids,
-    };
-    use super::{
-        AppIcon, Slot, WorkArea, dotted_window_icon, popup_options, preview_lines,
-        unread_conversation_ids, window_title_for_unread,
+        ActivityCenter, AppIcon, AppState, ChatKind, Decision, Incoming, Instant,
+        NotificationCenter, ReplyState, Slot, WorkArea, demo_incoming, dotted_window_icon,
+        platform, popup_options, preview_lines, unread_conversation_ids, window_title_for_unread,
     };
     use crate::app_state::{Mode, Selection};
-    use store::Sidebar;
     use store::{Sidebar, Store};
 
     #[test]

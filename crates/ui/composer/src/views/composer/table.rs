@@ -922,7 +922,7 @@ impl Composer {
             let edit = *edit;
             div()
                 .id(ElementId::Name(format!("table-menu-{edit:?}").into()))
-                .debug_selector(move || format!("composer/table-menu-{edit:?}").into())
+                .debug_selector(move || format!("composer/table-menu-{edit:?}"))
                 .px(px(MENU_ROW_PADDING_X))
                 .py(px(MENU_ROW_PADDING_Y))
                 .rounded(px(6.))
@@ -1226,7 +1226,7 @@ impl Composer {
                         .when(cell_selected, |cell| cell.bg(theme::selection()))
                         .when(cell_selected && !selected, |cell| {
                             cell.debug_selector(move || {
-                                format!("composer/table-selected-cell-{row}-{column}").into()
+                                format!("composer/table-selected-cell-{row}-{column}")
                             })
                         })
                         .child(

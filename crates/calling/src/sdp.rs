@@ -1391,11 +1391,9 @@ impl RemoteOffer {
     pub fn plan(&self) -> OfferPlan {
         let mut plan = OfferPlan::default();
         for line in &self.lines {
-            match line.role {
-                LineRole::ScreenShare => plan
-                    .screen_share_mids
-                    .extend(line.browser_mids.iter().cloned()),
-                _ => {}
+            if line.role == LineRole::ScreenShare {
+                plan.screen_share_mids
+                    .extend(line.browser_mids.iter().cloned())
             }
             if line.browser_mids.len() > 1 {
                 plan.gallery_mids.extend(line.browser_mids.iter().cloned());
