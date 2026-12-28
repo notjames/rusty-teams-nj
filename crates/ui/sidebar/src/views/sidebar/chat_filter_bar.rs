@@ -45,15 +45,18 @@ impl SidebarView {
             self.open_tab(SidebarTab::Chats, cx);
         }
         if self.chat_filter.toggle(pill) {
-            super::save_chat_filter_pills(&self.state.read(cx).store, &self.chat_filter.pills);
+            super::inbox::save_chat_filter_pills(
+                &self.state.read(cx).store,
+                &self.chat_filter.pills,
+            );
             cx.notify();
         }
     }
 
     pub fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_filter.clear();
-        self.chat_filter.pills = super::DEFAULT_SCOPE_PILLS.to_vec();
-        super::save_chat_filter_pills(&self.state.read(cx).store, &self.chat_filter.pills);
+        self.chat_filter.pills = super::inbox::DEFAULT_SCOPE_PILLS.to_vec();
+        super::inbox::save_chat_filter_pills(&self.state.read(cx).store, &self.chat_filter.pills);
         if let Some(input) = &self.filter_input {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
