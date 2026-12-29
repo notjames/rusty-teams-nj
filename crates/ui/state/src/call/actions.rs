@@ -2665,6 +2665,43 @@ fn started_post_id(records: &[store::MessageRecord], organizer_id: Option<&str>)
         .map(|(_, _, message_id)| message_id.clone())
 }
 
+/// Finds the post a running meeting belongs to, and fills in the subject and start it gives.
+/// A "Meet now" live state names no post ("0" or none). In a channel the calling service posts
+/// "Meeting started", and that post is the meeting's anchor. In a chat "0" is the anchor itself:
+/// a join with the id of the post there starts another, empty meeting.
+fn anchor_to_posts(meeting: &mut LiveMeeting, in_channel: bool, store: &store::Store) {
+    let named = meeting
+        .message_id
+        .clone()
+        .filter(|id| !id.trim().is_empty() && id.trim() != "0");
+    let post = named.clone().or_else(|| {
+        let records = store.messages(&meeting.thread_id, None, 200).ok()?;
+        started_post_id(&records, meeting.organizer_id.as_deref())
+    });
+    if in_channel && named.is_none() {
+        meeting.message_id = post.clone();
+    }
+    // A channel's anchor can be the actual call-start event, or an
+    // earlier scheduled post. Only the former dates the live session.
+    if let Some(post) = post
+        && (meeting.subject.is_none() || meeting.started_at.is_none())
+        && let Ok(posts) = store.messages_by_id(&meeting.thread_id, std::slice::from_ref(&post))
+        && let Some(record) = posts.get(&post).filter(|record| !record.deleted)
+    {
+        if meeting.subject.is_none() {
+            meeting.subject = record.subject.clone().filter(|s| !s.trim().is_empty());
+        }
+        if teams_core::call_event(record)
+            .is_some_and(|event| event.phase == teams_core::CallPhase::Started)
+            && record.created_at.timestamp() <= now_unix()
+        {
+            meeting
+                .started_at
+                .get_or_insert(record.created_at.timestamp());
+        }
+    }
+}
+
 /// Writes a live state that has no join target to diagnostics.log, once per distinct shape.
 fn note_unjoinable_live_state(summary: &str) {
     let Ok(mut logged) = LOGGED_LIVE_SHAPES.lock() else {
@@ -2758,6 +2795,10 @@ impl AppState {
         };
         self.live_refreshing
             .insert(conversation_id.to_owned(), false);
+        let in_channel = matches!(
+            selection_for(&self.sidebar, conversation_id),
+            Some(Selection::Channel(_))
+        );
         let thread_id = conversation_id.to_owned();
         let store = self.store.clone();
         let receiver = crate::runtime::spawn(async move {
@@ -2767,37 +2808,7 @@ impl AppState {
             let Some(mut meeting) = meeting else {
                 return Ok::<_, String>((None, summary));
             };
-            // A "Meet now" live state names no post ("0" or none): the calling
-            // service posts "Meeting started" in the channel, and that stored
-            // post is the meeting's anchor.
-            let no_post = meeting
-                .message_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|id| !id.is_empty() && *id != "0")
-                .is_none();
-            if no_post && let Ok(records) = store.messages(&thread_id, None, 200) {
-                meeting.message_id = started_post_id(&records, meeting.organizer_id.as_deref());
-            }
-            // A channel's anchor can be the actual call-start event, or an
-            // earlier scheduled post. Only the former dates the live session.
-            if let Some(post) = meeting.message_id.as_ref().filter(|id| *id != "0")
-                && (meeting.subject.is_none() || meeting.started_at.is_none())
-                && let Ok(posts) = store.messages_by_id(&thread_id, std::slice::from_ref(post))
-                && let Some(record) = posts.get(post).filter(|record| !record.deleted)
-            {
-                if meeting.subject.is_none() {
-                    meeting.subject = record.subject.clone().filter(|s| !s.trim().is_empty());
-                }
-                if teams_core::call_event(record)
-                    .is_some_and(|event| event.phase == teams_core::CallPhase::Started)
-                    && record.created_at.timestamp() <= now_unix()
-                {
-                    meeting
-                        .started_at
-                        .get_or_insert(record.created_at.timestamp());
-                }
-            }
+            anchor_to_posts(&mut meeting, in_channel, &store);
             Ok((Some(meeting), summary))
         });
         let conversation_id = conversation_id.to_owned();
@@ -4993,6 +5004,54 @@ mod tests {
             ),
             ..Default::default()
         }
+    }
+
+    /// A running meeting whose live state names post "0", after its "Meeting started" post.
+    fn anchored(thread_id: &str, in_channel: bool) -> calling::meeting::LiveMeeting {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_messages(&[store::MessageRecord {
+                conversation_id: thread_id.into(),
+                ..call_record(
+                    "1790000000000",
+                    teams_core::CallPhase::Started,
+                    "call",
+                    "org",
+                    400,
+                )
+            }])
+            .unwrap();
+        let mut meeting = calling::meeting::LiveMeeting {
+            subject: None,
+            started_at: None,
+            attendance: Default::default(),
+            thread_id: thread_id.into(),
+            message_id: Some("0".into()),
+            conversation_url: None,
+            expiration: None,
+            organizer_id: Some("org".into()),
+            tenant_id: Some("tenant".into()),
+            meeting_code: None,
+            passcode: None,
+        };
+        super::anchor_to_posts(&mut meeting, in_channel, &store);
+        meeting
+    }
+
+    #[test]
+    fn a_meeting_chat_is_joined_at_its_own_anchor_not_at_the_started_post() {
+        let meeting = anchored("19:meeting_standup@thread.v2", false);
+        let target = meeting.target().unwrap();
+        assert_eq!(target.message_id.as_deref(), Some("0"));
+        assert_eq!(meeting.started_at, Some(400), "the post still dates it");
+    }
+
+    #[test]
+    fn a_channel_meeting_without_a_post_is_joined_at_its_started_post() {
+        let meeting = anchored("19:channel@thread.tacv2", true);
+        let target = meeting.target().unwrap();
+        assert_eq!(target.message_id.as_deref(), Some("1790000000000"));
+        assert_eq!(meeting.started_at, Some(400));
     }
 
     #[test]
