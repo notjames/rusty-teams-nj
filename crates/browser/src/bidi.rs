@@ -16,6 +16,9 @@ use crate::error::BrowserError;
 use crate::targets::{self, Tab};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Firefox keeps a session whose answer came too late, and then refuses every other one, so a
+/// start on a loaded machine gets more time than the socket does.
+const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 const EVENT_BUFFER: usize = 1024;
 /// Subscribed once per session; tab channels filter by context.
 const EVENTS: [&str; 2] = ["script.message", "browsingContext.load"];
@@ -105,7 +108,7 @@ impl Bidi {
     }
 
     async fn connected<T>(&self, read: impl FnOnce(&Connection) -> T) -> Result<T, BrowserError> {
-        let mut connection = self.connection.lock().await;
+        let mut connection = self.connection.clone().lock_owned().await;
         if let Some(open) = connection
             .as_ref()
             .filter(|open| !open.commands.is_closed())
@@ -113,6 +116,22 @@ impl Bidi {
             return Ok(read(open));
         }
         *connection = None;
+        // A task of its own: a caller that gives up halfway must not drop the socket of a session
+        // Firefox is about to open.
+        let bidi = self.clone();
+        let connection = tokio::spawn(async move {
+            *connection = Some(bidi.open().await?);
+            Ok::<_, BrowserError>(connection)
+        })
+        .await
+        .map_err(|error| BrowserError::Cdp(format!("session.new: {error}")))??;
+        connection
+            .as_ref()
+            .map(read)
+            .ok_or_else(|| BrowserError::Cdp("session.new: BiDi connection closed".into()))
+    }
+
+    async fn open(&self) -> Result<Connection, BrowserError> {
         let url = format!("ws://127.0.0.1:{}/session", self.port);
         let (stream, _) = tokio::time::timeout(
             CONNECT_TIMEOUT,
@@ -130,7 +149,7 @@ impl Bidi {
             self.first_pages.clone(),
         ));
         let opened = tokio::time::timeout(
-            CONNECT_TIMEOUT,
+            SESSION_TIMEOUT,
             send(&commands, "session.new", json!({"capabilities": {}})),
         )
         .await
@@ -141,16 +160,22 @@ impl Bidi {
             }
             outcome => outcome?,
         };
-        send(&commands, "session.subscribe", json!({"events": EVENTS})).await?;
-        if let Ok(tree) = send(&commands, "browsingContext.getTree", json!({"maxDepth": 0})).await {
+        tokio::time::timeout(
+            SESSION_TIMEOUT,
+            send(&commands, "session.subscribe", json!({"events": EVENTS})),
+        )
+        .await
+        .map_err(|_| BrowserError::Cdp("session.subscribe timed out".into()))??;
+        let tree = tokio::time::timeout(
+            SESSION_TIMEOUT,
+            send(&commands, "browsingContext.getTree", json!({"maxDepth": 0})),
+        );
+        if let Ok(Ok(tree)) = tree.await {
             for context in contexts_of(&tree) {
                 note_first_page(&self.first_pages, &context.id, &context.url);
             }
         }
-        let open = Connection { commands, events };
-        let value = read(&open);
-        *connection = Some(open);
-        Ok(value)
+        Ok(Connection { commands, events })
     }
 
     pub async fn contexts(&self) -> Result<Vec<Context>, BrowserError> {
@@ -430,6 +455,43 @@ mod tests {
             answer["base64"].as_str().map(str::len),
             Some(expected.len())
         );
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_gives_up_leaves_the_session_to_the_next_one() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            // Like Firefox: one session per browser, kept after its socket closed.
+            let mut taken = false;
+            while let Ok((socket, _)) = listener.accept().await {
+                let mut stream = tokio_tungstenite::accept_async(socket).await.unwrap();
+                while let Some(Ok(Message::Text(text))) = stream.next().await {
+                    let call = serde_json::from_str::<Value>(&text).unwrap();
+                    let opens = call["method"] == "session.new";
+                    let answer = if opens && taken {
+                        json!({"id": call["id"], "type": "error", "error": "session not created", "message": "Maximum number of active sessions"})
+                    } else {
+                        json!({"id": call["id"], "type": "success", "result": {}})
+                    };
+                    if opens {
+                        taken = true;
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                    if stream
+                        .send(Message::text(answer.to_string()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+        let bidi = Bidi::new(port);
+        let gave_up = tokio::time::timeout(Duration::from_millis(100), bidi.connect()).await;
+        assert!(gave_up.is_err());
+        bidi.connect().await.unwrap();
     }
 
     #[test]
