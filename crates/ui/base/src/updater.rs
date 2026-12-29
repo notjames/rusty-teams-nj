@@ -407,7 +407,11 @@ pub fn app_bundle(executable: &Path) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn macos_staging_dir() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|base| base.data_local_dir().join("RustyTeams").join("update"))
+    directories::BaseDirs::new().map(|base| {
+        base.data_local_dir()
+            .join(store::DATA_DIR_NAME)
+            .join("update")
+    })
 }
 
 #[cfg(any(target_os = "macos", test))]

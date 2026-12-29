@@ -83,7 +83,7 @@ const WINDOW_HEIGHT: f32 = 820.;
 const WINDOW_MIN_WIDTH: f32 = 640.;
 const WINDOW_MIN_HEIGHT: f32 = 480.;
 const ENDPOINT_UNREGISTER_TIMEOUT: Duration = Duration::from_millis(800);
-const SINGLE_INSTANCE_NAME: &str = "rusty-teams";
+const SINGLE_INSTANCE_NAME: &str = "rusty-teams-nj";
 const NO_WINDOW_MARKER: &str = "no-window.lock";
 
 #[derive(Default)]
@@ -354,6 +354,8 @@ fn main() {
         }
         return;
     }
+    let folder_seed = (!arguments.demo && arguments.database.is_none())
+        .then(|| store::account::process().seed_from_upstream());
     let folder_move = (!arguments.demo
         && arguments.database.is_none()
         && std::env::var_os(updater::RELAUNCH_ENV).is_none()
@@ -385,6 +387,9 @@ fn main() {
             .unwrap_or_else(|| data_path(diagnostics::PROCESS_FILE)),
     );
     let _ = diagnostics::enable_from_override();
+    if let Some(Err(error)) = folder_seed {
+        diagnostics::record(format!("data folder: {error}"));
+    }
     if let Some(Err(error)) = folder_move {
         diagnostics::record(format!("data folder: {error}"));
     }
