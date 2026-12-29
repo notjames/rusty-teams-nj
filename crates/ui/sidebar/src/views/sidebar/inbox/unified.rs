@@ -635,7 +635,7 @@ impl SidebarView {
                 &state.sidebar.teams,
                 &pinned_set,
                 query,
-                false,
+                only_unread && recent_settings.filter_unread,
             );
             let channels_unread_only = only_unread;
             let mut teams: Vec<UnifiedTeam> = Vec::new();
@@ -908,13 +908,8 @@ impl SidebarView {
                         &sidebar_entity,
                     ));
                     rendered_any = true;
-                    let recent_expanded = searching
-                        || (any_unread_filter
-                            && recent_items.iter().any(|item| match &item.entry {
-                                RecentEntry::Chat(chat) => chat.unread,
-                                RecentEntry::Channel { channel, .. } => channel.unread,
-                            }))
-                        || !self.inbox.collapsed_unified.contains("recent");
+                    let recent_expanded =
+                        searching || !self.inbox.collapsed_unified.contains("recent");
                     list = list.child(self.unified_section_header_colored(
                         "recent",
                         "RECENT",
@@ -3525,6 +3520,7 @@ mod tests {
             include_groups: false,
             include_meetings: false,
             include_channels: true,
+            ..RecentSectionSettings::default()
         };
         let filtered =
             collect_recent_items(only_dm_and_chan, now, &chats, &teams, &pinned, "", false);
