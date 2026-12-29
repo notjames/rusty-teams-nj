@@ -83,7 +83,7 @@ const WINDOW_HEIGHT: f32 = 820.;
 const WINDOW_MIN_WIDTH: f32 = 640.;
 const WINDOW_MIN_HEIGHT: f32 = 480.;
 const ENDPOINT_UNREGISTER_TIMEOUT: Duration = Duration::from_millis(800);
-const SINGLE_INSTANCE_NAME: &str = "rusty-teams";
+const SINGLE_INSTANCE_NAME: &str = "rusty-teams-nj";
 const NO_WINDOW_MARKER: &str = "no-window.lock";
 
 #[derive(Default)]

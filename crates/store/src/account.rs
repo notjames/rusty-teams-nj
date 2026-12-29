@@ -8,7 +8,8 @@ use std::sync::{Arc, OnceLock};
 
 use directories::ProjectDirs;
 
-use crate::store::{DATA_DIR_NAME, LEGACY_DATA_DIR_NAME};
+use crate::migrations;
+use crate::store::{DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, UPSTREAM_DATA_DIR_NAME};
 
 pub const ACCOUNT_FLAG: &str = "--account";
 const MAX_NAME_LENGTH: usize = 32;
@@ -158,7 +159,64 @@ impl Account {
         ) else {
             return Ok(false);
         };
+        if let Some(upstream) = named_dirs(UPSTREAM_DATA_DIR_NAME, account) {
+            seed_from_upstream_dir(upstream.data_local_dir(), new.data_local_dir());
+        }
         move_folders(&folder_pairs(&legacy, &new, account))
+    }
+}
+
+/// Non-destructive one-time copy from the shared `RustyTeams` data dir into `RustyTeamsNJ`.
+/// Never modifies or deletes `src`. Skips any `cache*.sqlite3` (and its `-wal`/`-shm`) whose
+/// `user_version` is newer than this build supports so an upstream upgrade cannot break NJ startup.
+fn seed_from_upstream_dir(src: &Path, dst: &Path) {
+    if dst.exists() || !src.is_dir() {
+        return;
+    }
+    if std::fs::create_dir_all(dst).is_err() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return;
+    };
+    let latest = migrations::latest_version();
+    let mut skipped_dbs: Vec<String> = Vec::new();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with("cache") && name.ends_with(".sqlite3") {
+            let compatible = rusqlite::Connection::open_with_flags(
+                &path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .ok()
+            .and_then(|conn| {
+                conn.pragma_query_value::<i64, _>(None, "user_version", |row| row.get(0))
+                    .ok()
+            })
+            .is_some_and(|version| version <= latest);
+            if !compatible {
+                skipped_dbs.push(name);
+                continue;
+            }
+        }
+        files.push((name, path));
+    }
+    for (name, path) in files {
+        let is_skipped_sidecar = skipped_dbs
+            .iter()
+            .any(|db| name == format!("{db}-wal") || name == format!("{db}-shm"));
+        if is_skipped_sidecar {
+            continue;
+        }
+        let _ = std::fs::copy(&path, dst.join(&name));
     }
 }
 
@@ -403,7 +461,7 @@ mod tests {
                     .file_name()
                     .unwrap()
                     .to_string_lossy()
-                    .eq_ignore_ascii_case("RustyTeams-work")
+                    .eq_ignore_ascii_case("RustyTeamsNJ-work")
             );
             assert_eq!(old.parent(), current.parent());
         }
@@ -433,8 +491,8 @@ mod tests {
         let work = named_dirs(DATA_DIR_NAME, Some("work")).expect("home directory");
         let as_default = |path: &std::path::Path| {
             path.to_string_lossy()
-                .replace("RustyTeams-work", "RustyTeams")
-                .replace("rustyteams-work", "rustyteams")
+                .replace("RustyTeamsNJ-work", "RustyTeamsNJ")
+                .replace("rustyteamsnj-work", "rustyteamsnj")
         };
         for (work, default) in [
             (work.data_dir(), default.data_dir()),
