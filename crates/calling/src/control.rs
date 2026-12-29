@@ -5,6 +5,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::background::BackgroundChoice;
 use crate::breakout::BreakoutMove;
+use crate::breakout_rooms::{MeetingRooms, RoomsRequest};
 use crate::camera::CameraDevice;
 use crate::captions::{CaptionEntry, CaptionState};
 use crate::devices::{DeviceChoice, DeviceLists};
@@ -19,7 +20,7 @@ use crate::mic_processing::MicSettings;
 use crate::mute::MuteCommand;
 use crate::organizer::{MeetingCapability, Modality};
 use crate::reaction::Reaction;
-use crate::recording::{RecordingKind, StopScope};
+use crate::recording::{CaptureStart, RecordingKind, StopScope};
 use crate::roster::{MeetingRole, RosterEntry};
 use crate::screen::{ShareKind, SharePicker, ShareSource};
 use crate::signaling::{Callee, MeetingTarget};
@@ -106,6 +107,13 @@ pub enum CallCommand {
         callees: Vec<Callee>,
         group_thread: Option<String>,
     },
+    /// Takes a person out of another call and into this one.
+    Merge {
+        callee: Callee,
+        replaces: Replacement,
+        group_thread: Option<String>,
+    },
+    BreakoutRooms(RoomsRequest),
     LoadMeetingOptions,
     SaveMeetingOptions(Vec<OptionWrite>),
     SetCaptions(bool),
@@ -117,6 +125,8 @@ pub enum CallCommand {
     StartRecording {
         kind: RecordingKind,
         title: String,
+        /// A tag of `SPOKEN_LANGUAGES`.
+        language: String,
     },
     StopRecording {
         scope: StopScope,
@@ -209,8 +219,12 @@ pub enum CallUpdate {
     IncomingVideo(bool),
     Recording(bool),
     RecordingPending(bool),
+    /// Somebody started to record or to transcribe, or already did when we joined.
+    CaptureStarted(CaptureStart),
     RecordingAudioOnly(bool),
     Transcribing(bool),
+    /// The spoken language the recorder works with, for captions and the transcript alike.
+    SpokenLanguage(String),
     ConsentRequired(bool),
     Hold(HoldState),
     /// Sent after the local hold update, only in response to HoldForSwitch.
@@ -221,8 +235,15 @@ pub enum CallUpdate {
     BreakoutRoom {
         main: MeetingTarget,
     },
+    /// What the service has after a request of the organizer.
+    BreakoutRooms(std::result::Result<MeetingRooms, String>),
+    /// The threads of the rooms that are open now.
+    OpenBreakoutRooms(Vec<String>),
     ReplacementLink(Replacement),
     TransferResult {
+        succeeded: bool,
+    },
+    MergeResult {
         succeeded: bool,
     },
     Capability(MeetingCapability),

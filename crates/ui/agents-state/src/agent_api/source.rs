@@ -22,11 +22,11 @@ use serde_json::Value;
 use store::{MessageRecord, SavedRecording, Store};
 use teams_core::{CallDirection, CallOutcome, CoreEvent, FolderChange, MentionInput};
 
-use super::extras::{attached_files, image_kind, message_extras};
 use super::image_scale::downscale;
 use super::meeting_options;
 use crate::activity::{Kind, server::feed_of};
 use crate::backend::Engine;
+use mcp::extras::{attached_files, image_kind, message_extras_with_names};
 use state::call::schedule::options_target;
 use state::draft_sync::{draft_text, text_draft};
 use state::scheduled::{conversation_of, pending_drafts, thread_root_of};
@@ -245,23 +245,7 @@ impl TeamsSource for AppSource {
     }
 
     fn message_extras(&self, message: &MessageRecord, my_user_id: Option<&str>) -> MessageExtras {
-        let mut extras = message_extras(message, my_user_id);
-        let unnamed: Vec<String> = extras
-            .forwarded
-            .iter()
-            .filter(|forward| forward.sender.is_none())
-            .filter_map(|forward| forward.sender_id.clone())
-            .collect();
-        let names = crate::people::stored_names(&self.store, &unnamed);
-        for forward in &mut extras.forwarded {
-            if forward.sender.is_none() {
-                forward.sender = forward
-                    .sender_id
-                    .as_ref()
-                    .and_then(|sender_id| names.get(sender_id).cloned());
-            }
-        }
-        extras
+        message_extras_with_names(&self.store, message, my_user_id)
     }
 
     fn receipts_shown(&self) -> bool {
@@ -522,7 +506,8 @@ impl TeamsSource for AppSource {
 
     fn gifs(&self, query: String) -> SourceFuture<'_, Vec<store::GifRecord>> {
         Box::pin(async move {
-            let found = self.engine()?.search_gifs(&query).await;
+            let language = app_base::ui_locale::active_language();
+            let found = self.engine()?.search_gifs(&query, &language).await;
             let found = found.map_err(|error| SourceError::Failed(error.to_string()))?;
             Ok(found
                 .into_iter()
@@ -1093,6 +1078,8 @@ impl TeamsSource for AppSource {
                         .map_err(|error| SourceError::Failed(error.to_string()));
                 }
                 ReviewedChange::Call { .. }
+                | ReviewedChange::CallShare { .. }
+                | ReviewedChange::CallParticipants { .. }
                 | ReviewedChange::SetStatus(_)
                 | ReviewedChange::ResetStatus
                 | ReviewedChange::SetAbsence(_)
@@ -1548,7 +1535,7 @@ async fn add_files(
     let folder = engine.channel_library_root(channel_id).await?.folder();
     for file in files {
         engine
-            .upload_to_library(&folder, &file.name, &file.bytes, |_| {})
+            .upload_to_library(&folder, &file.name, &file.bytes, true, |_| {})
             .await?;
     }
     Ok(())

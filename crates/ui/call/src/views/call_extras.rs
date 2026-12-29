@@ -251,7 +251,11 @@ pub fn held_meeting_banner(app: &Entity<AppState>, state: &AppState) -> Option<A
                     .child(
                         Button::new("leave-held-meeting")
                             .label(tr("common.leave"))
-                            .disabled(held.pending_leave || state.call_switch_in_flight())
+                            .disabled(
+                                held.pending_leave
+                                    || state.call_switch_in_flight()
+                                    || state.merging_calls(),
+                            )
                             .on_click(move |_, _, cx| {
                                 leave.update(cx, |state, cx| {
                                     state.leave_held_meeting(id);
@@ -268,7 +272,8 @@ pub fn consult_banner(app: &Entity<AppState>, state: &AppState) -> Option<AnyEle
     let call = state.call.as_ref()?;
     let consult = call.consult.as_ref()?;
     state.held_call.as_ref()?;
-    let ready = consult.ready_to_transfer(&call.model);
+    let ready = call.ready_to_transfer();
+    let merging = call.merging.is_some();
     let first_name = consult
         .held_name
         .split_whitespace()
@@ -294,8 +299,13 @@ pub fn consult_banner(app: &Entity<AppState>, state: &AppState) -> Option<AnyEle
             false,
         )
     }
-    .debug_selector(|| "shell/islands/main/call-banners/call-consult/resume".into())
-    .on_click(move |_, _, cx| resume_app.update(cx, |state, cx| state.resume_held_call(cx)));
+    .debug_selector(|| "shell/islands/main/call-banners/call-consult/resume".into());
+    let resume = if merging {
+        resume.opacity(0.5).cursor_default()
+    } else {
+        resume
+            .on_click(move |_, _, cx| resume_app.update(cx, |state, cx| state.resume_held_call(cx)))
+    };
     Some(
         call_banner("call-consult-banner", theme::amber(), dark_text())
             .debug_selector(|| "shell/islands/main/call-banners/call-consult".into())
@@ -412,8 +422,10 @@ pub fn confirm_record_action(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if let RecordAction::Start(kind) = action {
+        return super::spoken_language::open_start_dialog(app, kind, window, cx);
+    }
     let Some(title) = action.confirm_title() else {
-        app.update(cx, |state, cx| state.run_call_record_action(action, cx));
         return;
     };
     let app = app.clone();

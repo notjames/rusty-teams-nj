@@ -183,7 +183,7 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
     .map(|(label, value)| {
         let app = app.clone();
         Choice::new(label, value == channel_layout, move |cx| {
-            app.update(cx, |state, cx| state.set_channel_layout(value, cx))
+            app.update(cx, |state, cx| state.set_default_channel_layout(value, cx))
         })
     })
     .collect();

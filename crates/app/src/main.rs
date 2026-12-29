@@ -20,7 +20,11 @@ mod layout_guard;
 mod linux_browser;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod linux_park;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod linux_park_personal;
 mod loaded_orgs;
+#[cfg(any(target_os = "macos", test))]
+mod mac_open_browser;
 #[cfg(any(target_os = "macos", test))]
 mod mac_terminate;
 mod quit;
@@ -80,6 +84,7 @@ const WINDOW_MIN_WIDTH: f32 = 640.;
 const WINDOW_MIN_HEIGHT: f32 = 480.;
 const ENDPOINT_UNREGISTER_TIMEOUT: Duration = Duration::from_millis(800);
 const SINGLE_INSTANCE_NAME: &str = "rusty-teams";
+const NO_WINDOW_MARKER: &str = "no-window.lock";
 
 #[derive(Default)]
 struct Arguments {
@@ -90,6 +95,7 @@ struct Arguments {
     personal: bool,
     account: Option<String>,
     read_only: bool,
+    no_window: bool,
     database: Option<PathBuf>,
     endpoint: Option<String>,
     open_target: Option<OpenTarget>,
@@ -131,6 +137,7 @@ fn parse_arguments(input: impl IntoIterator<Item = String>) -> Result<Arguments,
             diagnostics::DEBUG_LOG_FLAG => {}
             "--read-only" => arguments.read_only = true,
             "--gen-theme-config" => arguments.gen_theme_config = true,
+            "--no-window" => arguments.no_window = true,
             "--switcher" => {
                 arguments.switcher_query.get_or_insert_with(String::new);
             }
@@ -375,7 +382,7 @@ fn main() {
     );
     diagnostics::install(
         app_base::support::diagnostics_log_path()
-            .unwrap_or_else(|| data_path(diagnostics::DIAGNOSTICS_FILE)),
+            .unwrap_or_else(|| data_path(diagnostics::PROCESS_FILE)),
     );
     let _ = diagnostics::enable_from_override();
     if let Some(Err(error)) = folder_move {
@@ -401,8 +408,33 @@ fn main() {
             |launch| single_instance::claim(&name, relaunched, launch),
             single_instance::queue_command,
         );
+        let marker = data_path(NO_WINDOW_MARKER);
         if claimed == Claim::Forwarded {
+            if arguments.no_window {
+                eprintln!(
+                    "Rusty Teams is already running for this account; quit it first to start with --no-window"
+                );
+                std::process::exit(1);
+            }
+            if marker.is_file() {
+                app_desktop::message::show(&app_base::ui_locale::tr(
+                    "errors.app.runs_without_window",
+                ));
+                std::process::exit(1);
+            }
             return;
+        }
+        if arguments.no_window {
+            // The first start of an account has no folder yet.
+            let written = marker
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&marker, std::process::id().to_string()));
+            if let Err(error) = written {
+                log::warn!("no note about running without a window: {error}");
+            }
+        } else {
+            let _ = std::fs::remove_file(&marker);
         }
         sign_out_notice = sign_out::finish_pending(&account);
         // A browser of its own cannot sign in with the email the change is for.
@@ -419,11 +451,16 @@ fn main() {
             agent_api::files::keep_clean(folder);
         }
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     updater::clean_up_old_binary();
     #[cfg(windows)]
     if !arguments.demo {
         console_starter::keep_beside_app();
+        app_base::installed_app::keep_version();
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if arguments.no_window {
+        browser::open_no_windows();
     }
     let mut session = AccountSession::open(account, &arguments);
     let store = session.store.clone();
@@ -463,7 +500,7 @@ fn main() {
     let browser_on_exit = browser.clone();
     let startup_zoom = appearance::load(&store).zoom;
     let platform = zoom::wrap(
-        gpui_kit::platform::current_platform(false),
+        gpui_kit::platform::current_platform(arguments.no_window),
         startup_zoom,
         ::store::account::process()
             .scoped(LINUX_APP_ID)
@@ -478,9 +515,11 @@ fn main() {
     // GPUI runs this callback outside an update, so `show`'s deferred work would wait
     // for the next unrelated update. A spawned task runs it in its own update.
     #[cfg(target_os = "macos")]
-    application.on_reopen(|cx| {
-        cx.spawn(async |cx| cx.update(main_window::show)).detach();
-    });
+    if !arguments.no_window {
+        application.on_reopen(|cx| {
+            cx.spawn(async |cx| cx.update(main_window::show)).detach();
+        });
+    }
 
     // A Teams link opened from another app (an `msteams:` link from Outlook or the Teams web
     // launcher) reaches the running app here, also on the launch it caused. It runs like a
@@ -506,9 +545,15 @@ fn main() {
                 &app_base::app_name(),
             );
             gpui_kit::init(cx);
+            cx.set_global(gpui_kit::base::RichCopyWriter(|copy, cx| {
+                app_base::rich_clipboard::write(copy.text, copy.html, cx)
+            }));
             #[cfg(target_os = "macos")]
             let browser_on_quit = browser.clone();
             cx.on_app_quit(move |cx| {
+                if arguments.no_window {
+                    let _ = std::fs::remove_file(data_path(NO_WINDOW_MARKER));
+                }
                 // The process ends after this: a call report still waiting for its
                 // diagnostics or for the writer task is written now, or it is lost.
                 let states = loaded_orgs::handle(cx)
@@ -528,10 +573,21 @@ fn main() {
             })
             .detach();
             theme::load_fonts(cx);
-            active_appearance::install(&store, cx);
+            let use_settings_file = !mode.demo && arguments.database.is_none();
+            active_appearance::install_with_options(
+                &store,
+                (!mode.demo)
+                    .then(|| store::account::process().name())
+                    .flatten(),
+                use_settings_file,
+                cx,
+            );
             active_appearance::watch_theme_files(cx);
+            if use_settings_file {
+                active_appearance::watch_settings_file(store.clone(), cx);
+            }
             #[cfg(target_os = "linux")]
-            if !mode.demo {
+            if !mode.demo && !arguments.no_window {
                 active_appearance::show_app_icon_on_desktop(cx);
             }
             // Linux desktops round their windows; the frame here is drawn by the app.
@@ -541,7 +597,9 @@ fn main() {
             )));
             // Window buttons draw their glyphs at the icon theme's weight, read in the background.
             #[cfg(target_os = "linux")]
-            gpui_kit::component::preload_window_controls();
+            if !arguments.no_window {
+                gpui_kit::component::preload_window_controls();
+            }
             active_locale::install(&store, cx);
             theme::apply(cx);
             #[cfg(target_os = "macos")]
@@ -578,6 +636,7 @@ fn main() {
             app_menu::install(state.clone(), cx);
             if mode.capabilities().mcp_agents {
                 agent_api::init(state.read(cx).store.clone(), arguments.demo, cx);
+                agent_api::follow_state(&state, cx);
                 agents::install(state.clone(), cx);
                 agent_direct::install(state.clone(), cx);
             }
@@ -592,53 +651,55 @@ fn main() {
             // The main window decides when to quit (see `main_window`): closing it into
             // the tray leaves the app running without windows.
             cx.set_quit_mode(QuitMode::Explicit);
-            // The command line only applies to the first window, not to one reopened from the tray.
-            let first_open = std::cell::Cell::new(Some((
-                arguments.open_target,
-                Startup {
-                    switcher_query: arguments.switcher_query,
-                    composer_text: arguments.composer_text,
-                    reply_to_last: arguments.reply_to_last,
-                    launched_by_autostart: arguments.autostart,
-                },
-            )));
-            main_window::install(
-                move |cx| {
-                    let (open_target, startup) = first_open.take().unwrap_or_default();
-                    let state = state.clone();
-                    let store = state.read(cx).store.clone();
-                    let options = main_window_options(&store, cx);
-                    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-                        cx.new(|cx| {
-                            window_placement::track_main_window(store, window, cx);
-                            loaded_orgs::MainRoot::new(open_target, startup, window, cx)
-                        })
-                    });
-                    match opened {
-                        Ok((handle, _)) => Some(handle),
-                        Err(error) => {
-                            log::error!("failed to open the main window: {error}");
-                            None
+            if !arguments.no_window {
+                // The command line only applies to the first window, not to one reopened from the tray.
+                let first_open = std::cell::Cell::new(Some((
+                    arguments.open_target,
+                    Startup {
+                        switcher_query: arguments.switcher_query,
+                        composer_text: arguments.composer_text,
+                        reply_to_last: arguments.reply_to_last,
+                        launched_by_autostart: arguments.autostart,
+                    },
+                )));
+                main_window::install(
+                    move |cx| {
+                        let (open_target, startup) = first_open.take().unwrap_or_default();
+                        let state = state.clone();
+                        let store = state.read(cx).store.clone();
+                        let options = main_window_options(&store, cx);
+                        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+                            cx.new(|cx| {
+                                window_placement::track_main_window(store, window, cx);
+                                loaded_orgs::MainRoot::new(open_target, startup, window, cx)
+                            })
+                        });
+                        match opened {
+                            Ok((handle, _)) => Some(handle),
+                            Err(error) => {
+                                log::error!("failed to open the main window: {error}");
+                                None
+                            }
                         }
+                    },
+                    cx,
+                )
+                .expect("failed to open window");
+                cx.on_window_closed(|cx, closed| {
+                    if main_window::note_closed(closed, cx) {
+                        cx.quit();
                     }
-                },
-                cx,
-            )
-            .expect("failed to open window");
-            cx.on_window_closed(|cx, closed| {
-                if main_window::note_closed(closed, cx) {
-                    cx.quit();
-                }
-            })
-            .detach();
+                })
+                .detach();
+            }
             #[cfg(target_os = "linux")]
-            if !arguments.demo {
+            if !arguments.demo && !arguments.no_window {
                 linux_install::start(cx);
             }
-            if !arguments.demo {
+            if !arguments.demo && !arguments.no_window {
                 linux_update::start(cx);
             }
-            if !arguments.autostart {
+            if !arguments.autostart && !arguments.no_window {
                 cx.activate(true);
             }
             cx.spawn(async move |cx| {
@@ -872,5 +933,8 @@ mod tests {
         assert!(arguments.demo && arguments.read_only && arguments.autostart);
         assert_eq!(arguments.remote_command, Some(RemoteCommand::EchoCall));
         assert!(parse(&[]).is_ok());
+
+        let headless = parse(&["--no-window"]).unwrap();
+        assert!(headless.no_window);
     }
 }

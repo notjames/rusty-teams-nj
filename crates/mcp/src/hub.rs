@@ -177,6 +177,32 @@ pub struct ForwardedFrom {
 }
 
 impl Proposal {
+    fn local_paths(&self) -> impl Iterator<Item = &str> {
+        self.files
+            .iter()
+            .filter_map(|file| file.path.as_deref())
+            .chain(self.images.iter().filter_map(|image| image.path.as_deref()))
+    }
+
+    fn may_skip_review(&self, state: &HubState, policy: &AgentPolicy) -> bool {
+        !needs_review(state, &self.conversation_id, self.writer.as_deref())
+            && self.goes_out_within_the_window(state)
+            && self
+                .local_paths()
+                .all(|path| policy.allows_attachment(path))
+    }
+
+    /// A time window does not cover a message Teams sends after its end.
+    fn goes_out_within_the_window(&self, state: &HubState) -> bool {
+        let Some(send_at) = self.send_at.filter(|_| state.policy.review) else {
+            return true;
+        };
+        state
+            .free_writing
+            .get(&self.conversation_id)
+            .is_some_and(|window| send_at <= window.until)
+    }
+
     /// It has something the compose box cannot hold, a time or a forwarded message. So it cannot
     /// be edited there, and it stays a draft until Teams has taken it.
     pub fn goes_as_it_is(&self) -> bool {
@@ -348,6 +374,14 @@ pub enum AppRequest {
     Report,
     /// The running call, or null.
     Get,
+    /// The screens and windows the running call can share, or null. `refresh` lists them anew,
+    /// and `listed` in the answer changes when that is done.
+    ShareSources {
+        refresh: bool,
+    },
+    StopShare,
+    /// The participants of the running call, or null.
+    CallParticipants,
     Leave,
     TurnOff {
         microphone: bool,
@@ -527,6 +561,54 @@ pub enum ReviewedChange {
     Call {
         video: bool,
     },
+    /// Shares a screen or window in the active call; outdated if the call or the window changes.
+    CallShare {
+        call_id: u64,
+        call_title: String,
+        source_id: String,
+        source_title: String,
+        screen: bool,
+        sound: bool,
+    },
+    /// Changes to the active call's participants; outdated if the call or people change.
+    CallParticipants {
+        call_id: u64,
+        call_title: String,
+        action: CallParticipantAction,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallParticipantRole {
+    Presenter,
+    Attendee,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CallParticipantAction {
+    Add {
+        people: Vec<ProposalMention>,
+    },
+    Remove {
+        people: Vec<ProposalMention>,
+    },
+    Set {
+        people: Vec<ProposalMention>,
+        everyone: bool,
+        muted: Option<bool>,
+        hand: Option<bool>,
+        spotlight: Option<bool>,
+        role: Option<CallParticipantRole>,
+    },
+    Admit {
+        people: Vec<ProposalMention>,
+        everyone: bool,
+    },
+    Deny {
+        people: Vec<ProposalMention>,
+    },
 }
 
 impl ReviewedChange {
@@ -562,6 +644,7 @@ pub enum ChangeOutcome {
     Done,
     Discarded,
     Failed,
+    Stale,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -721,7 +804,7 @@ fn conversation_access(
         return Ok(false);
     }
     if policy.granted.contains(conversation_id) {
-        return Ok(true);
+        return Ok(!policy.copy_blocked.contains(conversation_id));
     }
     Ok(match conversation_kind(store, conversation_id)? {
         Some(kind) => policy.can_read(kind, conversation_id),
@@ -964,6 +1047,7 @@ pub enum UiEvent {
 
 #[derive(Default)]
 struct HubState {
+    store: Option<Arc<Store>>,
     policy: AgentPolicy,
     pending: HashMap<String, Proposal>,
     /// The pending draft of a conversation whose files are on their way up, by proposal id.
@@ -995,12 +1079,17 @@ struct Delivery {
     proposal_id: String,
     outbox_id: String,
     result: Option<DeliveryResult>,
+    // Only for the local settings view. Never put these paths in MCP events or on the wire.
+    local_attachments: Option<(String, Vec<String>)>,
 }
 
 /// The id Teams gave the message, when it told one, or why it was not sent.
 pub type DeliveryResult = Result<Option<String>, String>;
 
 const DELIVERIES_KEPT: usize = 100;
+/// For everything a person would have to confirm or look at.
+pub const NO_WINDOW: &str =
+    "Rusty Teams runs without a window, so nobody can confirm or see this there";
 
 pub struct AgentHub {
     state: Mutex<HubState>,
@@ -1010,6 +1099,8 @@ pub struct AgentHub {
     older_loads: Arc<tokio::sync::Mutex<()>>,
     store: Arc<Store>,
     ui: UnboundedSender<UiEvent>,
+    headless: std::sync::atomic::AtomicBool,
+    sign_in_needed: std::sync::atomic::AtomicBool,
     /// Identifies this process's event sequence so cursors from an earlier run are detected.
     epoch: String,
 }
@@ -1018,6 +1109,7 @@ impl AgentHub {
     pub fn new(store: Arc<Store>, policy: AgentPolicy, ui: UnboundedSender<UiEvent>) -> Arc<Self> {
         Arc::new(AgentHub {
             state: Mutex::new(HubState {
+                store: Some(store.clone()),
                 policy,
                 ..HubState::default()
             }),
@@ -1026,8 +1118,29 @@ impl AgentHub {
             older_loads: Arc::default(),
             store,
             ui,
+            headless: std::sync::atomic::AtomicBool::new(false),
+            sign_in_needed: std::sync::atomic::AtomicBool::new(false),
             epoch: uuid::Uuid::new_v4().simple().to_string(),
         })
+    }
+
+    pub fn set_headless(&self, headless: bool) {
+        self.headless
+            .store(headless, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn set_sign_in_needed(&self, needed: bool) {
+        self.sign_in_needed
+            .store(needed, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn sign_in_needed(&self) -> bool {
+        self.sign_in_needed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn is_headless(&self) -> bool {
+        self.headless.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Keeps what a search found, so a message can name one of them by its address.
@@ -1194,6 +1307,7 @@ impl AgentHub {
 
     pub fn set_policy(&self, mut policy: AgentPolicy) {
         policy.granted.clear();
+        policy.copy_blocked.clear();
         self.lock().policy = policy;
     }
 
@@ -1424,12 +1538,7 @@ impl AgentHub {
     }
 
     pub fn add_proposal(&self, new: NewProposal) -> Result<Proposal, String> {
-        // The app may read files the agent itself may not, so the user sees them before they leave.
-        let direct = new.direct
-            && new.files.iter().all(|file| file.path.is_none())
-            && new.images.iter().all(|image| image.path.is_none())
-            && !self.needs_review(&new.conversation_id, new.writer.as_deref());
-        let proposal = Proposal {
+        let mut proposal = Proposal {
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: new.conversation_id,
             reply_to_message_id: new.reply_to_message_id,
@@ -1448,8 +1557,15 @@ impl AgentHub {
             writer: new.writer,
             session_id: new.session_id,
             created_at: now_millis(),
-            direct,
+            direct: new.direct,
         };
+        if proposal.direct {
+            let state = self.lock();
+            proposal.direct = proposal.may_skip_review(&state, &effective_policy(&state));
+        }
+        if !proposal.direct && self.is_headless() {
+            return Err(NO_WINDOW.to_owned());
+        }
         if is_uploading(&self.lock(), &proposal.conversation_id) {
             return Err(UPLOAD_RUNNING.to_owned());
         }
@@ -1611,8 +1727,8 @@ impl AgentHub {
             }
         };
         let conversation_id = &proposal.conversation_id;
-        effective_policy(&state).can_write(kind, conversation_id)
-            && !needs_review(&state, conversation_id, proposal.writer.as_deref())
+        let policy = effective_policy(&state);
+        policy.can_write(kind, conversation_id) && proposal.may_skip_review(&state, &policy)
     }
 
     /// Lets go of a draft that goes out without a review, as sent. Checked under the lock that
@@ -1650,7 +1766,7 @@ impl AgentHub {
             .into_iter()
             .any(|kind| policy.can_write(kind, conversation_id)),
         };
-        can_write && !needs_review(state, conversation_id, proposal.writer.as_deref())
+        can_write && proposal.may_skip_review(state, &policy)
     }
 
     /// Keeps the draft in place until `queue_uploaded` or `hold`: a message the user writes
@@ -1738,8 +1854,21 @@ impl AgentHub {
         state.deliveries.push_back(Delivery {
             proposal_id: proposal_id.to_owned(),
             outbox_id: outbox_id.to_owned(),
+            local_attachments: None,
             result: None,
         });
+    }
+
+    /// Recent confirmed sends by path, with the writer identity used by write windows.
+    pub fn recent_attachment_sends(&self) -> Vec<(String, Vec<String>)> {
+        self.lock()
+            .deliveries
+            .iter()
+            .rev()
+            .filter(|delivery| matches!(delivery.result, Some(Ok(_))))
+            .filter_map(|delivery| delivery.local_attachments.clone())
+            .take(5)
+            .collect()
     }
 
     /// Does nothing for a message that no draft was tied to.
@@ -1753,6 +1882,10 @@ impl AgentHub {
         else {
             return;
         };
+        // The original send and outbox recovery can finish in either order.
+        if result.is_err() && matches!(delivery.result, Some(Ok(_))) {
+            return;
+        }
         delivery.result = Some(result);
         drop(state);
         self.wake.notify_waiters();
@@ -2063,6 +2196,9 @@ impl AgentHub {
         new: NewReactionProposal,
     ) -> Result<ReactionProposal, String> {
         let direct = new.direct && !self.needs_review(&new.conversation_id, new.writer.as_deref());
+        if !direct && self.is_headless() {
+            return Err(NO_WINDOW.to_owned());
+        }
         let reaction = ReactionProposal {
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: new.conversation_id,
@@ -2511,6 +2647,9 @@ impl AgentHub {
         agent: Option<String>,
         session_id: Option<String>,
     ) -> Result<MeetingProposal, String> {
+        if self.is_headless() {
+            return Err(NO_WINDOW.to_owned());
+        }
         let mut state = self.lock();
         if state.pending_meetings.len() >= MAX_PENDING_MEETINGS {
             return Err(format!(
@@ -2539,6 +2678,9 @@ impl AgentHub {
         &self,
         mut draft: NewChatDraft,
     ) -> Option<(String, oneshot::Receiver<Result<(), String>>)> {
+        if self.is_headless() {
+            return None;
+        }
         draft.id = uuid::Uuid::new_v4().simple().to_string();
         let (sender, receiver) = oneshot::channel();
         let id = draft.id.clone();
@@ -2592,12 +2734,15 @@ impl AgentHub {
         }
     }
 
-    pub(crate) fn propose_change(
+    pub fn propose_change(
         &self,
         conversation_id: String,
         change: ReviewedChange,
         agent: Option<String>,
     ) -> Result<ChangeProposal, String> {
+        if self.is_headless() {
+            return Err(NO_WINDOW.to_owned());
+        }
         let mut state = self.lock();
         if state.pending_changes.len() >= MAX_PENDING_CHANGES {
             return Err(format!(
@@ -2650,6 +2795,43 @@ impl AgentHub {
             },
         );
         self.wake.notify_waiters();
+    }
+
+    /// Marks any pending card about a call whose `call_id` no longer matches `active_call_id`
+    /// as stale so they cannot act on another call.
+    pub fn expire_stale_call_changes(&self, active_call_id: Option<u64>) {
+        let mut expired = Vec::new();
+        {
+            let mut state = self.lock();
+            let mut i = 0;
+            while i < state.pending_changes.len() {
+                let stale = matches!(
+                    &state.pending_changes[i].change,
+                    ReviewedChange::CallParticipants { call_id, .. }
+                        | ReviewedChange::CallShare { call_id, .. }
+                        if Some(*call_id) != active_call_id
+                );
+                if stale {
+                    expired.push(state.pending_changes.remove(i).id);
+                } else {
+                    i += 1;
+                }
+            }
+            for proposal_id in &expired {
+                push_event(
+                    &mut state,
+                    EventKind::ChangeResolved {
+                        proposal_id: proposal_id.clone(),
+                        outcome: ChangeOutcome::Stale,
+                        feedback: Some("the call ended or changed".to_owned()),
+                    },
+                );
+            }
+        }
+        if !expired.is_empty() {
+            let _ = self.ui.send(UiEvent::ChangeProposalsChanged);
+            self.wake.notify_waiters();
+        }
     }
 
     pub fn pending_meetings(&self) -> Vec<MeetingProposal> {
@@ -2844,6 +3026,20 @@ impl AgentHub {
         feedback: Option<String>,
         suppress_outcome: bool,
     ) {
+        if proposal.direct
+            && outcome == Outcome::Sent
+            && let Some(writer) = &proposal.writer
+            && let Some(delivery) = state
+                .deliveries
+                .iter_mut()
+                .rev()
+                .find(|d| d.proposal_id == proposal.id)
+        {
+            let paths: Vec<_> = proposal.local_paths().map(str::to_owned).collect();
+            if !paths.is_empty() {
+                delivery.local_attachments = Some((writer.clone(), paths));
+            }
+        }
         push_event(
             state,
             EventKind::ProposalResolved {
@@ -2919,13 +3115,18 @@ fn may_upload(state: &HubState, proposal: &Proposal, target: store::OutboxTarget
         store::OutboxTarget::Thread | store::OutboxTarget::Post => crate::ConversationKind::Channel,
     };
     let conversation_id = &proposal.conversation_id;
-    state
+    if !state
         .pending
         .get(conversation_id)
         .is_some_and(|current| current.id == proposal.id)
-        && (!proposal.direct
-            || (effective_policy(state).can_write(kind, conversation_id)
-                && !needs_review(state, conversation_id, proposal.writer.as_deref())))
+    {
+        return false;
+    }
+    if !proposal.direct {
+        return true;
+    }
+    let policy = effective_policy(state);
+    policy.can_write(kind, conversation_id) && proposal.may_skip_review(state, &policy)
 }
 
 fn effective_policy(state: &HubState) -> AgentPolicy {
@@ -2936,17 +3137,27 @@ fn effective_policy(state: &HubState) -> AgentPolicy {
         .filter(|(_, grant)| grant.from_user && grant.until > now)
         .map(|(conversation_id, _)| conversation_id.clone())
         .collect();
-    if !state.policy.enabled && !granted.is_empty() {
+    if !state.policy.enabled && granted.is_empty() {
+        return state.policy.clone();
+    }
+    let copy_blocked = state
+        .store
+        .as_deref()
+        .map(teams_core::copy_blocked_conversations)
+        .unwrap_or_default();
+    if !state.policy.enabled {
         return AgentPolicy {
             enabled: true,
             port: state.policy.port,
             review: state.policy.review,
             granted,
+            copy_blocked,
             ..AgentPolicy::default()
         };
     }
     AgentPolicy {
         granted,
+        copy_blocked,
         ..state.policy.clone()
     }
 }
@@ -3543,6 +3754,52 @@ mod tests {
             .collect();
         assert_eq!(kinds.len(), 3);
         assert_eq!(kinds[1], None);
+    }
+
+    #[test]
+    fn a_window_does_not_cover_a_message_scheduled_after_its_end() {
+        let (hub, _ui, _store) = hub_with(open_policy());
+        let until = now_millis() + chrono::Duration::minutes(15);
+        hub.grant_free_writing("c1", until, None, None, false);
+        let skips = |send_at| {
+            let proposal = hub
+                .add_proposal(NewProposal {
+                    conversation_id: "c1".into(),
+                    text: "later".into(),
+                    send_at: Some(send_at),
+                    ..Default::default()
+                })
+                .unwrap();
+            let state = hub.lock();
+            proposal.may_skip_review(&state, &effective_policy(&state))
+        };
+        assert!(skips(until));
+        assert!(!skips(until + chrono::Duration::minutes(1)));
+        hub.set_policy(AgentPolicy {
+            review: false,
+            ..open_policy()
+        });
+        assert!(skips(until + chrono::Duration::days(1)));
+    }
+
+    #[test]
+    fn a_chat_with_a_copy_ban_is_closed_to_agents() {
+        let (hub, _ui, store) = hub_with(open_policy());
+        let reads = |id| hub.policy().can_read(ConversationKind::Chat, id);
+        assert!(reads("c1") && reads("c2"));
+        store.set_meta("copy_blocked_chats", r#"["c1"]"#).unwrap();
+        hub.grant_free_writing(
+            "c1",
+            Utc::now() + chrono::Duration::minutes(5),
+            None,
+            None,
+            true,
+        );
+        assert!(!reads("c1") && reads("c2"));
+        assert!(!hub.policy().can_read_any_kind("c1"));
+        assert!(!conversation_readable(&store, &hub.policy(), "c1"));
+        store.set_meta("copy_blocked_chats", "[]").unwrap();
+        assert!(reads("c1"));
     }
 
     #[test]
@@ -4320,7 +4577,7 @@ mod tests {
     }
 
     #[test]
-    fn an_image_with_a_path_is_never_direct() {
+    fn an_image_with_a_path_needs_review_by_default() {
         let policy = AgentPolicy {
             review: false,
             ..open_policy()
@@ -5055,5 +5312,32 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(next, events[0].seq);
         assert!(start.elapsed() < Duration::from_millis(250));
+    }
+
+    #[test]
+    fn headless_refuses_reviewed_proposals_even_when_review_is_off() {
+        let mut policy = open_policy();
+        policy.review = false;
+        let (hub, _events, _store) = hub_with(policy);
+        hub.set_headless(true);
+
+        let err = hub
+            .propose_change(
+                "19:chat@thread.v2".to_owned(),
+                ReviewedChange::Leave,
+                Some("claude".to_owned()),
+            )
+            .unwrap_err();
+        assert_eq!(err, NO_WINDOW);
+
+        let direct = hub
+            .add_proposal(NewProposal {
+                conversation_id: "19:chat@thread.v2".to_owned(),
+                text: "hello".to_owned(),
+                direct: true,
+                ..NewProposal::default()
+            })
+            .expect("direct message without review works headless");
+        assert!(direct.direct);
     }
 }

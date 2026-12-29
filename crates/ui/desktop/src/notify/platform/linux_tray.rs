@@ -282,6 +282,8 @@ impl Tray {
             item.presence = presence.kind;
         });
     }
+
+    pub fn sync_meetings(&self, _meetings: &[super::MeetingShortcut]) {}
 }
 
 impl Drop for Tray {

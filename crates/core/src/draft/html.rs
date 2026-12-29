@@ -1315,9 +1315,10 @@ impl Draft {
                         .map(|line| line.content.as_str())
                         .collect::<Vec<_>>()
                         .join("\n");
-                    let language = language
-                        .as_deref()
-                        .unwrap_or_else(|| crate::detect_code_language(&raw_code));
+                    let language = language.as_deref().unwrap_or_else(|| {
+                        crate::detect_code_language(&raw_code)
+                            .map_or(crate::PLAIN_LANGUAGE, |lang| lang.id)
+                    });
                     html.push_str(&format!(
                         "<pre class=\"language-{} skipProofing\" spellcheck=\"false\"><code>",
                         // Teams' ids are case-sensitive: `dockerFile`.

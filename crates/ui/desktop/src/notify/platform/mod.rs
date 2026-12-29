@@ -97,6 +97,8 @@ pub enum TrayCommand {
     SetStatusDuration(crate::status_choice::StatusDuration),
     ResetStatus,
     Notifications(Option<String>),
+    AllEvents,
+    Meeting(u64),
     Quit,
 }
 

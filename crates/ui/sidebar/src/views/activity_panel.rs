@@ -419,6 +419,14 @@ impl ActivityPanel {
 
     fn open_proposal(&mut self, pending: &PendingProposal, cx: &mut Context<Self>) {
         agent_api::mark_proposal_seen(&pending.id, cx);
+        if agent_api::open_in_home_org(
+            &self.app,
+            &pending.conversation_id,
+            pending.jump_message_id(),
+            cx,
+        ) {
+            return;
+        }
         cx.emit(ActivityPanelEvent::Open {
             conversation_id: pending.conversation_id.clone(),
             message_id: pending.jump_message_id().to_owned(),
@@ -802,14 +810,35 @@ fn headline_with_index(
         (Kind::Call, _) => actor,
         (Kind::Posted, "channelReplyMessage") => tr_with("activity.replied", &[("names", &names)]),
         (Kind::Posted, _) => tr_with("activity.posted_new_message", &[("names", &names)]),
-        (Kind::Team, "promotedToTeamAdmin") => tr_with(
-            "activity.made_owner",
-            &[("actor", &actor), ("team", &team_label(entry, channel))],
-        ),
-        (Kind::Team, _) => tr_with(
-            "activity.added_you",
-            &[("actor", &actor), ("team", &team_label(entry, channel))],
-        ),
+        (Kind::Team, "promotedToTeamAdmin") => {
+            return tr_with(
+                "activity.made_owner",
+                &[("actor", &actor), ("team", &team_label(entry, channel))],
+            );
+        }
+        (Kind::Team, subtype) => {
+            let key = match subtype {
+                "pendingSelfJoinRequest" => "activity.asked_to_join",
+                "pendingOnBehalfOfJoinRequest" | "pendingOnBehalfOfJoinRequestMultiple" => {
+                    "activity.asked_to_add"
+                }
+                "addedToSharedChannel" => "activity.shared_channel_you",
+                "promotedToSharedChannelOwner" => "activity.made_channel_owner",
+                "teamShareTeamOwnerNotify" => "activity.shared_channel_team",
+                "channelOwnerUnshareTeamOwnerNotify" | "hostOwnerUnshareTeamOwnerNotify" => {
+                    "activity.unshared_channel_team"
+                }
+                "teamOwnerUnshareChannelOwnerNotify" | "hostOwnerUnshareChannelOwnerNotify" => {
+                    "activity.unshared_channel"
+                }
+                "addedToTeam" | "" => "activity.added_you",
+                _ => return actor,
+            };
+            return tr_with(
+                key,
+                &[("actor", &actor), ("team", &team_label(entry, channel))],
+            );
+        }
         (Kind::App, _) => match &entry.title {
             Some(title) => title.clone(),
             None => entry.source_label.clone().unwrap_or(actor),
@@ -1428,6 +1457,40 @@ mod tests {
             ),
             "Anna added you to Platform"
         );
+        for (subtype, text) in [
+            ("pendingSelfJoinRequest", "Anna requested to join Platform"),
+            (
+                "pendingOnBehalfOfJoinRequestMultiple",
+                "Anna requested to add members to Platform",
+            ),
+            ("addedToSharedChannel", "Anna shared a channel with you"),
+            (
+                "promotedToSharedChannelOwner",
+                "Anna made you an owner of a channel",
+            ),
+            (
+                "teamShareTeamOwnerNotify",
+                "Anna shared a channel with your team",
+            ),
+            (
+                "channelOwnerUnshareTeamOwnerNotify",
+                "Anna stopped sharing a channel with your team",
+            ),
+            (
+                "teamOwnerUnshareChannelOwnerNotify",
+                "Anna stopped sharing the channel with a team",
+            ),
+            ("somethingNew", "Anna"),
+        ] {
+            assert_eq!(
+                headline(
+                    &with(Kind::Team, "teamMembershipChange", subtype, 1),
+                    &sidebar,
+                    &HashMap::new()
+                ),
+                text
+            );
+        }
     }
 
     #[test]

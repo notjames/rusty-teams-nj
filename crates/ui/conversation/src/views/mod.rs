@@ -1,7 +1,10 @@
 pub mod attachments;
+#[cfg(test)]
+mod bottom_scroller_tests;
 pub mod call_card;
 pub mod call_controls;
 pub mod call_notice;
+pub mod call_people;
 pub mod chat_members;
 pub mod chat_pop_out;
 pub mod conversation;
@@ -11,7 +14,7 @@ pub mod forward_dialog;
 pub mod group_name;
 pub mod group_picture;
 pub mod jumbo_emoji;
-mod jump_highlight;
+pub mod jump_highlight;
 pub mod message_actions;
 pub mod message_appear;
 pub mod message_context_menu;
@@ -29,6 +32,7 @@ pub mod shared_tab;
 pub mod thread_post;
 pub mod toolbar_placement;
 pub mod translation_line;
+pub mod voice_note;
 
 pub(crate) use app_cards::views::adaptive_card;
 pub(crate) use app_composer::views::{

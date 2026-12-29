@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::adaptive_card::cards_view;
 use super::announcement_banner::announcement_banner;
 use super::attachments::{
-    FileActions, ImageActions, attachments_view, message_body_with_trailing_room, table_image_width,
+    FileActions, ImageActions, attachments_view, message_body_with_table_layouts, table_image_width,
 };
 use super::avatar::{bot_avatar, person_avatar, with_presence};
 use super::call_card::{CallActions, call_card_row};
@@ -33,7 +33,7 @@ use crate::chat_settings_actions::StatusIcons;
 use crate::data::Directory;
 use crate::i18n::tr;
 use crate::importance::importance_label;
-use crate::render::{Block, table_preferred_width};
+use crate::render::{Block, TableLayout, measure_table};
 use crate::rows::{
     Corners, Delivery, MessageRow, Receipt, ScheduledState, Series, Skeleton, bubble_corners,
 };
@@ -148,6 +148,7 @@ pub struct RowActions {
     pub add_reaction: Option<ReactionAdder>,
     pub files: Option<FileActions>,
     pub open_image: Option<ImageActions>,
+    pub voice: Vec<AnyElement>,
     pub highlight: Option<JumpHighlight>,
     pub saved: bool,
     /// When a local reminder is set: the tooltip of its clock mark.
@@ -162,6 +163,8 @@ pub struct RowActions {
     pub compact: bool,
     pub status_icons: StatusIcons,
     pub appear: Option<Appear>,
+    /// A line under the name of the author, above the bubble: "Replied in thread".
+    pub under_author: Option<AnyElement>,
 }
 
 /// The message a right press landed on. Where right-click acts on the release (see `on_right_click`),
@@ -374,34 +377,45 @@ fn bubble_max_width(
     compact: bool,
     directory: &Directory,
     cx: &App,
-) -> Length {
-    let image_width = |url: &str| {
-        table_image_width(
-            url,
-            &row.images,
-            &row.local_images,
-            &row.sent_previews,
-            directory,
-        )
-    };
-    let table_width = row
+) -> (Length, Vec<Option<TableLayout>>) {
+    let has_table = row
         .blocks
         .iter()
-        .filter_map(|block| match block {
-            Block::Table { header, rows } => {
-                Some(table_preferred_width(*header, rows, cx, &image_width))
-            }
-            _ => None,
-        })
-        .reduce(f32::max);
+        .any(|block| matches!(block, Block::Table { .. }));
     let Some(bounds) = timeline.get() else {
-        let ratio = if table_width.is_some() {
+        let ratio = if has_table {
             TABLE_WIDTH_RATIO
         } else {
             MAX_WIDTH_RATIO
         };
-        return relative(ratio).into();
+        return (relative(ratio).into(), Vec::new());
     };
+    let mut table_layouts = Vec::new();
+    let mut table_width: Option<f32> = None;
+    if has_table {
+        let image_width = |url: &str| {
+            table_image_width(
+                url,
+                &row.images,
+                &row.local_images,
+                &row.sent_previews,
+                directory,
+            )
+        };
+        table_layouts = row
+            .blocks
+            .iter()
+            .map(|block| match block {
+                Block::Table { header, rows } => {
+                    let layout = measure_table(*header, rows, cx, &image_width);
+                    let preferred = layout.preferred_width();
+                    table_width = Some(table_width.map_or(preferred, |max| max.max(preferred)));
+                    Some(layout)
+                }
+                _ => None,
+            })
+            .collect();
+    }
     let runway = runway_width(f32::from(bounds.size.width), compact);
     let row_width = (runway - 2. * ROW_PADDING - reserved).max(0.);
     let mut width = row_width * MAX_WIDTH_RATIO;
@@ -416,7 +430,10 @@ fn bubble_max_width(
     } else {
         0.
     };
-    px((bubble_width + mark_width).min(row_width)).into()
+    (
+        px((bubble_width + mark_width).min(row_width)).into(),
+        table_layouts,
+    )
 }
 
 pub fn runway_width(timeline_width: f32, compact: bool) -> f32 {
@@ -432,7 +449,8 @@ fn bubble(
     index: usize,
     own: bool,
     directory: &Directory,
-    extras: BubbleExtras,
+    table_layouts: &[Option<TableLayout>],
+    mut extras: BubbleExtras,
     cx: &App,
 ) -> Stateful<Div> {
     let right_aligned = is_right_aligned(own, extras.compact);
@@ -534,6 +552,7 @@ fn bubble(
         cx,
     );
     let trailing_content = attachments.is_some()
+        || !extras.voice.is_empty()
         || row.meeting_link.is_some()
         || row.link_preview.is_some()
         || !cards.is_empty();
@@ -549,7 +568,7 @@ fn bubble(
     if let Some(jumbo) = jumbo {
         content = content.child(jumbo_row(&row.key, jumbo, right_aligned, directory, cx));
     } else if has_text(row) {
-        content = content.children(message_body_with_trailing_room(
+        content = content.children(message_body_with_table_layouts(
             &row.blocks,
             &row.images,
             &row.local_images,
@@ -557,12 +576,14 @@ fn bubble(
             &format!("message-{index}"),
             own,
             trailing_room,
+            table_layouts,
             directory,
             extras.open_image.as_ref(),
             cx,
         ));
     }
     content = content.children(attachments);
+    content = content.children(std::mem::take(&mut extras.voice));
     content = content.children(
         row.meeting_link
             .clone()
@@ -675,6 +696,7 @@ struct BubbleExtras {
     controls: Option<ReactionControls>,
     files: Option<FileActions>,
     open_image: Option<ImageActions>,
+    voice: Vec<AnyElement>,
     saved: bool,
     reminder: Option<SharedString>,
     translation: Option<TranslationActions>,
@@ -685,6 +707,7 @@ struct BubbleExtras {
     compact: bool,
     highlight: Option<JumpHighlight>,
     status_icons: StatusIcons,
+    under_author: Option<AnyElement>,
 }
 
 fn agent_chip(run: Option<AgentRun>) -> Option<Div> {
@@ -837,7 +860,7 @@ fn bubble_meta(
                 theme::accent_text(),
             ))
         })
-        .child(row.time.clone())
+        .child(time_with_day(row))
         .when(own && row.delivery == Delivery::Sending, |meta| {
             meta.child(symbol("schedule", META_CHECK_SIZE, tint))
         })
@@ -860,11 +883,14 @@ fn bubble_meta(
         })
 }
 
+const PULSE_FPS: f32 = 12.;
+
 fn pulse<E: IntoElement + Styled + 'static>(id: &'static str, element: E) -> AnimationElement<E> {
     element.with_animation(
         id,
         Animation::new(PULSE_PERIOD)
             .repeat_synced()
+            .with_max_fps(PULSE_FPS)
             .with_easing(pulsating_between(0.35, 1.)),
         |element, opacity| element.opacity(opacity),
     )
@@ -946,7 +972,10 @@ pub fn render_skeleton_row(skeleton: &Skeleton, index: usize, compact: bool) -> 
 }
 
 fn meta_room(row: &MessageRow, own: bool, saved: bool, reminder: bool) -> usize {
-    let mut width = 12. + row.time.chars().count() as f32 * 6.;
+    let time_width: f32 = (time_with_day(row).chars())
+        .map(|letter| if letter.is_ascii() { 6. } else { META_SIZE })
+        .sum();
+    let mut width = 12. + time_width;
     if saved {
         width += SAVED_MARK_SIZE + 4.;
     }
@@ -1040,6 +1069,14 @@ fn display_author(row: &MessageRow, directory: &Directory) -> String {
     row.author.clone()
 }
 
+/// The time inside the bubble. The first message of a group from a past day names its day too.
+fn time_with_day(row: &MessageRow) -> String {
+    match row.group_day.as_ref().filter(|_| !row.series.has_prev) {
+        Some(day) => format!("{day} {}", row.time),
+        None => row.time.clone(),
+    }
+}
+
 fn left_row(
     row: &MessageRow,
     index: usize,
@@ -1054,21 +1091,23 @@ fn left_row(
     let translation = extras.translation.take();
     let agent_run = extras.agent_run.take();
     let reaction_proposal = extras.reaction_proposal.take();
+    let under_author = extras.under_author.take();
     let first = !row.series.has_prev;
     let author = bot.map_or_else(|| display_author(row, directory), |bot| bot.name.clone());
     let profile_user = row.sender_id.as_deref().filter(|_| bot.is_none());
+    let (max_width, table_layouts) = bubble_max_width(
+        row,
+        &extras.timeline,
+        AVATAR_SIZE + AVATAR_GAP,
+        extras.compact,
+        directory,
+        cx,
+    );
     let mut column = v_flex()
         .gap(px(if extras.compact { 1. } else { 2. }))
         .flex_1()
         .min_w_0()
-        .max_w(bubble_max_width(
-            row,
-            &extras.timeline,
-            AVATAR_SIZE + AVATAR_GAP,
-            extras.compact,
-            directory,
-            cx,
-        ))
+        .max_w(max_width)
         .items_start();
     if first {
         column = column.child(
@@ -1084,8 +1123,9 @@ fn left_row(
             ),
         );
     }
+    column = column.children(under_author);
     let compact = extras.compact;
-    let bubble = bubble(row, index, own, directory, extras, cx);
+    let bubble = bubble(row, index, own, directory, &table_layouts, extras, cx);
     column = column.child(with_mention_mark(bubble, row, compact));
     column = column.children(agent_chip(agent_run));
     column = column.children(reaction_proposal.map(|pill| reaction_pill(pill, &row.key)));
@@ -1094,7 +1134,7 @@ fn left_row(
         column = column.child(note);
     }
     let lead = if let Some(bot) = bot.filter(|bot| first && bot.icon_url.is_some()) {
-        bot_avatar(bot, AVATAR_SIZE)
+        bot_avatar(directory, row.avatar_id().as_deref(), bot, AVATAR_SIZE)
     } else if first {
         let avatar = person_avatar(directory, row.avatar_id().as_deref(), &author, AVATAR_SIZE);
         match row.sender_id.as_deref() {
@@ -1138,22 +1178,22 @@ fn own_row(
     let translation = extras.translation.take();
     let agent_run = extras.agent_run.take();
     let reaction_proposal = extras.reaction_proposal.take();
+    let under_author = extras.under_author.take();
     let mut column = v_flex().w_full().items_end().gap(px(2.));
-    column = column.child(
-        h_flex().w_full().justify_end().child(
-            div()
-                .min_w_0()
-                .max_w(bubble_max_width(
-                    row,
-                    &extras.timeline,
-                    0.,
-                    extras.compact,
-                    directory,
-                    cx,
-                ))
-                .child(bubble(row, index, true, directory, extras, cx)),
-        ),
-    );
+    column = column.children(under_author);
+    let (max_width, table_layouts) =
+        bubble_max_width(row, &extras.timeline, 0., extras.compact, directory, cx);
+    column = column.child(h_flex().w_full().justify_end().child(
+        div().min_w_0().max_w(max_width).child(bubble(
+            row,
+            index,
+            true,
+            directory,
+            &table_layouts,
+            extras,
+            cx,
+        )),
+    ));
     column = column.children(agent_chip(agent_run));
     column = column.children(reaction_proposal.map(|pill| reaction_pill(pill, &row.key)));
     column = column.children(translation_line(row, index, translation.as_ref()));
@@ -1200,6 +1240,7 @@ pub fn render_message_row(
         add_reaction: _,
         files,
         open_image,
+        voice,
         highlight,
         saved,
         reminder,
@@ -1213,6 +1254,7 @@ pub fn render_message_row(
         compact,
         status_icons,
         appear: entering,
+        under_author,
     } = actions;
     let highlighted = highlight.is_some();
     let extras = BubbleExtras {
@@ -1223,6 +1265,7 @@ pub fn render_message_row(
         controls: reaction_controls,
         files,
         open_image,
+        voice,
         saved,
         reminder,
         translation,
@@ -1233,6 +1276,7 @@ pub fn render_message_row(
         compact,
         highlight,
         status_icons,
+        under_author,
     };
     let right_aligned = is_right_aligned(row.own, compact);
     let spacing = px(row_spacing(row.series.has_prev, compact));
@@ -1385,7 +1429,7 @@ mod density_tests {
     }
 
     #[test]
-    fn compact_own_display_author_resolves_unknown_and_pending_to_me() {
+    fn a_row_names_its_author_and_its_day() {
         use super::display_author;
         use crate::data::{Directory, Person};
         use crate::rows::{Delivery, MessageRow, Receipt, unknown_author};
@@ -1407,6 +1451,7 @@ mod density_tests {
             series: Series::default(),
             time: "09:00".to_owned(),
             day_header: None,
+            group_day: None,
             blocks: Vec::new(),
             mentions_me: false,
             jumbo: None,
@@ -1417,6 +1462,9 @@ mod density_tests {
             local_images: Vec::new(),
             sent_previews: Vec::new(),
             files: Vec::new(),
+            voice_notes: Vec::new(),
+            thread: None,
+            replied_in: None,
             link_preview: None,
             meeting_link: None,
             adaptive_cards: Vec::new(),
@@ -1433,6 +1481,12 @@ mod density_tests {
             translation: None,
             call: None,
         };
+
+        let mut past = base.clone();
+        past.group_day = Some("Wed".to_owned());
+        assert_eq!(super::time_with_day(&past), "Wed 09:00");
+        past.series.has_prev = true;
+        assert_eq!(super::time_with_day(&past), "09:00", "once per group");
         assert_eq!(display_author(&base, &directory), "Dana Demo");
 
         let sending = MessageRow {

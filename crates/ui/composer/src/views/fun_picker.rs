@@ -469,6 +469,20 @@ impl FunPicker {
         ))
     }
 
+    pub fn is_open(&self, cx: &App) -> bool {
+        let popover = self.popover.as_ref().and_then(WeakEntity::upgrade);
+        popover.is_some_and(|popover| popover.read(cx).is_open())
+    }
+
+    /// Escape closes the text editor of a sticker first, which does that itself.
+    pub fn escape(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let closes = self.sticker_editor.is_none();
+        if closes {
+            self.dismiss(window, cx);
+        }
+        closes
+    }
+
     fn dismiss(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(popover) = &self.popover {
             popover
@@ -689,7 +703,7 @@ impl FunPicker {
             .flex_none()
             .rounded(px(TILE_RADIUS))
             .overflow_hidden()
-            .bg(theme::surface_raised())
+            .bg(theme::popup_hover())
             .cursor_pointer()
             .hover(|tile| tile.opacity(0.85))
             .child(
@@ -733,7 +747,7 @@ impl FunPicker {
                                         .h(px(GIF_PLACEHOLDER_HEIGHTS[index]))
                                         .flex_none()
                                         .rounded(px(TILE_RADIUS))
-                                        .bg(theme::surface_raised())
+                                        .bg(theme::popup_hover())
                                         .into_any_element()
                                 })
                                 .collect()
@@ -862,13 +876,11 @@ impl FunPicker {
             .cursor_pointer()
             .text_size(theme::text_small())
             .when(selected, |button| {
-                button
-                    .bg(theme::accent_soft())
-                    .text_color(theme::accent_text())
+                button.bg(theme::accent()).text_color(theme::on_accent())
             })
             .when(!selected, |button| {
                 button
-                    .bg(theme::surface_raised())
+                    .bg(theme::popup_hover())
                     .text_color(theme::text_muted())
                     .hover(|button| button.text_color(theme::text_strong()))
             })

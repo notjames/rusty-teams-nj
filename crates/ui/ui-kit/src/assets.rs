@@ -8,12 +8,14 @@ macro_rules! symbols {
     };
 }
 
-const SYMBOLS: [(&str, &[u8]); 214] = symbols![
+const SYMBOLS: [(&str, &[u8]); 219] = symbols![
     "account_circle",
     "add",
     "alarm",
     "alternate_email",
     "apartment",
+    "external_channel",
+    "shared_channel",
     "arrow_back",
     "arrow_downward",
     "arrow_forward",
@@ -161,6 +163,7 @@ const SYMBOLS: [(&str, &[u8]); 214] = symbols![
     "radio_button_checked",
     "recap",
     "redeem",
+    "redo",
     "refresh",
     "remove",
     "reply",
@@ -185,8 +188,10 @@ const SYMBOLS: [(&str, &[u8]); 214] = symbols![
     "star",
     "star_fill",
     "status_available",
+    "status_available_oof",
     "status_away",
     "status_dnd",
+    "status_dnd_oof",
     "status_dot",
     "status_offline",
     "status_ring",

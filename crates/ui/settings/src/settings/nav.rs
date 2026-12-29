@@ -29,12 +29,15 @@ const ITEM_RADIUS: f32 = 6.;
 const ITEM_ICON: f32 = 16.;
 const NAV_PADDING_X: f32 = 12.;
 
-const CALENDAR_VIEW_TERMS: [&str; 6] = [
+const CALENDAR_VIEW_TERMS: [&str; 9] = [
     "settings.calendar.default_view",
     "settings.calendar.work_days",
     "settings.calendar.work_hours",
     "settings.calendar.time_scale",
     "settings.calendar.weekend",
+    "settings.calendar.secondary_time_zone",
+    "settings.calendar.show_secondary_time_zone",
+    "settings.calendar.show_week_numbers",
     "settings.calendar.open_expanded",
 ];
 
@@ -152,6 +155,7 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.devices.second_ringer"),
             tr("settings.devices.auto_gain"),
             tr("settings.devices.noise_suppression"),
+            tr("settings.devices.incoming_noise"),
             tr("calls.chrome.music_mode"),
             tr("calls.prejoin.camera"),
             tr("calls.prejoin.background"),
@@ -177,6 +181,8 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.mcp.channels"),
             tr("settings.mcp.write"),
             tr("settings.mcp.review"),
+            tr("settings.mcp.local_attachments"),
+            tr("settings.mcp.allowed_folders"),
             tr("settings.mcp.organize"),
             tr("settings.mcp.manage"),
             tr("settings.mcp.status"),
@@ -581,6 +587,7 @@ mod tests {
             SettingsSection::Devices => &[
                 "settings.devices.auto_gain",
                 "settings.devices.noise_suppression",
+                "settings.devices.incoming_noise",
                 "calls.chrome.music_mode",
             ],
             SettingsSection::Calendar => &super::CALENDAR_VIEW_TERMS,
@@ -593,6 +600,8 @@ mod tests {
                 "settings.mcp.channels",
                 "settings.mcp.write",
                 "settings.mcp.review",
+                "settings.mcp.local_attachments",
+                "settings.mcp.allowed_folders",
                 "settings.mcp.organize",
                 "settings.mcp.manage",
                 "settings.mcp.status",
