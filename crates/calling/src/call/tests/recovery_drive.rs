@@ -4196,3 +4196,145 @@ async fn hold_and_resume_before_remote_set(hold: CallCommand) {
     }
     assert!(matches!(result, Ok(Ok(()))) && finished, "{result:?}");
 }
+
+/// The offer a group call rings with. Its invitation does not say that the mixer sent it.
+async fn incoming_group_call(engine: &CallEngine) -> Plan {
+    use libwebrtc::audio_source::native::NativeAudioSource;
+    use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
+
+    let factory = devices::shared_factory();
+    let source = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+    let microphone = factory.create_audio_track("microphone", source);
+    let caller = factory
+        .create_peer_connection(RtcConfiguration::default())
+        .unwrap();
+    let offer = create_offer(&caller, &factory, &microphone, Layout::Conference, None)
+        .await
+        .unwrap();
+    caller.close();
+    // Without our own stream IDs, which name the same stream on several lines.
+    let offer_sdp = accepting_sdp(&offer.signaled.sdp).replace("setup:active", "setup:actpass");
+    let link = |name: &str, url: &str| (name.to_owned(), url.to_owned());
+    let links = engine.inner.callback_links();
+    Plan::Incoming(Box::new(IncomingCall {
+        callback_changes: engine.inner.callback_changes(),
+        accept: AcceptMode::Audio,
+        notification: crate::push::CallNotification {
+            call_id: "call".into(),
+            participant_id: "participant".into(),
+            caller: crate::push::Caller {
+                mri: "8:orgid:bo".into(),
+                display_name: "Bo".into(),
+            },
+            links: BTreeMap::new(),
+            offer_sdp: None,
+            controller_name: None,
+            conversation_controller: None,
+            is_multi_party: true,
+            subject: None,
+            thread_id: Some("19:group@thread.v2".into()),
+            message_id: None,
+            video: false,
+            call_type: chatsvc::sounds::RingtoneCallType::Regular,
+        },
+        attached: crate::signaling::Attached {
+            offer_sdp: Some(offer_sdp),
+            from_mixer: false,
+            modalities: Vec::new(),
+            links: BTreeMap::from([
+                link("acceptance", "https://teams.microsoft.com/accept"),
+                link("callLeg", LEG),
+                link("mediaRenegotiation", OFFER),
+            ]),
+            conversation: Some(crate::signaling::Conversation {
+                controller: "https://teams.microsoft.com/join".into(),
+                links: BTreeMap::from([
+                    link("notificationLinks", NOTIFY),
+                    link("updateEndpointState", ENDPOINT_STATE),
+                    link("leave", LEAVE),
+                    link("publishState", PUBLISH),
+                ]),
+                chat_thread: None,
+                chat_message_id: None,
+                roster: None,
+                meeting_state: None,
+            }),
+        },
+        callbacks: engine.inner.register_route(&links),
+        participant: engine.inner.participant("participant"),
+        links,
+    }))
+}
+
+/// We answer the share line of a group call as receive only, so a share needs a new peer first.
+#[tokio::test]
+async fn a_screen_share_starts_in_an_incoming_group_call() {
+    let tab = Arc::new(MeetingTab::default());
+    let (engine, _events, _stop) = demo_engine(tab.clone()).await;
+    let options = CallOptions {
+        video: VideoMode::Pattern,
+        ..demo_options()
+    };
+    let plan = incoming_group_call(&engine).await;
+    let (mut handle, mut control) = crate::control::call_channel();
+    let commands = handle.commands.clone();
+    let mut live = Live::default();
+    let mut phase = 0u8;
+    let result = timeout(
+        Duration::from_secs(60),
+        drive(
+            &engine.inner,
+            &options,
+            &Timeline::new(false),
+            &Arc::default(),
+            plan,
+            &mut live,
+            &mut control,
+            &mut CallState::Connecting,
+            &mut CallReport::default(),
+            |s, _, _| match phase {
+                0 => {
+                    assert_eq!(s.layout, Layout::Conference);
+                    assert!(!s.local_video.share_sending(), "answered as receive only");
+                    queue_connections(&mut s.current, &[PeerConnectionState::Connected]);
+                    commands
+                        .send(CallCommand::StartPortalShare(ShareKind::Window))
+                        .unwrap();
+                    phase = 1;
+                }
+                1 if s.next.is_some() => {
+                    let call_id = s.links.call_id().to_owned();
+                    queue_answer(&mut s.callbacks, &call_id, s.next.as_ref().unwrap());
+                    phase = 2;
+                }
+                // The new peer connects once the answer is applied.
+                2 if s.callbacks.is_empty() => {
+                    let next = s.next.as_mut().expect("the answer was accepted");
+                    queue_connections(&mut next.session, &[PeerConnectionState::Connected]);
+                    phase = 3;
+                }
+                3 if s.local_video.share_live() => {
+                    assert!(s.local_video.share_sending());
+                    commands.send(CallCommand::Hangup).unwrap();
+                    phase = 4;
+                }
+                _ => {}
+            },
+        ),
+    )
+    .await;
+    let mut updates = Vec::new();
+    while let Ok(update) = handle.updates.try_recv() {
+        updates.push(update);
+    }
+    for peer in &live.peers {
+        peer.close();
+    }
+    if let Some(broker) = live.broker {
+        broker.abort();
+    }
+    let refused = CallUpdate::Notice(NOT_CONNECTED_FOR_VIDEO.into());
+    assert!(!updates.contains(&refused), "the share was refused");
+    assert!(matches!(result, Ok(Ok(()))), "phase {phase}: {result:?}");
+    assert_eq!(phase, 4);
+}
