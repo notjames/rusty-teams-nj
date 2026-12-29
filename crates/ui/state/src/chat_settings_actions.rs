@@ -22,6 +22,7 @@ const META_RECENT_INCLUDE_DMS: &str = "sidebar.recent_include_dms";
 const META_RECENT_INCLUDE_GROUPS: &str = "sidebar.recent_include_groups";
 const META_RECENT_INCLUDE_MEETINGS: &str = "sidebar.recent_include_meetings";
 const META_RECENT_INCLUDE_CHANNELS: &str = "sidebar.recent_include_channels";
+const META_RECENT_FILTER_UNREAD: &str = "sidebar.recent_filter_unread";
 
 pub const RECENT_MAX_DAYS: u8 = 7;
 pub const RECENT_DEFAULT_DAYS: u8 = 3;
@@ -34,6 +35,7 @@ pub struct RecentSectionSettings {
     pub include_groups: bool,
     pub include_meetings: bool,
     pub include_channels: bool,
+    pub filter_unread: bool,
 }
 
 impl Default for RecentSectionSettings {
@@ -45,6 +47,7 @@ impl Default for RecentSectionSettings {
             include_groups: true,
             include_meetings: true,
             include_channels: true,
+            filter_unread: true,
         }
     }
 }
@@ -87,6 +90,7 @@ pub fn stored_recent_settings(store: &Store) -> RecentSectionSettings {
             META_RECENT_INCLUDE_CHANNELS,
             defaults.include_channels,
         ),
+        filter_unread: read_meta_bool(store, META_RECENT_FILTER_UNREAD, defaults.filter_unread),
     }
 }
 
@@ -99,6 +103,7 @@ fn save_recent_settings(store: &Store, settings: RecentSectionSettings) {
     let _ = store.set_meta(META_RECENT_INCLUDE_GROUPS, b(settings.include_groups));
     let _ = store.set_meta(META_RECENT_INCLUDE_MEETINGS, b(settings.include_meetings));
     let _ = store.set_meta(META_RECENT_INCLUDE_CHANNELS, b(settings.include_channels));
+    let _ = store.set_meta(META_RECENT_FILTER_UNREAD, b(settings.filter_unread));
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -620,6 +625,7 @@ mod tests {
         assert!(defaults.include_groups);
         assert!(defaults.include_meetings);
         assert!(defaults.include_channels);
+        assert!(defaults.filter_unread);
 
         let custom = RecentSectionSettings {
             enabled: false,
@@ -628,6 +634,7 @@ mod tests {
             include_groups: false,
             include_meetings: false,
             include_channels: true,
+            filter_unread: false,
         };
         save_recent_settings(&store, custom);
         let loaded = stored_recent_settings(&store);
@@ -637,6 +644,7 @@ mod tests {
         assert!(!loaded.include_groups);
         assert!(!loaded.include_meetings);
         assert!(loaded.include_channels);
+        assert!(!loaded.filter_unread);
 
         store.set_meta(META_RECENT_DAYS, "0").unwrap();
         assert_eq!(stored_recent_settings(&store).days, 1);

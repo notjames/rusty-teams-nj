@@ -134,7 +134,15 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
     let previews_app = app.clone();
     let (section_app, markdown_app, receipts_app, actions_app) =
         (app.clone(), app.clone(), app.clone(), app.clone());
-    let (recent_toggle_app, recent_dm_app, recent_group_app, recent_mtg_app, recent_chan_app) = (
+    let (
+        recent_toggle_app,
+        recent_dm_app,
+        recent_group_app,
+        recent_mtg_app,
+        recent_chan_app,
+        recent_unread_app,
+    ) = (
+        app.clone(),
         app.clone(),
         app.clone(),
         app.clone(),
@@ -323,6 +331,21 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
                         let mut next = recent;
                         next.include_channels = !recent.include_channels;
                         recent_chan_app
+                            .update(cx, |state, cx| state.set_recent_settings(next, cx));
+                    }),
+                )
+                .child(
+                    toggle_row(
+                        "settings-recent-filter-unread",
+                        "Filter Recent by Unread",
+                        "Show only unread conversations in Recent when the Unread filter is active",
+                        theme::text_muted(),
+                        recent.filter_unread,
+                    )
+                    .on_click(move |_, _, cx| {
+                        let mut next = recent;
+                        next.filter_unread = !recent.filter_unread;
+                        recent_unread_app
                             .update(cx, |state, cx| state.set_recent_settings(next, cx));
                     }),
                 )

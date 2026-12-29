@@ -573,12 +573,12 @@ impl SidebarView {
     pub(in crate::views::sidebar) fn unified_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.chat_filter.text.trim();
         let searching = !query.is_empty();
-        let show_done = self.chat_filter.has(ChatFilterPill::Done);
+        let show_done = !searching && self.chat_filter.has(ChatFilterPill::Done);
         let only_unread = self.chat_filter.has(ChatFilterPill::Unread) && !searching;
-        let only_channels = self.chat_filter.has(ChatFilterPill::Channels);
-        let only_direct = self.chat_filter.has(ChatFilterPill::Direct);
-        let only_groups = self.chat_filter.has(ChatFilterPill::Groups);
-        let only_meetings = self.chat_filter.has(ChatFilterPill::Meetings);
+        let only_channels = searching || self.chat_filter.has(ChatFilterPill::Channels);
+        let only_direct = searching || self.chat_filter.has(ChatFilterPill::Direct);
+        let only_groups = searching || self.chat_filter.has(ChatFilterPill::Groups);
+        let only_meetings = searching || self.chat_filter.has(ChatFilterPill::Meetings);
         let show_channels_section = !show_done && only_channels;
         let show_dms_bucket = !show_done && only_direct;
         let show_groups_bucket = !show_done && only_groups;
@@ -635,7 +635,7 @@ impl SidebarView {
                 &state.sidebar.teams,
                 &pinned_set,
                 query,
-                false,
+                only_unread && recent_settings.filter_unread,
             );
             let channels_unread_only = only_unread;
             let mut teams: Vec<UnifiedTeam> = Vec::new();
@@ -908,13 +908,8 @@ impl SidebarView {
                         &sidebar_entity,
                     ));
                     rendered_any = true;
-                    let recent_expanded = searching
-                        || (any_unread_filter
-                            && recent_items.iter().any(|item| match &item.entry {
-                                RecentEntry::Chat(chat) => chat.unread,
-                                RecentEntry::Channel { channel, .. } => channel.unread,
-                            }))
-                        || !self.inbox.collapsed_unified.contains("recent");
+                    let recent_expanded =
+                        searching || !self.inbox.collapsed_unified.contains("recent");
                     list = list.child(self.unified_section_header_colored(
                         "recent",
                         "RECENT",
@@ -3525,6 +3520,7 @@ mod tests {
             include_groups: false,
             include_meetings: false,
             include_channels: true,
+            ..RecentSectionSettings::default()
         };
         let filtered =
             collect_recent_items(only_dm_and_chan, now, &chats, &teams, &pinned, "", false);
