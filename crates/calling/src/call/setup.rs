@@ -791,7 +791,9 @@ pub(super) async fn prepare(
                 ),
             )
             .await?;
-            negotiator.answered_incoming(attached.from_mixer);
+            // A group invitation can leave out `fromMixer`. The path has to match the layout all the
+            // same: a conference on the direct path can never ask for a line to share on.
+            negotiator.answered_incoming(!one_to_one);
             remote_set = true;
             media_links.extend(attached.links.clone());
             media_links.extend(acknowledged);
