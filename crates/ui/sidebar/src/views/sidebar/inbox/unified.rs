@@ -573,12 +573,12 @@ impl SidebarView {
     pub(in crate::views::sidebar) fn unified_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.chat_filter.text.trim();
         let searching = !query.is_empty();
-        let show_done = self.chat_filter.has(ChatFilterPill::Done);
+        let show_done = !searching && self.chat_filter.has(ChatFilterPill::Done);
         let only_unread = self.chat_filter.has(ChatFilterPill::Unread) && !searching;
-        let only_channels = self.chat_filter.has(ChatFilterPill::Channels);
-        let only_direct = self.chat_filter.has(ChatFilterPill::Direct);
-        let only_groups = self.chat_filter.has(ChatFilterPill::Groups);
-        let only_meetings = self.chat_filter.has(ChatFilterPill::Meetings);
+        let only_channels = searching || self.chat_filter.has(ChatFilterPill::Channels);
+        let only_direct = searching || self.chat_filter.has(ChatFilterPill::Direct);
+        let only_groups = searching || self.chat_filter.has(ChatFilterPill::Groups);
+        let only_meetings = searching || self.chat_filter.has(ChatFilterPill::Meetings);
         let show_channels_section = !show_done && only_channels;
         let show_dms_bucket = !show_done && only_direct;
         let show_groups_bucket = !show_done && only_groups;
