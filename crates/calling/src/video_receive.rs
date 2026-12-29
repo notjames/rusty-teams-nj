@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 use crate::roster::Roster;
 use crate::signaling::Signaling;
 use crate::timeline::Timeline;
-use crate::video_frame::{FrameGate, VideoHub, VideoKey, picture_from_frame};
+use crate::video_frame::{FrameGate, VideoHub, VideoKey, surface_from_frame};
 use crate::video_layout::{
     Assignment, SlotTable, SourceRequest, TileDetail, VideoRouter, VideoWant, plan_receive,
     prioritize, requests_for,
@@ -136,13 +136,13 @@ pub fn spawn_video_pump(
             if !gate.admit(Instant::now()) {
                 continue;
             }
-            let Some(picture) = picture_from_frame(frame, router.width_for(&key)) else {
+            let Some(surface) = surface_from_frame(frame, router.width_for(&key)) else {
                 continue;
             };
             let is_screen = key == VideoKey::Screen;
-            let (width, height) = (picture.width, picture.height);
+            let (width, height) = surface.dimensions();
             // A frame fetched before the route changed must not land after the switch.
-            if hub.publish_if(key, picture, || router.is_current(&mid, generation)) {
+            if hub.publish_surface_if(key, surface, || router.is_current(&mid, generation)) {
                 counters.published.fetch_add(1, Ordering::Relaxed);
                 if is_screen {
                     let observation = share_resolution.observe(width, height, Instant::now());

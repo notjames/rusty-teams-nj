@@ -478,6 +478,8 @@ pub(super) async fn promote_escalation(
         if let Some(track) = pending.remote_audio {
             track.set_enabled(s.hears_others(control));
             s.remote_audio = Some(track.clone());
+            live.record_tasks
+                .push(tokio::spawn(crate::voice_meter::listen(track.clone())));
             if options.record_remote {
                 live.record_tasks.push(tokio::spawn(record_track(
                     track,
@@ -487,6 +489,11 @@ pub(super) async fn promote_escalation(
             }
         }
         let old = std::mem::replace(&mut s.current, pending.session);
+        s.voice_bitrate = Default::default();
+        s.out_level = Default::default();
+        s.in_level = Default::default();
+        s.tick_out_level = Default::default();
+        s.tick_in_level = Default::default();
         old.peer.close();
         s.restart_requested = false;
         s.restart_attempted = false;
@@ -1633,6 +1640,8 @@ pub(super) async fn on_callback(
             let raw = body.to_string();
             let preview: String = raw.chars().take(4000).collect();
             timeline.record("roster raw", format!("{} bytes: {preview}", raw.len()));
+            let in_roster_before =
+                (s.roster.members().iter()).any(|member| member.mri == s.own_mri);
             let server_muted_before = s.muted
                 && s.roster
                     .members()
@@ -1669,6 +1678,9 @@ pub(super) async fn on_callback(
                 {
                     silence_for_server_mute(audio, s.software_audio.as_ref(), control);
                     s.muted = true;
+                    if in_roster_before {
+                        control.send(CallUpdate::Notice(MUTED_BY_SOMEONE_NOTICE.into()));
+                    }
                 } else if s.muted && own_server_muted && !server_muted_before {
                     // An organizer mute supersedes the system switch even if
                     // the microphone is already silent in a parked meeting.
@@ -1741,6 +1753,16 @@ pub(super) async fn on_callback(
                     s.recording_audio_only = audio_only;
                     control.send(CallUpdate::RecordingAudioOnly(audio_only));
                 }
+                let spoken_language = s
+                    .roster
+                    .caption_bot()
+                    .and_then(|bot| bot.spoken_language.clone());
+                if let Some(language) =
+                    spoken_language.filter(|language| s.spoken_language.as_ref() != Some(language))
+                {
+                    s.spoken_language = Some(language.clone());
+                    control.send(CallUpdate::SpokenLanguage(language));
+                }
                 if s.caption_flow.wanted() {
                     run_bot_steps(
                         BotJob::Captions,
@@ -1776,9 +1798,19 @@ pub(super) async fn on_callback(
                 }
             }
         }
+        Ok(CallEvent::AddParticipantSuccess(_)) if s.merge_pending && !s.bot_pending => {
+            s.merge_pending = false;
+            timeline.record("merge calls", "done");
+            control.send(CallUpdate::MergeResult { succeeded: true });
+        }
         Ok(CallEvent::AddParticipantFailure(body)) => {
             let bot_add = s.bot_pending;
             s.bot_pending = false;
+            if !bot_add && std::mem::take(&mut s.merge_pending) {
+                timeline.record("merge calls failed", outcome_summary(&body));
+                control.send(CallUpdate::MergeResult { succeeded: false });
+                return Ok(DriveStep::Next);
+            }
             if !bot_add
                 && s.callee_gate
                     .callees_failed(failed_participant_count(&body))
@@ -1809,6 +1841,9 @@ pub(super) async fn on_callback(
             apply_conversation_update(s, live, control, timeline, &body);
         }
         Ok(CallEvent::LocalParticipantUpdate(body)) => {
+            if let Some(open) = breakout::open_rooms(&body) {
+                control.send(CallUpdate::OpenBreakoutRooms(open));
+            }
             let moved = s
                 .room_watcher
                 .apply(breakout::room_assignment(&body))
@@ -2178,6 +2213,7 @@ pub(super) fn apply_conversation_update(
     }
     follow_roster_consent(s, live, control, timeline);
     let change = s.recording_status.apply(body);
+    s.capture_notice.observe(change, std::time::Instant::now());
     if let Some(on) = change.recording {
         control.send(CallUpdate::Recording(on));
         if on {
@@ -2306,6 +2342,10 @@ pub(super) async fn on_peer_event(
             timeline.record("remote audio track", "receiving");
             remote_track.set_enabled(s.hears_others(control));
             let had_far_end = s.remote_audio.replace(remote_track.clone()).is_some();
+            live.record_tasks
+                .push(tokio::spawn(crate::voice_meter::listen(
+                    remote_track.clone(),
+                )));
             if !had_far_end && s.software_audio.is_some() && s.playout_enabled() {
                 let on_hold = s.direct_hold(control);
                 sync_software_audio(

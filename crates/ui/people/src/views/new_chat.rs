@@ -449,11 +449,9 @@ fn extra_addresses(primary: Option<&str>, others: impl IntoIterator<Item = Strin
     aliases
 }
 
-fn pick_from_user(user: graph::User) -> Option<Pick> {
+fn pick_from_user(user: graph::User, organization: Option<String>) -> Option<Pick> {
     let mail = user.mail.clone().or(user.user_principal_name.clone());
     let name = user.display_name.or_else(|| mail.clone())?;
-    let organization =
-        teams_core::native::known_profile(&user.id).and_then(|profile| profile.tenant_name);
     let aliases = extra_addresses(
         mail.as_deref(),
         user.mail.into_iter().chain(user.user_principal_name),
@@ -905,6 +903,15 @@ impl NewChatDraft {
                         let suggestions = suggestions
                             .map(|suggestions| suggestions.people)
                             .unwrap_or_default();
+                        let directory = directory.map(|users| {
+                            users
+                                .into_iter()
+                                .map(|user| {
+                                    let organization = engine.known_organization(&user.id);
+                                    (user, organization)
+                                })
+                                .collect::<Vec<_>>()
+                        });
                         (directory, suggestions)
                     });
                     let result = receiver.await;
@@ -935,7 +942,10 @@ impl NewChatDraft {
         &mut self,
         generation: u64,
         result: Result<
-            (teams_core::Result<Vec<graph::User>>, Vec<SearchPerson>),
+            (
+                teams_core::Result<Vec<(graph::User, Option<String>)>>,
+                Vec<SearchPerson>,
+            ),
             tokio::sync::oneshot::error::RecvError,
         >,
         cx: &mut Context<Self>,
@@ -958,7 +968,10 @@ impl NewChatDraft {
                         .iter()
                         .filter_map(pick_from_search_person)
                         .collect(),
-                    users.into_iter().filter_map(pick_from_user).collect(),
+                    users
+                        .into_iter()
+                        .filter_map(|(user, organization)| pick_from_user(user, organization))
+                        .collect(),
                 );
                 self.remember(&self.remote.clone());
                 self.fill_chip_addresses(false);
@@ -1586,7 +1599,7 @@ mod tests {
         enter_action, fill_pick_from_lookup, merge_remote, pick_detail, remembered_exact_match,
         result_title, search_results, suggested_people,
     };
-    use crate::data::{Person, existing_one_on_one};
+    use crate::data::{Person, existing_group, existing_one_on_one};
 
     fn me() -> Person {
         Person {
@@ -1827,6 +1840,20 @@ mod tests {
         let found = existing_one_on_one(&chats, Some(&me()), "ann").map(|chat| chat.id.as_str());
         assert_eq!(found, Some("old"));
         assert!(existing_one_on_one(&chats, Some(&me()), "cid").is_none());
+    }
+
+    #[test]
+    fn a_group_is_found_by_exactly_its_people() {
+        let people = [("me", "Me"), ("ann", "Ann"), ("cid", "Cid")];
+        let mut chats = chats();
+        chats.push(chat("later", "group", &people, 12));
+        chats.push(chat("meeting", "meeting", &people, 20));
+        chats.push(chat("with a stranger", "group", &people, 30));
+        chats.last_mut().unwrap().members[2].user_id = None;
+        let found = |ids: &[&str]| existing_group(&chats, Some(&me()), ids).map(|chat| &*chat.id);
+        assert_eq!(found(&["cid", "ann"]), Some("later"));
+        assert_eq!(found(&["ann", "bob"]), None);
+        assert_eq!(found(&["ann", "bob", "cid"]), None);
     }
 
     #[test]

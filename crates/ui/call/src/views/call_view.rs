@@ -17,6 +17,7 @@ use gpui_kit::*;
 
 use super::avatar::person_avatar;
 use super::call_banner::{banner_buttons, banner_text, call_banner};
+use super::call_breakout::breakout_button;
 use super::call_control_fold::{
     Foldable, FoldedControls, TITLE_RESERVE, fixed_controls_width, folded_for_width, in_more_menu,
     leave_width,
@@ -44,6 +45,7 @@ use super::call_toolbar::{
 };
 use super::call_view_menu::{menu_switch, switch_item, view_button};
 use super::camera_menu::{CameraMenu, MENU_WIDTH};
+use super::confirm_meeting_action::{MeetingAction, confirm_meeting_action};
 use super::hand_badge::{RaisedHand, hand_badge, hand_outline};
 use super::share_panel::share_panel;
 use super::shortcuts::{PUSH_TO_TALK_LABEL, keys_for_label};
@@ -1262,8 +1264,13 @@ fn leave_menu(app: &Entity<AppState>, model: &CallModel) -> impl IntoElement {
             let popup = if can_lower_all {
                 popup.item(
                     PopupMenuItem::new(tr("calls.chrome.lower_all_hands")).on_click(
-                        move |_, _, cx| {
-                            lower_app.update(cx, |state, cx| state.lower_all_call_hands(cx))
+                        move |_, window, cx| {
+                            confirm_meeting_action(
+                                &lower_app,
+                                MeetingAction::LowerHands,
+                                window,
+                                cx,
+                            )
                         },
                     ),
                 )
@@ -1274,8 +1281,8 @@ fn leave_menu(app: &Entity<AppState>, model: &CallModel) -> impl IntoElement {
                 popup.item(
                     PopupMenuItem::new(tr("calls.chrome.end_meeting_for_all"))
                         .icon(IconName::PhoneOff)
-                        .on_click(move |_, _, cx| {
-                            end_app.update(cx, |state, cx| state.end_meeting_for_all(cx))
+                        .on_click(move |_, window, cx| {
+                            confirm_meeting_action(&end_app, MeetingAction::End, window, cx)
                         }),
                 )
             } else {
@@ -1583,6 +1590,9 @@ fn folded_controls(
         return FoldedControls::default();
     }
     let mut present = Vec::new();
+    if state.can_manage_breakout_rooms() {
+        present.push(Foldable::Rooms);
+    }
     if model.has_reaction_controls() {
         present.push(Foldable::Reactions);
     }
@@ -1615,6 +1625,7 @@ fn folded_controls(
         items,
         fullscreen,
         people_open: call.people_open,
+        rooms_open: state.breakout_panel.is_some(),
         chat_open: call.chat_open,
         chat_unread: state.call_chat_unread(),
     }
@@ -1700,6 +1711,7 @@ pub fn render_call_view(
 
     let shows_reactions = model.has_reaction_controls() && !folded.folds(Foldable::Reactions);
     let shows_chat = state.call_chat_target().is_some() && !folded.folds(Foldable::Chat);
+    let shows_rooms = state.can_manage_breakout_rooms() && !folded.folds(Foldable::Rooms);
     let shows_people = model.kind != CallKind::Test && !folded.folds(Foldable::People);
     let panels_and_reactions = h_flex()
         .gap(px(TOOL_GAP))
@@ -1712,6 +1724,9 @@ pub fn render_call_view(
         })
         .when(shows_people, |row| {
             row.child(people_button(app, model, call.people_open))
+        })
+        .when(shows_rooms, |row| {
+            row.child(breakout_button(app, state.breakout_panel.is_some()))
         });
     let stage_and_more = h_flex()
         .gap(px(TOOL_GAP))
@@ -1828,6 +1843,13 @@ pub fn render_call_view(
         .chain(
             call.transcript_open
                 .then(|| state.transcript_panel.clone())
+                .flatten()
+                .map(IntoElement::into_any_element),
+        )
+        .chain(
+            state
+                .can_manage_breakout_rooms()
+                .then(|| state.breakout_panel.clone())
                 .flatten()
                 .map(IntoElement::into_any_element),
         )

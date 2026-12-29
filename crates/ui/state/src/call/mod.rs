@@ -1,18 +1,22 @@
 pub mod actions;
+pub mod breakout_actions;
 pub mod calendar;
 pub mod caption_attribution;
+pub mod chat_call;
 pub mod consult;
 pub mod device_name;
 pub mod end_actions;
 pub mod features;
 pub mod headset_buttons;
 pub mod history;
+pub mod incoming_noise;
 pub mod join;
 pub mod launcher;
 pub mod list;
 pub mod meeting_create;
 pub mod meeting_edit;
 pub(crate) mod meeting_switch;
+pub mod merge;
 pub mod outlook_reminders;
 pub mod people_actions;
 pub mod prejoin;
@@ -48,8 +52,10 @@ pub use background::{
     load_custom_backgrounds,
 };
 pub use bubbles::{BUBBLE_SHOWN, shown_bubbles};
+pub use calling::call::prejoin::{Attendance, Attendee};
 pub use caption_attribution::CaptionAttribution;
 pub use caption_style::{CaptionPosition, CaptionSize};
+pub use chat_call::ChatCallRoster;
 pub use demo::DemoScene;
 pub use features::TransferCandidate;
 pub use graph::MeetingRoom;

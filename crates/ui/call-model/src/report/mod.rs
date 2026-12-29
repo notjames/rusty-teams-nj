@@ -347,7 +347,10 @@ fn describe(command: &CallCommand) -> Option<(&'static str, String)> {
             };
             ("add people", format!("{} invited{group}", callees.len()))
         }
-        StartRecording { kind, .. } => ("recording", format!("start {kind:?}")),
+        Merge { callee, .. } => ("merge calls", format!("take over {}", callee.mri)),
+        StartRecording { kind, language, .. } => {
+            ("recording", format!("start {kind:?} {language}"))
+        }
         StopRecording { scope } => ("recording", format!("stop {scope:?}")),
         ConsentToRecording => ("recording", "consent".to_owned()),
         SetCaptions(on) => ("captions", on_off(*on).to_owned()),
