@@ -436,14 +436,14 @@ impl Browser {
     }
 
     pub async fn probe_renderer(&self) -> RendererState {
-        let Ok(tabs) = self.tabs().await else {
+        let tabs = match self.tabs().await {
+            Ok(tabs) => tabs,
+            // Firefox still answers on its port, but only a restart frees the lost session.
+            Err(BrowserError::SessionTaken(_)) => return RendererState::Hung,
             // On the pipe `is_running` only sees a live process, so a browser that stopped
             // answering shows up here and nowhere else.
-            return if self.inner.config.uses_pipe() {
-                RendererState::Hung
-            } else {
-                RendererState::NoTab
-            };
+            Err(_) if self.inner.config.uses_pipe() => return RendererState::Hung,
+            Err(_) => return RendererState::NoTab,
         };
         let Some(tab) = targets::app_tab(&tabs, self.primary_app()) else {
             return RendererState::NoTab;

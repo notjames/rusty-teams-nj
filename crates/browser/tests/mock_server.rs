@@ -951,6 +951,48 @@ async fn a_foreign_listener_during_start_returns_port_taken_instead_of_timeout()
     );
 }
 
+/// Firefox still answers on its port then, so nothing else brings the session back.
+#[tokio::test]
+async fn a_firefox_that_refuses_a_new_session_counts_as_hung() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            // The port check connects without a handshake.
+            let Ok(mut stream) = tokio_tungstenite::accept_async(socket).await else {
+                continue;
+            };
+            while let Some(Ok(Message::Text(text))) = stream.next().await {
+                let call = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+                let answer = serde_json::json!({
+                    "id": call["id"], "type": "error", "error": "session not created",
+                    "message": "Maximum number of active sessions",
+                });
+                if stream
+                    .send(Message::text(answer.to_string()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
+    let harness = harness().await;
+    let mut config = harness.browser.config().clone().with_port(port);
+    config.engine = browser::Engine::Firefox;
+    let browser =
+        browser::Browser::with_launcher(config, harness.launcher.clone(), Default::default());
+    assert!(matches!(
+        browser.tabs().await,
+        Err(BrowserError::SessionTaken(_))
+    ));
+    assert_eq!(browser.probe_renderer().await, RendererState::Hung);
+}
+
 #[tokio::test]
 async fn mocks_never_share_a_port() {
     let mut ports = std::collections::HashSet::new();
