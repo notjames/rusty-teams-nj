@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use directories::ProjectDirs;
+use rusqlite::backup::{Backup, StepResult};
+use rusqlite::{Connection, OpenFlags};
 
 use crate::migrations;
 use crate::store::{DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, UPSTREAM_DATA_DIR_NAME};
@@ -147,8 +149,21 @@ impl Account {
         arguments_for(self.name())
     }
 
+    /// Copies what upstream's `RustyTeams` folder holds for this account, once. Unlike a move it
+    /// is safe beside a running instance, so it also runs after an update restarted the app.
+    pub fn seed_from_upstream(&self) -> Result<bool, String> {
+        let account = self.name();
+        let (Some(upstream), Some(new)) = (
+            named_dirs(UPSTREAM_DATA_DIR_NAME, account),
+            named_dirs(DATA_DIR_NAME, account),
+        ) else {
+            return Ok(false);
+        };
+        seed_from_upstream_dir(upstream.data_local_dir(), new.data_local_dir())
+    }
+
     /// Moves this account's folders from the old product name (`ms-teams-linux`) to
-    /// `RustyTeams`. Runs before anything resolves a path, and only while no other instance of
+    /// `RustyTeamsNJ`. Runs before anything resolves a path, and only while no other instance of
     /// the account runs. A folder that cannot move (another process holds a file in it) keeps
     /// the old name for this run; the next start tries again.
     pub fn move_legacy_folders(&self) -> Result<bool, String> {
@@ -159,65 +174,95 @@ impl Account {
         ) else {
             return Ok(false);
         };
-        if let Some(upstream) = named_dirs(UPSTREAM_DATA_DIR_NAME, account) {
-            seed_from_upstream_dir(upstream.data_local_dir(), new.data_local_dir());
-        }
         move_folders(&folder_pairs(&legacy, &new, account))
     }
 }
 
-/// Non-destructive one-time copy from the shared `RustyTeams` data dir into `RustyTeamsNJ`.
-/// Never modifies or deletes `src`. Skips any `cache*.sqlite3` (and its `-wal`/`-shm`) whose
-/// `user_version` is newer than this build supports so an upstream upgrade cannot break NJ startup.
-fn seed_from_upstream_dir(src: &Path, dst: &Path) {
+/// Copied beside the databases. Logs and caches that fill again stay behind.
+const SEEDED_FILES: [&str; 2] = ["account-context.json", "orgs.json"];
+const SEEDED_FOLDER: &str = "call-backgrounds";
+
+/// Copies the data of upstream's folder once, while this product has none. Upstream may be
+/// running, so databases go through SQLite's backup, and the folder only gets its final name when
+/// everything is in it. `src` keeps its data; a database newer than this build is left out.
+fn seed_from_upstream_dir(src: &Path, dst: &Path) -> Result<bool, String> {
     if dst.exists() || !src.is_dir() {
-        return;
+        return Ok(false);
     }
-    if std::fs::create_dir_all(dst).is_err() {
-        return;
+    let parent = dst.parent().ok_or("the data folder has no parent")?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let staging = parent.join(format!(".rusty-teams-nj-seed-{}", std::process::id()));
+    std::fs::create_dir(&staging).map_err(|error| format!("{}: {error}", staging.display()))?;
+    let seeded = fill_seed(src, &staging)
+        .and_then(|()| std::fs::rename(&staging, dst).map_err(|error| error.to_string()));
+    if seeded.is_err() {
+        // Only the folder created above.
+        let _ = std::fs::remove_dir_all(&staging);
     }
-    let Ok(entries) = std::fs::read_dir(src) else {
-        return;
-    };
-    let latest = migrations::latest_version();
-    let mut skipped_dbs: Vec<String> = Vec::new();
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
+    seeded
+        .map(|()| true)
+        .map_err(|error| format!("{} not copied: {error}", src.display()))
+}
+
+fn fill_seed(src: &Path, staging: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(staging, std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+    }
+    for entry in std::fs::read_dir(src).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        let (from, to) = (entry.path(), staging.join(&file_name));
         if name.starts_with("cache") && name.ends_with(".sqlite3") {
-            let compatible = rusqlite::Connection::open_with_flags(
-                &path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
-            .ok()
-            .and_then(|conn| {
-                conn.pragma_query_value::<i64, _>(None, "user_version", |row| row.get(0))
-                    .ok()
-            })
-            .is_some_and(|version| version <= latest);
-            if !compatible {
-                skipped_dbs.push(name);
-                continue;
+            copy_database(&from, &to).map_err(|error| format!("{name}: {error}"))?;
+        } else if SEEDED_FILES.contains(&&*name) {
+            std::fs::copy(&from, &to).map_err(|error| format!("{name}: {error}"))?;
+        } else if name == SEEDED_FOLDER && from.is_dir() {
+            copy_files(&from, &to).map_err(|error| format!("{name}: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_files(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_database(from: &Path, to: &Path) -> Result<(), String> {
+    let copy = || -> rusqlite::Result<(StepResult, i64)> {
+        let source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut target = Connection::open(to)?;
+        let step = Backup::new(&source, &mut target)?.step(-1)?;
+        let version = target.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        Ok((step, version))
+    };
+    let (step, version) = copy().map_err(|error| error.to_string())?;
+    if !matches!(step, StepResult::Done) {
+        return Err("the database is busy".to_owned());
+    }
+    if version > migrations::latest_version() {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut path = to.as_os_str().to_owned();
+            path.push(suffix);
+            match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.to_string());
+                }
+                _ => {}
             }
         }
-        files.push((name, path));
     }
-    for (name, path) in files {
-        let is_skipped_sidecar = skipped_dbs
-            .iter()
-            .any(|db| name == format!("{db}-wal") || name == format!("{db}-shm"));
-        if is_skipped_sidecar {
-            continue;
-        }
-        let _ = std::fs::copy(&path, dst.join(&name));
-    }
+    Ok(())
 }
 
 fn base_name(account: Option<&str>) -> &'static str {
@@ -351,6 +396,57 @@ fn fnv1a(bytes: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upstream_data_is_copied_once_while_its_database_is_open() {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = (
+            root.path().join("RustyTeams"),
+            root.path().join("RustyTeamsNJ"),
+        );
+        let upstream = crate::Store::open(&src.join("cache.sqlite3")).unwrap();
+        upstream.set_meta("key", "only in the wal").unwrap();
+        std::fs::write(src.join("orgs.json"), "{}").unwrap();
+        std::fs::write(src.join("diagnostics.log"), "log").unwrap();
+        std::fs::create_dir(src.join(SEEDED_FOLDER)).unwrap();
+        std::fs::write(src.join(SEEDED_FOLDER).join("a.png"), "png").unwrap();
+
+        assert_eq!(seed_from_upstream_dir(&src, &dst), Ok(true));
+        let own = crate::Store::open(&dst.join("cache.sqlite3")).unwrap();
+        assert_eq!(own.meta("key").unwrap().as_deref(), Some("only in the wal"));
+        assert!(dst.join("orgs.json").exists() && dst.join(SEEDED_FOLDER).join("a.png").exists());
+        assert!(!dst.join("diagnostics.log").exists());
+
+        own.set_meta("key", "own").unwrap();
+        assert_eq!(
+            upstream.meta("key").unwrap().as_deref(),
+            Some("only in the wal")
+        );
+        assert_eq!(seed_from_upstream_dir(&src, &dst), Ok(false));
+        assert_eq!(own.meta("key").unwrap().as_deref(), Some("own"));
+    }
+
+    #[test]
+    fn a_newer_upstream_database_is_left_out_and_a_broken_one_leaves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = (
+            root.path().join("RustyTeams"),
+            root.path().join("RustyTeamsNJ"),
+        );
+        std::fs::create_dir(&src).unwrap();
+        let newer = Connection::open(src.join("cache.sqlite3")).unwrap();
+        newer
+            .pragma_update(None, "user_version", migrations::latest_version() + 1)
+            .unwrap();
+        assert_eq!(seed_from_upstream_dir(&src, &dst), Ok(true));
+        assert!(src.join("cache.sqlite3").exists() && !dst.join("cache.sqlite3").exists());
+
+        let other = root.path().join("other");
+        std::fs::write(src.join("cache-personal.sqlite3"), [b'x'; 8192]).unwrap();
+        assert!(seed_from_upstream_dir(&src, &other).is_err());
+        assert!(!other.exists());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn without_an_account_names_and_ports_stay_the_default() {

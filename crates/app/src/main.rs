@@ -354,6 +354,8 @@ fn main() {
         }
         return;
     }
+    let folder_seed = (!arguments.demo && arguments.database.is_none())
+        .then(|| store::account::process().seed_from_upstream());
     let folder_move = (!arguments.demo
         && arguments.database.is_none()
         && std::env::var_os(updater::RELAUNCH_ENV).is_none()
@@ -385,6 +387,9 @@ fn main() {
             .unwrap_or_else(|| data_path(diagnostics::PROCESS_FILE)),
     );
     let _ = diagnostics::enable_from_override();
+    if let Some(Err(error)) = folder_seed {
+        diagnostics::record(format!("data folder: {error}"));
+    }
     if let Some(Err(error)) = folder_move {
         diagnostics::record(format!("data folder: {error}"));
     }
