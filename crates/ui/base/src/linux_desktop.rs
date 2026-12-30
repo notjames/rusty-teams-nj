@@ -10,12 +10,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Matches the window's app id, so KDE pairs the window with the entry.
-pub const DESKTOP_ID: &str = "rusty-teams";
+pub const DESKTOP_ID: &str = "rusty-teams-nj";
 /// Name the `.desktop` entry, the tray and `hicolor` use for the icon.
-pub const ICON_NAME: &str = "rusty-teams";
+pub const ICON_NAME: &str = "rusty-teams-nj";
 pub const BINARY_FILE_NAME: &str = "teams";
 pub const ICON_SIZES: [u32; 7] = [256, 128, 64, 48, 32, 24, 16];
-const INSTALL_FOLDER: &str = "rusty-teams";
+const INSTALL_FOLDER: &str = "rusty-teams-nj";
 const DONT_ASK_META_KEY: &str = "linux.install.dont_ask";
 
 /// Cargo marks its target folder with `CACHEDIR.TAG`; a binary in
@@ -283,7 +283,7 @@ pub fn desktop_entry(executable: &Path) -> String {
     )
 }
 
-const ACCOUNT_CLASS: &str = "StartupWMClass=rusty-teams-";
+const ACCOUNT_CLASS: &str = "StartupWMClass=rusty-teams-nj-";
 
 fn is_account_entry_name(name: &str) -> bool {
     name.starts_with("rusty-teams-") && name.ends_with(".desktop")
@@ -659,15 +659,15 @@ mod tests {
         let layout = Layout::new("/home/a/.local/share");
         assert_eq!(
             layout.installed_binary(),
-            Path::new("/home/a/.local/share/rusty-teams/teams")
+            Path::new("/home/a/.local/share/rusty-teams-nj/teams")
         );
         assert_eq!(
             layout.desktop_file(),
-            Path::new("/home/a/.local/share/applications/rusty-teams.desktop")
+            Path::new("/home/a/.local/share/applications/rusty-teams-nj.desktop")
         );
         assert_eq!(
             layout.icon_file(48),
-            Path::new("/home/a/.local/share/icons/hicolor/48x48/apps/rusty-teams.png")
+            Path::new("/home/a/.local/share/icons/hicolor/48x48/apps/rusty-teams-nj.png")
         );
     }
 
@@ -688,7 +688,7 @@ mod tests {
         ));
         assert!(!is_packaged(Path::new("/home/a/Downloads/teams"), None));
         assert!(!is_packaged(
-            Path::new("/home/a/.local/share/rusty-teams/teams"),
+            Path::new("/home/a/.local/share/rusty-teams-nj/teams"),
             Some(OsStr::new(""))
         ));
         assert!(!is_packaged(Path::new("/usrlocal/teams"), None));
@@ -709,7 +709,7 @@ mod tests {
                 .any(|line| { line == r#"TryExec=/home/a/my "$`\\test/rusty-teams/teams"# })
         );
         assert!(entry.contains("Icon=rusty-teams\n"));
-        assert!(entry.contains("StartupWMClass=rusty-teams\n"));
+        assert!(entry.contains("StartupWMClass=rusty-teams-nj\n"));
         assert!(entry.contains("StartupNotify=false\n"));
     }
 
@@ -776,13 +776,15 @@ mod tests {
         let teams = Path::new("/opt/my apps/teams");
         assert!(write_account_desktop_entry(&layout, teams, "work"));
         assert!(!write_account_desktop_entry(&layout, teams, "work"));
-        let path = layout.applications_dir().join("rusty-teams-work.desktop");
+        let path = layout
+            .applications_dir()
+            .join("rusty-teams-nj-work.desktop");
         let entry = fs::read_to_string(&path).unwrap();
         for line in [
             "Exec=\"/opt/my apps/teams\" --account work",
             "NoDisplay=true",
             "Icon=rusty-teams",
-            "StartupWMClass=rusty-teams-work",
+            "StartupWMClass=rusty-teams-nj-work",
         ] {
             assert!(entry.lines().any(|found| found == line), "{line}: {entry}");
         }

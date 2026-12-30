@@ -312,7 +312,7 @@ pub(crate) struct CachedGoogleTokens {
     persisted: bool,
 }
 
-const GOOGLE_SERVICE: &str = "rusty-teams.google-calendar";
+const GOOGLE_SERVICE: &str = "rusty-teams-nj.google-calendar";
 const GOOGLE_KEYRING_READ_BACKOFF: std::time::Duration = std::time::Duration::from_secs(60);
 
 // Secret Service's synchronous API drives its own async runtime; do not nest it in a

@@ -33,10 +33,10 @@ pub fn config_path() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         let trimmed = xdg.trim();
         if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed).join("rustyteams").join(FILE_NAME));
+            return Some(PathBuf::from(trimmed).join("rustyteamsnj").join(FILE_NAME));
         }
     }
-    directories::BaseDirs::new().map(|dirs| dirs.config_dir().join("rustyteams").join(FILE_NAME))
+    directories::BaseDirs::new().map(|dirs| dirs.config_dir().join("rustyteamsnj").join(FILE_NAME))
 }
 
 pub fn reload_overrides() -> Result<Option<PathBuf>, String> {

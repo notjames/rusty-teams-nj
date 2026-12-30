@@ -1,6 +1,6 @@
 //! OS keyring storage for CalDAV app passwords (ADR 0019).
 
-const SERVICE: &str = "rusty-teams.caldav";
+const SERVICE: &str = "rusty-teams-nj.caldav";
 
 pub fn store_password(account_id: &str, password: &str) -> Result<(), String> {
     // Sync callers (sign-out, disconnect) never wait; the async wrappers below hold the turn.

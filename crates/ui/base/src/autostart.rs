@@ -4,10 +4,10 @@ use std::path::Path;
 pub const AUTOSTART_FLAG: &str = "--autostart";
 const BACKGROUND_META_KEY: &str = "startup.open_in_background";
 #[cfg(any(all(not(windows), not(target_os = "macos")), test))]
-const ENTRY_ID: &str = "rusty-teams";
+const ENTRY_ID: &str = "rusty-teams-nj";
 /// The bundle id. System Settings > Login Items lists the agent under the app.
 #[cfg(any(target_os = "macos", test))]
-const BUNDLE_ID: &str = "app.rusty-teams.teams";
+const BUNDLE_ID: &str = "app.rusty-teams-nj.teams";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StartupSettings {
@@ -422,13 +422,13 @@ mod tests {
             std::fs::write(folder.path().join(name), entry).unwrap();
         };
         let installed = "/home/ada/.local/share/rusty-teams/teams";
-        write("rusty-teams.desktop", installed);
-        write("rusty-teams-work.desktop", installed);
+        write("rusty-teams-nj.desktop", installed);
+        write("rusty-teams-nj-work.desktop", installed);
         write("rusty-teams-build.desktop", "/home/ada/src/teams");
         write("other.desktop", installed);
         super::remove_entries_in(folder.path(), Path::new(installed)).unwrap();
         let left = |name: &str| folder.path().join(name).exists();
-        assert!(!left("rusty-teams.desktop") && !left("rusty-teams-work.desktop"));
+        assert!(!left("rusty-teams-nj.desktop") && !left("rusty-teams-nj-work.desktop"));
         assert!(left("rusty-teams-build.desktop") && left("other.desktop"));
     }
 
@@ -475,8 +475,8 @@ mod tests {
             command_with(Path::new("/opt/teams"), &account),
             format!("\"/opt/teams\" --account work {AUTOSTART_FLAG}")
         );
-        assert_eq!(entry_file_name(None), "rusty-teams.desktop");
-        assert_eq!(entry_file_name(Some("work")), "rusty-teams-work.desktop");
+        assert_eq!(entry_file_name(None), "rusty-teams-nj.desktop");
+        assert_eq!(entry_file_name(Some("work")), "rusty-teams-nj-work.desktop");
     }
 
     #[test]
@@ -557,17 +557,17 @@ mod tests {
 
     #[test]
     fn a_mac_login_item_is_a_launch_agent_that_runs_the_app_at_login() {
-        assert_eq!(launch_agent_label(None), "app.rusty-teams.teams");
+        assert_eq!(launch_agent_label(None), "app.rusty-teams-nj.teams");
         assert_eq!(
             launch_agent_label(Some("work")),
-            "app.rusty-teams.teams-work"
+            "app.rusty-teams-nj.teams-work"
         );
         let agent = launch_agent(
-            "app.rusty-teams.teams-work",
+            "app.rusty-teams-nj.teams-work",
             Path::new("/Applications/R&D/Rusty Teams.app/Contents/MacOS/teams"),
             &["--account".to_owned(), "work".to_owned()],
         );
-        assert!(agent.contains("<string>app.rusty-teams.teams-work</string>"));
+        assert!(agent.contains("<string>app.rusty-teams-nj.teams-work</string>"));
         let arguments = [
             "/Applications/R&amp;D/Rusty Teams.app/Contents/MacOS/teams",
             "--account",
@@ -579,7 +579,7 @@ mod tests {
         assert!(agent.contains(&format!("    <array>\n{arguments}    </array>\n")));
         assert!(agent.contains("<key>RunAtLoad</key>\n    <true/>"));
         assert!(agent.contains("<key>AbandonProcessGroup</key>\n    <true/>"));
-        assert!(agent.contains("<string>app.rusty-teams.teams</string>\n</dict>"));
+        assert!(agent.contains("<string>app.rusty-teams-nj.teams</string>\n</dict>"));
     }
 
     #[test]

@@ -76,7 +76,7 @@ use crate::call::remote_command::{
 use account_session::AccountSession;
 use views::shell::{OpenTarget, Startup, bind_keys};
 
-const LINUX_APP_ID: &str = "rusty-teams";
+const LINUX_APP_ID: &str = "rusty-teams-nj";
 const VERSION_MARKER: &str = concat!("teams-build:", env!("TEAMS_BUILD_VERSION"));
 const WINDOW_WIDTH: f32 = 1240.;
 const WINDOW_HEIGHT: f32 = 820.;
