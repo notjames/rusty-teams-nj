@@ -3200,6 +3200,130 @@ mod tests {
         assert_ne!(shown_in("en"), "Nach Person oder Chatname filtern");
     }
 
+    #[gpui_kit::test]
+    fn dragging_recent_onto_teams_channels_reorders_and_saves(cx: &mut gpui_kit::TestAppContext) {
+        use std::collections::HashMap;
+
+        use gpui_kit::{AppContext as _, Modifiers, MouseButton};
+
+        use crate::activity_center::ActivityCenter;
+        use crate::app_state::AppState;
+        use crate::views::activity_panel::ActivityPanel;
+        use store::{ChannelRecord, ChatRecord, SidebarTeam, TeamRecord, TeamRights};
+
+        cx.update(gpui_kit::init);
+        let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+        let now = chrono::Utc::now();
+        let app = cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = AppState::new(store.clone(), Default::default());
+                state.sidebar.chats = vec![ChatRecord {
+                    id: "dm-1".into(),
+                    kind: "oneOnOne".into(),
+                    title: "dm-1".into(),
+                    member_summary: String::new(),
+                    last_message_at: Some(now),
+                    preview_at: None,
+                    last_read_at: None,
+                    read_from_server: false,
+                    unread: false,
+                    muted: false,
+                    keeps_stored_time: false,
+                    members: Vec::new(),
+                    bots: Vec::new(),
+                    last_message_preview: None,
+                    last_message_sender_id: None,
+                    last_message_sender_name: None,
+                    last_message_deleted: false,
+                    last_event_system: false,
+                    keeps_stored_preview: false,
+                    without_last_message: false,
+                    threaded: None,
+                    picture_url: None,
+                    picture_known: false,
+                }];
+                state.sidebar.teams = vec![SidebarTeam {
+                    team: TeamRecord {
+                        id: "t1".into(),
+                        name: "Platform".into(),
+                    },
+                    channels: vec![ChannelRecord {
+                        id: "ch-1".into(),
+                        team_id: "t1".into(),
+                        name: "General".into(),
+                        membership_type: None,
+                        last_message_at: Some(now),
+                        unread: false,
+                    }],
+                    hidden: false,
+                    rights: TeamRights::default(),
+                    hidden_channel_ids: Vec::new(),
+                    threaded_channel_ids: Vec::new(),
+                    notifications: HashMap::new(),
+                    mentions: HashMap::new(),
+                }];
+                state
+            })
+        });
+        let (sidebar, cx) = cx.add_window_view(|window, cx| {
+            let activity = cx.new(|cx| ActivityCenter::new(app.clone(), window, cx));
+            let panel = cx.new(|cx| ActivityPanel::new(app.clone(), activity, cx));
+            super::SidebarView::new(app.clone(), panel, None, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let recent = cx
+            .debug_bounds("inbox/section/recent")
+            .expect("recent heading rendered");
+        let channels = cx
+            .debug_bounds("inbox/section/channels")
+            .expect("teams channels heading rendered");
+        let order = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| sidebar.read(cx).inbox.unified_section_order.clone())
+        };
+        assert!(order(cx).starts_with(&[
+            super::inbox::unified::InboxSection::Favorites,
+            super::inbox::unified::InboxSection::Recent,
+        ]));
+
+        let from = recent.center();
+        cx.simulate_mouse_move(from, None, Modifiers::default());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            gpui_kit::point(from.x, from.y + gpui_kit::px(8.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            channels.center(),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(channels.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+
+        let moved = order(cx);
+        let recent_at = moved
+            .iter()
+            .position(|s| *s == super::inbox::unified::InboxSection::Recent)
+            .unwrap();
+        let channels_at = moved
+            .iter()
+            .position(|s| *s == super::inbox::unified::InboxSection::TeamsChannels)
+            .unwrap();
+        assert!(
+            channels_at < recent_at,
+            "dropping Recent on Teams Channels must move it below: {moved:?}"
+        );
+        assert_eq!(
+            store
+                .meta("sidebar_unified_section_order")
+                .unwrap()
+                .as_deref(),
+            Some("favorites,channels,recent,dms,meetings")
+        );
+    }
+
     #[test]
     fn teams_start_expanded() {
         assert!(team_expanded("t1", &HashSet::new()));

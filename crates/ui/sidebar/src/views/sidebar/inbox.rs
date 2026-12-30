@@ -171,6 +171,11 @@ pub(super) struct InboxState {
     pub(super) sort_favorites_by_recent: bool,
     pub(super) date_group_window: DateGroupWindow,
     pub(super) date_group_overrides: HashMap<String, bool>,
+    /// Window bounds of each rendered section heading, from the last paint. A section
+    /// drag landing anywhere in the list drops on the nearest heading at or above it.
+    pub(super) section_hit_bounds: HashMap<unified::InboxSection, Bounds<Pixels>>,
+    /// Section a section drag is over right now, highlighted on its heading.
+    pub(super) section_drop_target: Option<unified::InboxSection>,
 }
 
 impl InboxState {
@@ -194,6 +199,8 @@ impl InboxState {
             ),
             date_group_window: load_date_group_window(store),
             date_group_overrides: HashMap::new(),
+            section_hit_bounds: HashMap::new(),
+            section_drop_target: None,
         }
     }
 
