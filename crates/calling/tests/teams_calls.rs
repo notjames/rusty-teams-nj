@@ -4,6 +4,7 @@
 #[path = "../../chatsvc/tests/contract/mod.rs"]
 mod contract;
 
+use calling::MeetingOptions;
 use calling::breakout_rooms::{self, BreakoutRoom, RoomPerson, RoomSettings};
 use calling::meeting_timer::{MeetingTimerState, update_meeting_states_body};
 use calling::organizer::{self, Invitee, Target};
@@ -30,7 +31,10 @@ fn a_call_says_what_teams_says() {
     };
     let from = || me.wire();
     let bo = "8:orgid:bo".to_owned();
-    check("raise the hand", signaling::raise_hand_body(from(), 1));
+    check(
+        "raise the hand",
+        signaling::raise_hand_body(from(), 1, Some(2)),
+    );
     let states = ["state".to_owned()];
     check(
         "lower a hand",
@@ -64,6 +68,10 @@ fn a_call_says_what_teams_says() {
     };
     let admit = organizer::admit_body(from(), target(), &callbacks, "cause");
     check("admit somebody", admit);
+    let join = signaling::join_content_share_body(&me, &callbacks);
+    check("join shared content", join);
+    let links = signaling::content_share_links_body(&me, &callbacks);
+    check("move shared content to another address", links);
     let remove = organizer::remove_participant_body(from(), target(), &callbacks);
     check("remove somebody", remove);
     let invitee = Invitee {
@@ -89,6 +97,30 @@ fn a_call_says_what_teams_says() {
     let timer = MeetingTimerState::default();
     let change = update_meeting_states_body(from(), &timer, "https://trouter.example", "operation");
     check("change the meeting timer", change);
+}
+
+#[test]
+fn an_organizer_chooses_co_organizers_as_teams_does() {
+    let person =
+        |name: &str| json!({"mri": format!("8:orgid:{name}"), "objectId": name, "upn": name});
+    let option = |name: &str, value: &str| json!({"name": name, "currentValue": value});
+    let answer = json!({
+        "options": [
+            option("AutoAdmittedUsers", "Everyone"),
+            option("PresenterOption", "Everyone"),
+            option("AttendeeRestrictions", "UnRestricted"),
+            option("AllowMeetingChat", "Enabled"),
+            {"name": "AllowTeamsMeetingReactions", "currentValue": true},
+            option("AutoRecordAndTranscribeMode", "Off"),
+            {"name": "CoOrganizers", "selectedPeople": [], "maxPeopleSelectionAllowed": 10},
+        ],
+        "invitees": [person("bo")],
+    });
+    let before = MeetingOptions::from_response(&answer).unwrap();
+    let mut after = before.clone();
+    after.co_organizers.as_mut().unwrap().toggle("8:orgid:bo");
+    let writes = before.changes(&after);
+    check("choose co-organizers", writes[0].body());
 }
 
 #[test]
@@ -118,4 +150,30 @@ fn an_organizer_manages_rooms_as_teams_does() {
     check("announce to breakout rooms", announce);
     let settings = RoomSettings::default().body();
     check("save the breakout room settings", settings);
+}
+
+#[test]
+fn facilitator_meeting_option_write_matches_teams() {
+    let before = MeetingOptions::from_response(&json!({"options": [
+        {"name": "AutoAdmittedUsers", "type": "List", "currentValue": "EveryoneInCompany"},
+        {"name": "PresenterOption", "type": "List", "currentValue": "Everyone"},
+        {"name": "AttendeeRestrictions", "type": "BitMask", "currentValue": "UnRestricted"},
+        {"name": "AllowMeetingChat", "type": "List", "currentValue": "Enabled"},
+        {"name": "IsGroupCopilotEnabled", "type": "Boolean", "currentValue": false, "isDisabled": false}
+    ]}))
+    .unwrap();
+    let mut enabled = before.clone();
+    enabled.facilitator = Some(true);
+    let enable_writes = before.changes(&enabled);
+    assert_eq!(enable_writes.len(), 1);
+    check(
+        "toggle Facilitator in meeting options",
+        enable_writes[0].body(),
+    );
+    let disable_writes = enabled.changes(&before);
+    assert_eq!(disable_writes.len(), 1);
+    check(
+        "toggle Facilitator in meeting options",
+        disable_writes[0].body(),
+    );
 }

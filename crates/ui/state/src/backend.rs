@@ -7,7 +7,7 @@ use crate::account_context::TeamsContext;
 use app_base::diagnostics::SessionDiagnostics;
 use calling::EngineEvent;
 use chatsvc::{
-    Calendar, CalendarEvent, Confirmed, EventKind, MessageEvent, Realtime, RealtimeConfig,
+    Calendar, CalendarSource, Confirmed, EventKind, MessageEvent, Realtime, RealtimeConfig,
     RealtimeEvent, StatusKind, TypingEvent,
 };
 use chrono::{DateTime, Local, Offset, Utc};
@@ -20,6 +20,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::browser_sign_in::BrowserSignInState;
+use crate::call::calendar::AgendaLoad;
 use crate::call::{CallLauncher, fetch_window};
 use crate::folder_login::{FolderAnswer, FolderLogin};
 use crate::presence_link::{self, LinkSignal};
@@ -134,7 +135,7 @@ pub enum BackendEvent {
     // Registration stays at home; conversation metadata belongs to this org.
     Calls(Arc<CallLauncher>, Arc<Session>),
     CallPresence(crate::call::actions::CallPresenceHandle),
-    Calendar(Vec<CalendarEvent>),
+    Calendar(AgendaLoad),
     CalendarNudge(mpsc::UnboundedSender<()>),
     Ring(EngineEvent),
     ThreadChanged(String),
@@ -145,7 +146,19 @@ pub enum BackendEvent {
     Synced {
         at: DateTime<Utc>,
         full: bool,
+        /// The read has every message that live updates may have missed before it.
+        closes_gap: bool,
     },
+    /// The chat list was read after live updates were missed, since this time. The messages of its
+    /// chats were not. `quiet`: nothing is known to be lost, the messages are
+    /// only looked for.
+    MissedUpdates {
+        since: DateTime<Utc>,
+        quiet: bool,
+    },
+    /// New messages may be missing until a read closes the gap: after a sleep, or when a personal
+    /// account could not be read.
+    MayHaveMissed,
     /// `None` when the sync is over, also after an error or a stop.
     SyncProgress(Option<SyncProgress>),
     LiveRetry(Arc<Notify>),
@@ -181,6 +194,7 @@ pub enum BackendEvent {
     PersonalSession(Session),
     /// What a personal account tells others about the user's presence.
     PersonalActivity(PersonalActivity),
+    PersonalSyncWake(Arc<tokio::sync::Notify>),
 }
 
 #[derive(Clone)]
@@ -212,6 +226,8 @@ impl BackendEvent {
             BackendEvent::Live(_) => "Live".into(),
             BackendEvent::Typing(_) => "Typing".into(),
             BackendEvent::Synced { .. } => "Synced".into(),
+            BackendEvent::MissedUpdates { .. } => "MissedUpdates".into(),
+            BackendEvent::MayHaveMissed => "MayHaveMissed".into(),
             BackendEvent::SyncProgress(_) => "SyncProgress".into(),
             BackendEvent::LiveRetry(_) => "LiveRetry".into(),
             BackendEvent::Orgs(_) => "Orgs".into(),
@@ -225,6 +241,7 @@ impl BackendEvent {
             BackendEvent::RetryWithoutOsSso => "RetryWithoutOsSso".into(),
             BackendEvent::PersonalSession(_) => "PersonalSession".into(),
             BackendEvent::PersonalActivity(_) => "PersonalActivity".into(),
+            BackendEvent::PersonalSyncWake(_) => "PersonalSyncWake".into(),
         }
     }
 }
@@ -598,11 +615,20 @@ async fn supervise(
 ) {
     let _ = events.send(BackendEvent::Connection(ConnectionState::Connecting));
     if matches!(context, TeamsContext::Personal) {
+        let sync_wake = Arc::new(tokio::sync::Notify::new());
         let _ = events.send(BackendEvent::PersonalActivity(PersonalActivity {
             activity,
             presence,
         }));
-        crate::personal_sync::supervise_personal(store, transport, events, personal_account).await;
+        let _ = events.send(BackendEvent::PersonalSyncWake(sync_wake.clone()));
+        crate::personal_sync::supervise_personal(
+            store,
+            transport,
+            events,
+            personal_account,
+            sync_wake,
+        )
+        .await;
         return;
     }
     let home = Home::connect(account, transport, &events).await;
@@ -867,7 +893,9 @@ impl OrgBackend {
         let live_retry = Arc::new(Notify::new());
         let live_refused = Arc::new(AtomicBool::new(false));
         let live = Arc::new(AtomicBool::new(false));
+        let gaps = Arc::new(AtomicU64::new(0));
         let first_read_started = Arc::new(AtomicBool::new(false));
+        let missed = Arc::new(MissedUpdates::default());
         let network_back = Arc::new(Notify::new());
         // The banner's retry and a finished sign-in reconnect everything at once, not only live updates.
         let reconnect = Arc::new(Notify::new());
@@ -890,7 +918,9 @@ impl OrgBackend {
             live_retry,
             live_refused.clone(),
             live.clone(),
+            gaps.clone(),
             first_read_started.clone(),
+            missed.clone(),
             network_back.clone(),
             home.renewal.clone(),
             crate::wake::subscribe(),
@@ -915,7 +945,9 @@ impl OrgBackend {
             open_guest,
             live_refused,
             live,
+            gaps,
             first_read_started,
+            missed,
             network_back,
             home.renewal,
         )
@@ -1119,7 +1151,9 @@ async fn refresh_loop(
     open_guest: Option<(String, Session)>,
     live_refused: Arc<AtomicBool>,
     live: Arc<AtomicBool>,
+    gaps: Arc<AtomicU64>,
     first_read_started: Arc<AtomicBool>,
+    missed: Arc<MissedUpdates>,
     network_back: Arc<Notify>,
     renewal: Arc<RenewalWait>,
 ) {
@@ -1159,6 +1193,14 @@ async fn refresh_loop(
         let started = Instant::now();
         // Before the read: a live connect from here on may come after the chat list snapshot.
         first_read_started.store(true, Ordering::SeqCst);
+        // Before the read as well: only a list read after the connect shows all that was missed, and
+        // only a full one knows the channels.
+        let looks_for = match resync {
+            Resync::Full => missed.take(),
+            Resync::Chats => None,
+        };
+        let live_before = live.load(Ordering::SeqCst);
+        let gaps_before = gaps.load(Ordering::SeqCst);
         let read = if std::mem::take(&mut first_tick) && engine.refresh_cache_on_start() {
             match resync {
                 Resync::Full => engine.refresh_sidebar_full().await,
@@ -1171,7 +1213,11 @@ async fn refresh_loop(
             }
         };
         match read {
-            Ok(_) => {
+            Ok(summary) => {
+                // Without the marks nobody knows which channels have new posts.
+                let closes_gap = || {
+                    live_before && summary.marks_read && gaps.load(Ordering::SeqCst) == gaps_before
+                };
                 // Only a live start waiting out its backoff hears this; nothing is kept for later.
                 if std::mem::take(&mut sync_failing) {
                     network_back.notify_waiters();
@@ -1205,7 +1251,24 @@ async fn refresh_loop(
                 let _ = events.send(BackendEvent::Synced {
                     at: Utc::now(),
                     full: false,
+                    closes_gap: closes_gap(),
                 });
+                // After another drop this list can be older than the connect. The read that the
+                // connect asked for looks for both.
+                if let Some(looked_for) = looks_for
+                    && !missed.noted_again(looked_for)
+                {
+                    let Missed { since, quiet, .. } = looked_for;
+                    let _ = events.send(BackendEvent::MissedUpdates { since, quiet });
+                    // Without the marks the channels are not known: look once more, not for good.
+                    if !summary.marks_read && !looked_for.second_look {
+                        missed.add(Missed {
+                            since,
+                            quiet: true,
+                            second_look: true,
+                        });
+                    }
+                }
                 if resync == Resync::Chats {
                     clock.record(resync, started, true, false);
                     continue;
@@ -1245,7 +1308,7 @@ async fn refresh_loop(
                 clock.record(
                     resync,
                     started,
-                    true,
+                    summary.marks_read,
                     folders.is_ok() && matches!(folder_chats, Ok(true)),
                 );
                 match folders {
@@ -1253,6 +1316,7 @@ async fn refresh_loop(
                         let _ = events.send(BackendEvent::Synced {
                             at: Utc::now(),
                             full: true,
+                            closes_gap: closes_gap(),
                         });
                     }
                     Ok(_) => {}
@@ -1263,6 +1327,9 @@ async fn refresh_loop(
             }
             Err(error) => {
                 clock.record(resync, started, false, false);
+                if let Some(looked_for) = looks_for {
+                    missed.add(looked_for);
+                }
                 sync_failing = true;
                 folder_login.sync_failed(&error.to_string());
                 if let Some((tenant, _)) = &open_guest
@@ -1323,12 +1390,14 @@ async fn realtime_loop(
     live_retry: Arc<Notify>,
     live_refused: Arc<AtomicBool>,
     live: Arc<AtomicBool>,
+    gaps: Arc<AtomicU64>,
     first_read_started: Arc<AtomicBool>,
+    missed: Arc<MissedUpdates>,
     network_back: Arc<Notify>,
     renewal: Arc<RenewalWait>,
     mut wake_rx: tokio::sync::broadcast::Receiver<crate::wake::WakeEvent>,
 ) {
-    let mut gap = LiveGap::default();
+    let mut gap = LiveGap::new(gaps);
     let mut failed_starts = 0u32;
     let mut pending_starts = 0;
     let mut last_failure = None;
@@ -1384,6 +1453,9 @@ async fn realtime_loop(
                                 wake_open = false;
                                 continue;
                             };
+                            // The connection can look alive although pushes got lost in the sleep.
+                            gap.missed();
+                            let _ = events.send(BackendEvent::MayHaveMissed);
                             if probe_task.as_ref().is_some_and(|task| !task.is_finished()) {
                                 events.record("wake: work chat probe skipped (already in flight)");
                                 continue;
@@ -1396,6 +1468,8 @@ async fn realtime_loop(
                             let first_read_started = first_read_started.clone();
                             let presence_pass = presence_pass.clone();
                             let events = events.clone();
+                            let missed = missed.clone();
+                            let before_sleep = gap.before_sleep(Utc::now());
                             probe_task = Some(crate::wake::AbortOnDrop(tokio::spawn(async move {
                                 let probe_started = Instant::now();
                                 let outcome =
@@ -1413,6 +1487,9 @@ async fn realtime_loop(
                                     resend.notify_one();
                                 }
                                 if action.resync && first_read_started.load(Ordering::SeqCst) {
+                                    // The connection held, but what was pushed during the sleep
+                                    // may never have arrived.
+                                    missed.note(before_sleep, true);
                                     let _ = nudge.send(Resync::Full);
                                 }
                                 if action.refresh_presence {
@@ -1435,6 +1512,17 @@ async fn realtime_loop(
                     if !proven && proves_live(&event) {
                         proven = true;
                         failed_starts = 0;
+                    }
+                    if !matches!(event, RealtimeEvent::Status(_)) {
+                        gap.pushed(Utc::now());
+                        // The page transport says nothing when it recovers from an error. The native
+                        // one names its endpoint right before it says that it is connected.
+                        if !matches!(event, RealtimeEvent::Endpoint(_)) && gap.closed_by_push() {
+                            live.store(true, Ordering::SeqCst);
+                            missed.note(gap.take_since(), false);
+                            let _ = nudge.send(Resync::Full);
+                            let _ = events.send(BackendEvent::Live(LiveState::Live));
+                        }
                     }
                     match event {
                         RealtimeEvent::Message(message) => {
@@ -1489,7 +1577,13 @@ async fn realtime_loop(
                             }
                             let read_started = first_read_started.load(Ordering::SeqCst);
                             if let Some(resync) = gap.resync_after(status.kind, read_started) {
+                                if resync == Resync::Full {
+                                    missed.note(gap.take_since(), false);
+                                }
                                 let _ = nudge.send(resync);
+                            }
+                            if status.kind == StatusKind::Connected {
+                                gap.pushed(Utc::now());
                             }
                             let _ = events.send(BackendEvent::Live(live_state_for(status.kind)));
                             if let Some(signal) = link_signal_for(status.kind) {
@@ -1517,7 +1611,7 @@ async fn realtime_loop(
                 }
                 drop(probe_task);
                 live.store(false, Ordering::SeqCst);
-                gap.lost();
+                gap.lost(Utc::now());
                 let _ = events.send(BackendEvent::Live(LiveState::Reconnecting));
                 let _ = link.send(LinkSignal::Disconnected);
                 // A start that drops before it worked counts as a failed one, or it would loop at
@@ -1534,7 +1628,7 @@ async fn realtime_loop(
             }
             Err(error) => {
                 live.store(false, Ordering::SeqCst);
-                gap.lost();
+                gap.lost(Utc::now());
                 pending_starts = if live_start_waits_for_sign_in(&error) {
                     pending_starts + 1
                 } else {
@@ -1712,16 +1806,133 @@ fn live_after(kind: StatusKind, live: bool) -> bool {
     }
 }
 
+/// No push for this long can be a sleep of the computer.
+const PUSH_PAUSE: chrono::TimeDelta = chrono::TimeDelta::minutes(1);
+/// How long after a sleep the wake or the dead connection can still go unnoticed.
+const SLEEP_NOTICED: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
+
 /// Tracks whether pushes may have been missed since live updates last worked.
 #[derive(Debug, Default)]
 struct LiveGap {
     open: bool,
+    /// A push closed the gap, but the connect after it can still come.
+    connect_expected: bool,
     connected: bool,
+    /// When the last push arrived, or the connect if none did yet. A drop is noticed only later, after a sleep hours later.
+    last_push: Option<DateTime<Utc>>,
+    /// The longest recent time without a push: the last push before it and the first one after.
+    pause: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    /// When the last push before the gap arrived.
+    since: Option<DateTime<Utc>>,
+    /// Counts the times pushes may have been missed, for the reads that run meanwhile.
+    count: Arc<AtomicU64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Missed {
+    since: DateTime<Utc>,
+    /// No loss is known, or the agents heard of it already.
+    quiet: bool,
+    /// The chat list was read for it once, but not which channels have new posts.
+    second_look: bool,
+}
+
+/// The live updates that were missed and that no read of the chat list covers yet. The live loop
+/// notes them before it asks for the read, and the sync loop takes them when a read begins.
+#[derive(Debug, Default)]
+struct MissedUpdates(std::sync::Mutex<Option<Missed>>);
+
+impl MissedUpdates {
+    fn noted(&self) -> std::sync::MutexGuard<'_, Option<Missed>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn note(&self, since: DateTime<Utc>, quiet: bool) {
+        self.add(Missed {
+            since,
+            quiet,
+            second_look: false,
+        });
+    }
+
+    fn add(&self, missed: Missed) {
+        let mut noted = self.noted();
+        *noted = Some(noted.map_or(missed, |known| Missed {
+            since: known.since.min(missed.since),
+            quiet: known.quiet && missed.quiet,
+            second_look: known.second_look && missed.second_look,
+        }));
+    }
+
+    fn take(&self) -> Option<Missed> {
+        self.noted().take()
+    }
+
+    /// Whether more was missed since the last `take`. What that one took is then added to it.
+    fn noted_again(&self, taken: Missed) -> bool {
+        let again = self.noted().is_some();
+        if again {
+            self.add(taken);
+        }
+        again
+    }
 }
 
 impl LiveGap {
-    fn lost(&mut self) {
+    fn new(count: Arc<AtomicU64>) -> Self {
+        Self {
+            count,
+            ..Self::default()
+        }
+    }
+
+    fn pushed(&mut self, at: DateTime<Utc>) {
+        let Some(before) = self.last_push.replace(at) else {
+            return;
+        };
+        let known = self.recent_pause(at).map(|(from, until)| until - from);
+        if at - before > known.unwrap_or(PUSH_PAUSE) {
+            self.pause = Some((before, at));
+        }
+    }
+
+    fn recent_pause(&self, now: DateTime<Utc>) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        self.pause.filter(|(_, until)| now - *until < SLEEP_NOTICED)
+    }
+
+    /// The last push before a sleep that just ended, else the last one. The first pushes after a
+    /// sleep can be handled before the wake or the dead connection is noticed.
+    fn before_sleep(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        let before = self.recent_pause(now).map(|(before, _)| before);
+        before.or(self.last_push).unwrap_or(now)
+    }
+
+    /// Since when pushes were missed, for the read that a connect or a message loss asks for.
+    fn take_since(&mut self) -> DateTime<Utc> {
+        let since = self.since.take();
+        since.unwrap_or_else(|| self.before_sleep(Utc::now()))
+    }
+
+    /// Whether this push shows that a gap is over. It can also be one from before the connect, so
+    /// the connect asks for a read again.
+    fn closed_by_push(&mut self) -> bool {
+        let closed = std::mem::take(&mut self.open);
+        self.connect_expected |= closed;
+        closed
+    }
+
+    fn lost(&mut self, now: DateTime<Utc>) {
         self.open = true;
+        let since = self.before_sleep(now);
+        self.since.get_or_insert(since);
+        self.missed();
+    }
+
+    /// Pushes may have been missed although the connection did not end.
+    fn missed(&self) {
+        self.count.fetch_add(1, Ordering::SeqCst);
     }
 
     /// The resync this status asks for: a full one after a connect that follows a loss, or a
@@ -1731,7 +1942,8 @@ impl LiveGap {
         match kind {
             StatusKind::Connected => {
                 let first = !std::mem::replace(&mut self.connected, true);
-                if std::mem::take(&mut self.open) {
+                let expected = std::mem::take(&mut self.connect_expected);
+                if std::mem::take(&mut self.open) || expected {
                     Some(Resync::Full)
                 } else if first && read_started {
                     Some(Resync::Chats)
@@ -1739,9 +1951,12 @@ impl LiveGap {
                     None
                 }
             }
-            StatusKind::MessageLoss => Some(Resync::Full),
+            StatusKind::MessageLoss => {
+                self.missed();
+                Some(Resync::Full)
+            }
             StatusKind::Disconnected | StatusKind::Error => {
-                self.lost();
+                self.lost(Utc::now());
                 None
             }
         }
@@ -1925,14 +2140,16 @@ fn event_resync(kind: &EventKind, unknown: bool) -> Option<Resync> {
 /// Joining a large meeting sends one activity per person. They share one read.
 const ACTIVITY_WAIT: Duration = Duration::from_millis(500);
 
-/// True for the first activity of a chat until [`ACTIVITY_WAIT`] is over.
-async fn waits_for_more_activity(conversation_id: &str) -> bool {
-    static WAITING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    if !WAITING.lock().unwrap().insert(conversation_id.to_owned()) {
+/// True for the first activity of a chat until [`ACTIVITY_WAIT`] is over. Two loaded accounts or
+/// orgs can be in the same chat, and each reads it for itself.
+async fn waits_for_more_activity(store: &Arc<Store>, conversation_id: &str) -> bool {
+    static WAITING: Mutex<BTreeSet<(usize, String)>> = Mutex::new(BTreeSet::new());
+    let chat = (Arc::as_ptr(store) as usize, conversation_id.to_owned());
+    if !WAITING.lock().unwrap().insert(chat.clone()) {
         return false;
     }
     tokio::time::sleep(ACTIVITY_WAIT).await;
-    WAITING.lock().unwrap().remove(conversation_id);
+    WAITING.lock().unwrap().remove(&chat);
     true
 }
 
@@ -1949,7 +2166,7 @@ async fn handle_message_event(
         return;
     };
     if let RefreshPlan::Activity { conversation_id } = &plan
-        && !waits_for_more_activity(conversation_id).await
+        && !waits_for_more_activity(engine.store(), conversation_id).await
     {
         return;
     }
@@ -2058,12 +2275,12 @@ async fn calendar_loop(account: Account, session: Session, store: Arc<Store>, ev
         };
         let mut fetched_accounts = accounts.clone();
         let mut combined = Vec::new();
-        let mut outlook_failed = false;
+        let mut failed_sources = Vec::new();
         if accounts.outlook_selected {
             match calendar.calendar_view(start, end).await {
                 Ok(fetched) => combined.extend(fetched),
                 Err(error) => {
-                    outlook_failed = true;
+                    failed_sources.push(CalendarSource::Outlook);
                     events.record(format!(
                         "calls: outlook calendar not loaded: {}",
                         shorten(&error.to_string())
@@ -2086,6 +2303,9 @@ async fn calendar_loop(account: Account, session: Session, store: Arc<Store>, ev
                 // Only refreshed tokens: a calendar toggle made during the fetch stays.
                 let _ = store::merge_google_tokens(&store, &fetched_accounts);
                 combined.extend(google_events);
+                if !account_errors.is_empty() {
+                    failed_sources.push(CalendarSource::Google);
+                }
                 for message in account_errors {
                     events.record(format!(
                         "calls: google account not loaded: {}",
@@ -2093,11 +2313,15 @@ async fn calendar_loop(account: Account, session: Session, store: Arc<Store>, ev
                     ));
                 }
             }
-            Err(error) => events.record(format!(
-                "calls: google calendar not loaded: {}",
-                shorten(&error)
-            )),
+            Err(error) => {
+                failed_sources.push(CalendarSource::Google);
+                events.record(format!(
+                    "calls: google calendar not loaded: {}",
+                    shorten(&error)
+                ));
+            }
         }
+        let outlook_failed = failed_sources.contains(&CalendarSource::Outlook);
         if combined.is_empty() && outlook_failed && !accounts.has_google() {
             continue;
         }
@@ -2114,8 +2338,12 @@ async fn calendar_loop(account: Account, session: Session, store: Arc<Store>, ev
                 calendar_id: accounts.home.calendar_id.as_str(),
             })
         };
-        let merged = chatsvc::merge_calendar_events(combined, home);
-        if events.send(BackendEvent::Calendar(merged)).is_err() {
+        let load = AgendaLoad {
+            events: chatsvc::merge_calendar_events(combined, home),
+            window: start..end,
+            failed_sources,
+        };
+        if events.send(BackendEvent::Calendar(load)).is_err() {
             return;
         }
     }
@@ -2278,6 +2506,75 @@ mod tests {
     }
 
     #[test]
+    fn a_push_handled_before_the_wake_does_not_hide_the_sleep() {
+        let at = |second| DateTime::from_timestamp(second, 0).unwrap();
+        let mut gap = LiveGap::default();
+        assert_eq!(gap.before_sleep(at(5)), at(5));
+        gap.pushed(at(10));
+        assert_eq!(gap.before_sleep(at(7200)), at(10));
+        gap.pushed(at(7200));
+        gap.pushed(at(7201));
+        assert_eq!(gap.before_sleep(at(7202)), at(10));
+        gap.pushed(at(7280));
+        assert_eq!(gap.before_sleep(at(7290)), at(10), "a short pause after it");
+        gap.lost(at(7290));
+        assert_eq!(gap.take_since(), at(10));
+        assert_eq!(gap.before_sleep(at(9000)), at(7280), "a later sleep");
+    }
+
+    #[test]
+    fn missed_updates_keep_their_first_time_until_a_read_takes_them() {
+        let missed = MissedUpdates::default();
+        let at = |second| DateTime::from_timestamp(second, 0).unwrap();
+        let one = |since, quiet| Missed {
+            since,
+            quiet,
+            second_look: false,
+        };
+        let taken = |since, quiet| Some(one(since, quiet));
+        assert_eq!(missed.take(), None);
+        missed.note(at(20), true);
+        missed.note(at(10), true);
+        missed.note(at(30), true);
+        assert_eq!(missed.take(), taken(at(10), true));
+        assert_eq!(missed.take(), None);
+        assert!(!missed.noted_again(one(at(10), false)));
+        assert_eq!(missed.take(), None);
+        // A second drop while the read for the first one runs.
+        missed.note(at(20), true);
+        assert!(missed.noted_again(one(at(10), false)));
+        assert_eq!(missed.take(), taken(at(10), false));
+        // A sleep after a second look was noted gets a second look of its own.
+        let second_look = Missed {
+            second_look: true,
+            ..one(at(10), true)
+        };
+        missed.add(second_look);
+        assert_eq!(missed.take(), Some(second_look));
+        missed.add(second_look);
+        missed.note(at(20), true);
+        assert_eq!(missed.take(), taken(at(10), true));
+
+        // The drop is noticed long after the last push, and again while it lasts.
+        let mut gap = LiveGap::default();
+        gap.pushed(at(40));
+        gap.lost(Utc::now());
+        gap.lost(Utc::now());
+        assert_eq!(gap.take_since(), at(40));
+        // A push from before the connect does not replace it.
+        gap.lost(Utc::now());
+        assert!(gap.closed_by_push());
+        assert!(!gap.closed_by_push());
+        let connected = |gap: &mut LiveGap| gap.resync_after(StatusKind::Connected, true);
+        assert_eq!(connected(&mut gap), Some(Resync::Full));
+        assert_eq!(connected(&mut gap), None);
+        gap = LiveGap::default();
+        // A message loss comes without a drop.
+        gap.pushed(at(50));
+        assert_eq!(gap.take_since(), at(50));
+    }
+
+    #[test]
     fn a_reconnect_or_message_loss_resyncs_and_a_first_connect_after_the_first_read_reads_again() {
         let mut gap = LiveGap::default();
         // A connect during the first read or after it: the snapshot may predate the subscription.
@@ -2305,11 +2602,13 @@ mod tests {
             gap.resync_after(StatusKind::Connected, true),
             Some(Resync::Full)
         );
-        gap.lost();
+        gap.lost(Utc::now());
         assert_eq!(
             gap.resync_after(StatusKind::Connected, true),
             Some(Resync::Full)
         );
+        // Every loss counts, a connect does not: a read that saw the count change is not enough.
+        assert_eq!(gap.count.load(Ordering::SeqCst), 4);
         // A first connect before the first read started needs none: that read follows it.
         let mut early_start = LiveGap::default();
         assert_eq!(early_start.resync_after(StatusKind::Connected, false), None);
@@ -2519,12 +2818,18 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn activities_that_come_together_are_read_once() {
-        let (first, second) = tokio::join!(
-            waits_for_more_activity("together"),
-            waits_for_more_activity("together")
+        let [store, other] = [(); 2].map(|()| Arc::new(Store::open_in_memory().unwrap()));
+        let (first, second, elsewhere) = tokio::join!(
+            waits_for_more_activity(&store, "together"),
+            waits_for_more_activity(&store, "together"),
+            waits_for_more_activity(&other, "together")
         );
         assert!(first && !second);
-        assert!(waits_for_more_activity("together").await, "a later one");
+        assert!(elsewhere, "another account in the same chat");
+        assert!(
+            waits_for_more_activity(&store, "together").await,
+            "a later one"
+        );
     }
 
     #[test]

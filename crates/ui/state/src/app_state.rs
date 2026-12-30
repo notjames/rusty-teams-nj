@@ -19,15 +19,16 @@ use crate::browser_control::BrowserControl;
 use crate::browser_sign_in::BrowserSignInState;
 use crate::call::{ActiveCall, CallLauncher, CallMedia, MissedCall, Rings};
 use crate::card_state::{CardState, TaskDialogState};
-use crate::data::{self, Directory, PresenceKind};
+use crate::data::{self, Directory};
 use crate::forward_selection::ForwardSelection;
 use crate::image_view_gallery::MediaViewerRequest;
 use crate::local_previews::{LocalPreview, load_local_previews};
-use crate::message_actions::{ForwardSource, SavedSet};
+use crate::message_actions::{ForwardRequest, SavedSet};
 use crate::notice::Notice;
 use crate::notify::LateArrivals;
 use crate::presence_link::LinkSignal;
 use crate::profile_state::{ProfileCache, ProfileRequest};
+use crate::sidebar_model::name_general_channels;
 use crate::translation::TranslationState;
 use crate::typing::TypingState;
 use crate::work_sign_out::WorkSignOut;
@@ -178,6 +179,12 @@ pub enum AppEvent {
         video: bool,
     },
     StatusMessage,
+    /// Live updates were missed since this time, and the chat list was read after it. `quiet`:
+    /// nothing is known to be lost, the messages are only looked for.
+    MissedUpdates {
+        since: DateTime<Utc>,
+        quiet: bool,
+    },
     /// The session is there and `engine` is set.
     EngineReady,
     PersonalSessionChanged,
@@ -198,6 +205,8 @@ pub enum AppEvent {
     },
     Settings(crate::settings_section::SettingsSection),
     Profile,
+    /// Somebody clicked a source in the answer of a bot.
+    Citation,
     Call,
     Ring,
     LiveMeeting,
@@ -207,6 +216,7 @@ pub enum AppEvent {
     CallTone(chatsvc::sounds::CallTone),
     SoundSettings,
     ChatSettings,
+    StorylinePolicy,
     RailOrder,
     FollowedStatus {
         user_id: String,
@@ -300,21 +310,37 @@ pub struct AppState {
     presence_refresh_task: Option<Task<()>>,
     /// Personal Teams Free page-fetch session (ADR 0031); set once personal sync connects.
     pub personal_session: Option<session::Session>,
+    pub(crate) personal_chat_settings_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    skin_tone_save_generation: u64,
+    skin_tone_saves_in_flight: usize,
+    confirmed_skin_tone: Option<u8>,
+    pub(crate) personal_chat_setting_generations: std::collections::HashMap<&'static str, u64>,
+    pub(crate) personal_chat_setting_completions: std::collections::HashMap<&'static str, u64>,
+    pub(crate) personal_chat_setting_in_flight: std::collections::HashMap<&'static str, usize>,
+    pub(crate) confirmed_personal_chat_settings:
+        std::collections::HashMap<&'static str, Option<serde_json::Value>>,
+    chat_section_generation: u64,
+    pending_chat_sections: std::collections::HashMap<ChatSection, (u64, bool)>,
     /// The personal realtime client is started once, on the first successful PersonalSession event.
     personal_realtime_started: bool,
     /// Bumped when a personal session is withdrawn, so an old realtime receiver cannot apply later.
     pub(crate) personal_realtime_generation: u64,
     personal_activity: Option<crate::backend::PersonalActivity>,
+    personal_sync_wake: Option<Arc<tokio::sync::Notify>>,
     pub(crate) personal_presence: crate::own_status::PersonalPresence,
     /// Receipts awaiting the personal transport; retried on the next open or session reconnect.
     pending_receipts: Arc<Mutex<HashMap<String, String>>>,
-    work_read_marks: crate::read_receipt::WorkReadMarks,
+    pub(crate) work_read_marks: crate::read_receipt::WorkReadMarks,
     pub(crate) account_settings_failed: bool,
     pub sidebar: Sidebar,
     pub selection: Option<Selection>,
     pub late_arrivals: LateArrivals,
     pub acked_urgent: std::collections::HashSet<String>,
     pub new_chat: bool,
+    /// A started new chat waits behind another one, so the list shows its row.
+    pub new_chat_kept: bool,
+    /// The open new chat closes without being kept.
+    pub new_chat_discarded: bool,
     /// What the New chat page starts with, taken by the view that shows it.
     pub new_chat_start: NewChatStart,
     pub new_chat_draft: Option<crate::new_chat_draft::NewChatDraftMeta>,
@@ -336,6 +362,9 @@ pub struct AppState {
     pub(crate) login_ended: bool,
     pub live: LiveState,
     pub last_sync: Option<DateTime<Utc>>,
+    /// Messages may have been missed, and no read of the chat list has made up for it yet. So at
+    /// the start, until a read with live updates on: before that nobody tells of a new message.
+    behind: bool,
     pub sync_progress: Option<crate::backend::SyncProgress>,
     pub mode: Mode,
     /// Copilot answered that this account may not write with it. Counts only while
@@ -391,7 +420,8 @@ pub struct AppState {
     pub followed_presence: Vec<crate::presence_follow::FollowedPerson>,
     pub dismissed_absence_notices: std::collections::HashSet<String>,
     pub followed_changes: Vec<(String, String)>,
-    pub keep_unread: Option<String>,
+    /// Chats marked as unread that stay so while they are open, here or in a window of their own.
+    pub(crate) keep_unread: HashSet<String>,
     /// The main window shows a page such as the calendar in place of the selected conversation.
     pub conversation_covered: bool,
     pub restorable_deletes: crate::restorable_deletes::RestorableDeletes,
@@ -407,6 +437,7 @@ pub struct AppState {
     pub shows_documents: bool,
     pub document: Option<crate::documents::OpenDocument>,
     pub manage_team: Option<crate::manage_team::ManageTeam>,
+    pub(crate) channel_about: Option<crate::channel_about::ChannelAbout>,
     pub join_teams: Option<crate::join_teams::JoinTeams>,
     /// `None` when the organization does not let the user create teams, or did not tell yet.
     pub team_creation: Option<teams_core::TeamCreation>,
@@ -462,7 +493,7 @@ pub struct AppState {
     /// The tabs people added to a chat, read together with its pins.
     pub chat_tabs: HashMap<String, Vec<store::ChannelTabRecord>>,
     pub post_follows: crate::post_follow::PostFollows,
-    pub forward_request: Option<ForwardSource>,
+    pub forward_request: Option<ForwardRequest>,
     pub forward_selection: Option<ForwardSelection>,
     // the window that asked, so the viewer opens there and not behind a call window
     pub media_viewer_request: Option<(WindowId, MediaViewerRequest)>,
@@ -484,10 +515,12 @@ pub struct AppState {
     pub own_time_zone_requested: bool,
     /// The mailbox's Outlook categories in their order. The calendar state reads them.
     pub outlook_categories: Vec<graph::OutlookCategory>,
+    pub sensitivity_labels: crate::sensitivity_labels::SensitivityLabels,
     pub status_menu_open: bool,
     pub status_message_request: bool,
     pub profiles: ProfileCache,
     pub profile_request: Option<ProfileRequest>,
+    pub citation_request: Option<(teams_core::Citation, Point<Pixels>)>,
     pub call: Option<ActiveCall>,
     pub held_call: Option<ActiveCall>,
     pub(crate) meeting_switch: Option<crate::call::meeting_switch::MeetingSwitch>,
@@ -513,9 +546,11 @@ pub struct AppState {
     pub(crate) call_share_sound_once: Option<bool>,
     pub recording_policy: teams_core::RecordingPolicy,
     pub allow_priority_messages: bool,
+    pub(crate) safe_links: crate::safe_links::SafeLinks,
     /// The user ids of the people who come through "Do not disturb".
     pub priority_contacts: std::collections::HashSet<String>,
     pub(crate) priority_contacts_task: Option<Task<()>>,
+    pub storyline_policy: teams_core::StorylinePolicy,
     pub account_sounds: Option<chatsvc::sound_settings::SoundSettings>,
     pub chat_settings: teams_core::ChatSettingsDocument,
     pub markdown_mode: bool,
@@ -703,12 +738,29 @@ impl AppState {
         cx.notify();
     }
 
+    /// Whether the app knows which chats have newer messages: not before the first sync, nor from a
+    /// break of the connection until a sync made up for it.
+    pub fn knows_what_is_new(&self) -> bool {
+        self.last_sync.is_some() && !self.behind
+    }
+
+    fn fall_behind(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.behind, true) {
+            cx.emit(AppEvent::Status);
+        }
+    }
+
     /// Account settings read once at start; read again when the connection comes back after one failed.
     fn refresh_account_settings(&mut self, cx: &mut Context<Self>) {
+        if self.skin_tone_saves_in_flight == 0 {
+            self.confirmed_skin_tone = Some(teams_core::skin_tone(&self.store));
+        }
         self.refresh_translation_settings(cx);
         self.refresh_recording_policy(cx);
         self.refresh_messaging_policy(cx);
+        self.refresh_safe_links(cx);
         self.follow_priority_contacts(cx);
+        self.refresh_storyline_policy(cx);
         self.refresh_sound_settings(cx);
         self.refresh_chat_settings(cx);
         self.refresh_app_bar_order(cx);
@@ -823,7 +875,8 @@ impl AppState {
 
     pub fn new(store: Arc<Store>, mode: Mode) -> Self {
         let rail_order = store.meta(teams_core::META_RAIL_ORDER).ok().flatten();
-        let sidebar = store.sidebar().unwrap_or_default();
+        let mut sidebar = store.sidebar().unwrap_or_default();
+        name_general_channels(&mut sidebar);
         let speed_dial = crate::call::speed_dial::load(&store);
         let chat_list_width = crate::chat_list_width::ChatListWidth::load(&store);
         let notifications_paused_until = crate::notify::pause::load(&store);
@@ -878,9 +931,20 @@ impl AppState {
             custom_emoji_saved: true,
             presence_refresh_task: None,
             personal_session: None,
+            personal_chat_settings_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            skin_tone_save_generation: 0,
+            skin_tone_saves_in_flight: 0,
+            confirmed_skin_tone: None,
+            personal_chat_setting_generations: std::collections::HashMap::new(),
+            personal_chat_setting_completions: std::collections::HashMap::new(),
+            personal_chat_setting_in_flight: std::collections::HashMap::new(),
+            confirmed_personal_chat_settings: std::collections::HashMap::new(),
+            chat_section_generation: 0,
+            pending_chat_sections: std::collections::HashMap::new(),
             personal_realtime_started: false,
             personal_realtime_generation: 0,
             personal_activity: None,
+            personal_sync_wake: None,
             personal_presence: Default::default(),
             pending_receipts: Arc::new(Mutex::new(HashMap::new())),
             work_read_marks: Default::default(),
@@ -890,6 +954,8 @@ impl AppState {
             late_arrivals: LateArrivals::default(),
             acked_urgent: Default::default(),
             new_chat: false,
+            new_chat_kept: false,
+            new_chat_discarded: false,
             new_chat_start: NewChatStart::default(),
             new_chat_draft,
             pictures_in_flight: HashSet::new(),
@@ -907,6 +973,7 @@ impl AppState {
             login_ended: false,
             live: LiveState::Off,
             last_sync: None,
+            behind: true,
             sync_progress: demo_sync_progress(mode.demo),
             mode,
             copilot_refused: false,
@@ -944,7 +1011,7 @@ impl AppState {
             followed_presence: Vec::new(),
             dismissed_absence_notices: Default::default(),
             followed_changes: Vec::new(),
-            keep_unread: None,
+            keep_unread: HashSet::new(),
             conversation_covered: false,
             restorable_deletes: Default::default(),
             typing: TypingState::default(),
@@ -958,6 +1025,7 @@ impl AppState {
             shows_documents: false,
             document: None,
             manage_team: None,
+            channel_about: None,
             join_teams: None,
             team_creation: None,
             team_creation_known: false,
@@ -1021,10 +1089,12 @@ impl AppState {
             own_time_zone: None,
             own_time_zone_requested: false,
             outlook_categories: Vec::new(),
+            sensitivity_labels: Default::default(),
             status_menu_open: false,
             status_message_request: false,
             profiles: ProfileCache::new(),
             profile_request: None,
+            citation_request: None,
             call: None,
             call_end: None,
             held_call: None,
@@ -1045,8 +1115,10 @@ impl AppState {
             call_share_sound_once: None,
             recording_policy: teams_core::RecordingPolicy::default(),
             allow_priority_messages: true,
+            safe_links: Default::default(),
             priority_contacts: Default::default(),
             priority_contacts_task: None,
+            storyline_policy: teams_core::StorylinePolicy::default(),
             account_sounds: None,
             chat_settings,
             markdown_mode,
@@ -1200,6 +1272,24 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn expand_sections(&mut self, section_ids: &[String], cx: &mut Context<Self>) {
+        let newly_expanded: Vec<String> = section_ids
+            .iter()
+            .filter(|id| !data::is_pending_folder(id) && self.collapsed.contains(*id))
+            .cloned()
+            .collect();
+        if newly_expanded.is_empty() {
+            return;
+        }
+        for id in &newly_expanded {
+            self.collapsed.remove(id);
+            self.sync_folder_expanded(id, true);
+        }
+        self.save_collapsed();
+        cx.emit(AppEvent::Sidebar);
+        cx.notify();
+    }
+
     pub fn mark_all_chats_read(&mut self, cx: &mut Context<Self>) {
         let unread: Vec<String> = self
             .sidebar
@@ -1303,6 +1393,69 @@ impl AppState {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.mode.read_only {
+            self.raise_notice(app_base::ui_locale::tr("state.read_only.chat"), None, cx);
+            return;
+        }
+        if self.engine.is_none()
+            && !self.mode.demo
+            && let Some(session) = self.personal_session.clone()
+        {
+            self.chat_section_generation = self.chat_section_generation.wrapping_add(1);
+            let generation = self.chat_section_generation;
+            self.pending_chat_sections
+                .insert(section, (generation, enabled));
+            let mut updated = self.directory.section_settings;
+            updated.set(section, enabled);
+            self.apply_section_settings(updated, cx);
+            let settings_lock = self.personal_chat_settings_lock.clone();
+            self.run_chat_action(
+                app_base::ui_locale::tr("state.label.chat_list_setting"),
+                async move {
+                    let _guard = settings_lock.lock().await;
+                    let transport = chatsvc::personal::PersonalCookieTransport::new(&session);
+                    chatsvc::UserSettings::for_personal(transport)
+                        .set_chat_section(section, enabled)
+                        .await
+                        .map_err(Into::into)
+                },
+                move |state, cx| {
+                    if state
+                        .pending_chat_sections
+                        .get(&section)
+                        .is_some_and(|(pending_gen, _)| *pending_gen == generation)
+                    {
+                        state.pending_chat_sections.remove(&section);
+                    }
+                    let mut visible = teams_core::stored_section_settings(&state.store)
+                        .unwrap_or(state.directory.section_settings);
+                    for (&pending_section, &(_, pending_enabled)) in &state.pending_chat_sections {
+                        visible.set(pending_section, pending_enabled);
+                    }
+                    state.apply_section_settings(visible, cx);
+                },
+                move |state, cx| {
+                    let mut committed =
+                        teams_core::stored_section_settings(&state.store).unwrap_or_default();
+                    committed.set(section, enabled);
+                    let _ = teams_core::store_section_settings(&state.store, &committed);
+                    if state
+                        .pending_chat_sections
+                        .get(&section)
+                        .is_some_and(|(pending_gen, _)| *pending_gen == generation)
+                    {
+                        state.pending_chat_sections.remove(&section);
+                    }
+                    let mut visible = committed;
+                    for (&pending_section, &(_, pending_enabled)) in &state.pending_chat_sections {
+                        visible.set(pending_section, pending_enabled);
+                    }
+                    state.apply_section_settings(visible, cx);
+                },
+                cx,
+            );
+            return;
+        }
         let Some(engine_or_demo) = self.chat_action_engine(cx) else {
             return;
         };
@@ -1330,21 +1483,85 @@ impl AppState {
     }
 
     pub fn set_skin_tone(&mut self, tone: u8, cx: &mut Context<Self>) {
+        if self.mode.read_only {
+            self.raise_notice(app_base::ui_locale::tr("state.read_only.chat"), None, cx);
+            return;
+        }
+        if self.engine.is_none()
+            && !self.mode.demo
+            && let Some(session) = self.personal_session.clone()
+        {
+            if self.skin_tone_saves_in_flight == 0 || self.confirmed_skin_tone.is_none() {
+                self.confirmed_skin_tone = Some(teams_core::skin_tone(&self.store));
+            }
+            self.skin_tone_save_generation = self.skin_tone_save_generation.wrapping_add(1);
+            self.skin_tone_saves_in_flight += 1;
+            let generation = self.skin_tone_save_generation;
+            let settings_lock = self.personal_chat_settings_lock.clone();
+            let _ = teams_core::store_account_skin_tone(&self.store, tone);
+            self.run_chat_action(
+                app_base::ui_locale::tr("state.label.skin_tone"),
+                async move {
+                    let _guard = settings_lock.lock().await;
+                    let transport = chatsvc::personal::PersonalCookieTransport::new(&session);
+                    chatsvc::UserSettings::for_personal(transport)
+                        .set_skin_tone(tone)
+                        .await
+                        .map_err(Into::into)
+                },
+                move |state, _| {
+                    state.skin_tone_saves_in_flight =
+                        state.skin_tone_saves_in_flight.saturating_sub(1);
+                    if state.skin_tone_save_generation == generation
+                        && let Some(confirmed) = state.confirmed_skin_tone
+                    {
+                        let _ = teams_core::store_account_skin_tone(&state.store, confirmed);
+                    }
+                },
+                move |state, _| {
+                    state.skin_tone_saves_in_flight =
+                        state.skin_tone_saves_in_flight.saturating_sub(1);
+                    state.confirmed_skin_tone = Some(tone);
+                    if state.skin_tone_saves_in_flight == 0 {
+                        let _ = teams_core::store_account_skin_tone(&state.store, tone);
+                    }
+                },
+                cx,
+            );
+            return;
+        }
         let Some(engine_or_demo) = self.chat_action_engine(cx) else {
             return;
         };
-        let previous = teams_core::skin_tone(&self.store);
+        if self.skin_tone_saves_in_flight == 0 || self.confirmed_skin_tone.is_none() {
+            self.confirmed_skin_tone = Some(teams_core::skin_tone(&self.store));
+        }
+        self.skin_tone_save_generation = self.skin_tone_save_generation.wrapping_add(1);
+        let generation = self.skin_tone_save_generation;
         let _ = teams_core::store_account_skin_tone(&self.store, tone);
         let Some(engine) = engine_or_demo else {
+            self.confirmed_skin_tone = Some(tone);
             return;
         };
+        self.skin_tone_saves_in_flight += 1;
         self.run_chat_action(
             app_base::ui_locale::tr("state.label.skin_tone"),
             async move { engine.set_skin_tone(tone).await },
             move |state, _| {
-                let _ = teams_core::store_account_skin_tone(&state.store, previous);
+                state.skin_tone_saves_in_flight = state.skin_tone_saves_in_flight.saturating_sub(1);
+                if state.skin_tone_save_generation == generation
+                    && let Some(confirmed) = state.confirmed_skin_tone
+                {
+                    let _ = teams_core::store_account_skin_tone(&state.store, confirmed);
+                }
             },
-            |_, _| {},
+            move |state, _| {
+                state.skin_tone_saves_in_flight = state.skin_tone_saves_in_flight.saturating_sub(1);
+                state.confirmed_skin_tone = Some(tone);
+                if state.skin_tone_saves_in_flight == 0 {
+                    let _ = teams_core::store_account_skin_tone(&state.store, tone);
+                }
+            },
             cx,
         );
     }
@@ -1370,6 +1587,13 @@ impl AppState {
             .unwrap_or_default()
             .into_iter()
             .collect();
+        self.directory.guests = self
+            .store
+            .guests()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        self.directory.personal_account = self.personal_session.is_some();
         self.reapply_section_changes();
         if let Ok(settings) = teams_core::stored_section_settings(&self.store) {
             self.directory.section_settings = settings;
@@ -2120,6 +2344,7 @@ impl AppState {
                 cx.notify();
             }
             cx.emit(AppEvent::Jump);
+            self.read_kept_unread(selection.conversation_id(), cx);
         } else {
             self.select(selection, cx);
         }
@@ -2569,9 +2794,30 @@ impl AppState {
                             state.follow_personal_status(cx);
                         });
                     }
+                    PersonalLoopEvent::Realtime(RealtimeEvent::Message(message))
+                        if matches!(
+                            message.kind,
+                            chatsvc::EventKind::NewMessage
+                                | chatsvc::EventKind::MessageUpdate
+                                | chatsvc::EventKind::ThreadUpdate
+                        ) =>
+                    {
+                        let _ = this.update(cx, |state, _| {
+                            if let Some(wake) = &state.personal_sync_wake {
+                                wake.notify_one();
+                            }
+                        });
+                    }
                     PersonalLoopEvent::Realtime(RealtimeEvent::Status(status))
                         if status.kind != StatusKind::Connected =>
                     {
+                        if status.kind == StatusKind::MessageLoss {
+                            let _ = this.update(cx, |state, _| {
+                                if let Some(wake) = &state.personal_sync_wake {
+                                    wake.notify_one();
+                                }
+                            });
+                        }
                         log.record(format!(
                             "personal realtime: {:?} {}",
                             status.kind, status.detail
@@ -2925,9 +3171,7 @@ impl AppState {
 
     /// Clears the badge in the store and sends the receipt. True when the sidebar must reload.
     fn read_chat(&mut self, conversation_id: &str, cx: &mut Context<Self>) -> bool {
-        if self.keeps_unread(conversation_id) {
-            self.keep_unread = None;
-        }
+        self.stop_keeping_unread(conversation_id);
         if self.mode.demo {
             let Some(chat) = self
                 .sidebar
@@ -3037,10 +3281,11 @@ impl AppState {
         cx.notify();
         let conversation_id = conversation_id.to_owned();
         let request_id = conversation_id.clone();
+        let reader = engine.clone();
         let done = crate::runtime::spawn(async move {
             tokio::time::timeout(
                 crate::read_receipt::ANSWER_WITHIN,
-                engine.mark_read(&request_id),
+                reader.mark_read(&request_id),
             )
             .await
         });
@@ -3051,6 +3296,10 @@ impl AppState {
                 state
                     .work_read_marks
                     .finish(&conversation_id, sent, std::time::Instant::now());
+                if sent && engine.is_marked_unread(&conversation_id) {
+                    // Another device has marked it after the read.
+                    state.follow_unread_mark(conversation_id.clone(), true);
+                }
                 // Discard stale loads so they cannot restore the unread badge.
                 state.sidebar_load.local_change();
                 state.reload_sidebar_after_sync(cx);
@@ -3213,6 +3462,18 @@ impl AppState {
         cx.emit(AppEvent::ShowConversation);
     }
 
+    /// Throws a started new chat away, open or waiting.
+    pub fn discard_new_chat(&mut self, cx: &mut Context<Self>) {
+        self.new_chat_kept = false;
+        if self.new_chat {
+            self.new_chat_discarded = true;
+            self.close_new_chat(cx);
+        } else {
+            cx.emit(AppEvent::Sidebar);
+            cx.notify();
+        }
+    }
+
     pub fn close_new_chat(&mut self, cx: &mut Context<Self>) {
         if !self.new_chat {
             return;
@@ -3316,6 +3577,7 @@ impl AppState {
                 cx.emit(AppEvent::Sidebar);
                 cx.notify();
             }
+            self.read_kept_unread(selection.conversation_id(), cx);
             return;
         }
         // A jump whose conversation was left before its rows landed must not run on a later visit.
@@ -3323,7 +3585,7 @@ impl AppState {
             .take_if(|jump| jump.selection != selection);
         let conversation_id = selection.conversation_id().to_owned();
         self.selection = Some(selection);
-        self.keep_unread = None;
+        self.stop_keeping_unread(&conversation_id);
         self.forward_selection = None;
         cx.emit(AppEvent::Selection);
         cx.notify();
@@ -3540,6 +3802,7 @@ impl AppState {
         self.sidebar_load.local_change();
         if let Ok(sidebar) = self.store.sidebar() {
             self.sidebar = sidebar;
+            name_general_channels(&mut self.sidebar);
             self.clear_badges_of_read_marks_on_their_way();
             self.apply_bot_titles();
         }
@@ -3559,6 +3822,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.sidebar = loaded.sidebar;
+        name_general_channels(&mut self.sidebar);
         self.clear_badges_of_read_marks_on_their_way();
         self.apply_bot_titles();
         self.calls_list.invalidate();
@@ -3618,6 +3882,10 @@ impl AppState {
                 self.diagnostics
                     .record(format!("connection: {connection:?}"));
                 let came_online = connection == ConnectionState::Online;
+                self.behind |= !matches!(
+                    connection,
+                    ConnectionState::Online | ConnectionState::Connecting
+                );
                 self.connection = connection;
                 if self.connection == ConnectionState::Online {
                     // The account that signed in works: the next refusal may retry SSO off again.
@@ -3687,8 +3955,8 @@ impl AppState {
             BackendEvent::CallPresence(handle) => {
                 self.set_call_presence(handle);
             }
-            BackendEvent::Calendar(events) => {
-                self.apply_calendar(events, cx);
+            BackendEvent::Calendar(load) => {
+                self.apply_agenda_load(load, cx);
                 cx.emit(AppEvent::Calendar(CalendarRequest::AgendaPolled));
             }
             BackendEvent::CalendarNudge(nudge) => self.calendar_nudge = Some(nudge),
@@ -3733,6 +4001,10 @@ impl AppState {
                 self.refresh_own_status(cx);
                 cx.emit(AppEvent::Status);
             }
+            BackendEvent::Core(CoreEvent::ChatUnreadMarkChanged {
+                chat_id,
+                marked_unread,
+            }) => self.follow_unread_mark(chat_id, marked_unread),
             BackendEvent::Core(CoreEvent::SidebarChanged) => self.reload_sidebar_after_sync(cx),
             BackendEvent::Core(CoreEvent::ChannelLayoutChanged { channel_id }) => {
                 self.apply_channel_layout(&channel_id, cx);
@@ -3852,6 +4124,13 @@ impl AppState {
             }
             BackendEvent::Typing(event) => self.apply_typing(event, cx),
             BackendEvent::Live(live) => {
+                // Before the comparison: a second message loss in a row is a new gap.
+                if matches!(
+                    live,
+                    LiveState::Reconnecting | LiveState::Failed | LiveState::MessageLoss
+                ) {
+                    self.fall_behind(cx);
+                }
                 if self.live == live {
                     return;
                 }
@@ -3904,6 +4183,9 @@ impl AppState {
                 }
             }
             BackendEvent::OrgMessage(message) => {
+                if !self.orgs.is_on(&message.org) {
+                    return;
+                }
                 self.org_unread
                     .entry(message.org.id.clone())
                     .or_default()
@@ -3911,7 +4193,12 @@ impl AppState {
                 cx.emit(AppEvent::OrgMessage(message));
                 cx.notify();
             }
-            BackendEvent::Synced { at, full } => {
+            BackendEvent::MayHaveMissed => self.fall_behind(cx),
+            BackendEvent::Synced {
+                at,
+                full,
+                closes_gap,
+            } => {
                 if full
                     && !self.mode.demo
                     && !self.mode.read_only
@@ -3931,12 +4218,20 @@ impl AppState {
                 }
                 let first = self.last_sync.is_none();
                 self.last_sync = Some(at);
+                let down = matches!(self.live, LiveState::Reconnecting | LiveState::Failed);
+                let caught_up = closes_gap && !down && std::mem::take(&mut self.behind);
                 if !first {
+                    if caught_up {
+                        cx.emit(AppEvent::Status);
+                    }
                     return;
                 }
                 self.refresh_saved(cx);
                 self.refresh_reminders(cx);
                 cx.emit(AppEvent::Status);
+            }
+            BackendEvent::MissedUpdates { since, quiet } => {
+                cx.emit(AppEvent::MissedUpdates { since, quiet })
             }
             BackendEvent::SyncProgress(progress) => {
                 if self.sync_progress != progress {
@@ -4023,6 +4318,7 @@ impl AppState {
                 self.relaunch_once(cx, "os sso refused", true, false);
             }
             BackendEvent::PersonalActivity(activity) => self.personal_activity = Some(activity),
+            BackendEvent::PersonalSyncWake(wake) => self.personal_sync_wake = Some(wake),
             BackendEvent::PersonalSession(session) => {
                 let old_session_revoked = self
                     .personal_session
@@ -4046,6 +4342,7 @@ impl AppState {
                 self.start_personal_realtime(session.clone(), cx);
                 self.refresh_own_status(cx);
                 self.follow_personal_status(cx);
+                self.refresh_chat_settings(cx);
                 self.refresh_personal_call_launcher(old_session_revoked, cx);
                 self.resend_outbox(cx);
                 cx.emit(AppEvent::Directory);
@@ -4365,7 +4662,7 @@ fn section_change_failed(
         Ok(Ok(())) => false,
         Ok(Err(_)) => {
             log::warn!("section change failed");
-            crate::diagnostics::record("section change: not saved");
+            log.record("section change: not saved");
             true
         }
         Err(_) => true,
@@ -4442,7 +4739,9 @@ async fn download_personal_image(
     cache: &store::ImageFileCache,
     key: &str,
 ) -> Result<std::path::PathBuf, String> {
-    let (bytes, content_type) = if chatsvc::personal::personal_image_url(key).is_some() {
+    let (bytes, content_type) = if chatsvc::personal::personal_image_url(key).is_some()
+        || chatsvc::personal::personal_content_download_url(key).is_some()
+    {
         let image = chatsvc::personal::download_image(session, key)
             .await
             .map_err(|error| error.to_string())?;
@@ -4486,6 +4785,9 @@ async fn download_personal_image(
         return Err("empty personal image response".to_owned());
     }
     let extension = personal_image_extension(&content_type, &bytes);
+    if extension == "bin" && chatsvc::personal::personal_content_download_url(key).is_some() {
+        return Err("personal image response was not an image".to_owned());
+    }
     cache
         .put(key, &bytes, extension)
         .map_err(|error| error.to_string())
@@ -4573,6 +4875,7 @@ impl AppState {
                 Orgs {
                     active: Some(org.id.clone()),
                     list: vec![org],
+                    ..Default::default()
                 }
             }
             _ => Orgs::default(),
@@ -4617,7 +4920,7 @@ mod tests {
         AppEvent, AppState, Mode, Selection, chat_title, forget_pending_receipt, selection_for,
         selection_title,
     };
-    use crate::backend::{BackendEvent, ConnectionState};
+    use crate::backend::{BackendEvent, ConnectionState, LiveState};
     use crate::data::Person;
     use store::Sidebar;
 
@@ -4935,6 +5238,49 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn what_is_new_is_known_after_a_sync_with_a_working_connection(cx: &mut TestAppContext) {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        let synced = |closes_gap| BackendEvent::Synced {
+            at: Utc::now(),
+            full: false,
+            closes_gap,
+        };
+        let known = |event: BackendEvent, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                app.update(cx, |state, cx| {
+                    state.apply(event, cx);
+                    state.knows_what_is_new()
+                })
+            })
+        };
+        assert!(!known(BackendEvent::Live(LiveState::Connecting), cx));
+        assert!(!known(synced(false), cx), "a read before live updates work");
+        assert!(!known(BackendEvent::Live(LiveState::Live), cx));
+        assert!(known(synced(true), cx));
+        for gap in [
+            BackendEvent::Live(LiveState::Reconnecting),
+            BackendEvent::Live(LiveState::Failed),
+            BackendEvent::Live(LiveState::MessageLoss),
+            BackendEvent::Live(LiveState::MessageLoss),
+            BackendEvent::Connection(ConnectionState::Failed("no network".into())),
+            BackendEvent::MayHaveMissed,
+        ] {
+            assert!(!known(gap, cx));
+            assert!(!known(synced(false), cx), "a read from before the gap");
+            assert!(!known(BackendEvent::Live(LiveState::Connecting), cx));
+            assert!(!known(synced(false), cx), "a read while it connects");
+            assert!(!known(BackendEvent::Live(LiveState::Live), cx));
+            assert!(known(synced(true), cx));
+        }
+        assert!(!known(BackendEvent::Live(LiveState::Reconnecting), cx));
+        assert!(
+            !known(synced(true), cx),
+            "it broke off right after the read"
+        );
+    }
+
     fn chat(id: &str, title: &str, unread: bool) -> ChatRecord {
         ChatRecord {
             id: id.into(),
@@ -4965,6 +5311,7 @@ mod tests {
         Sidebar {
             chats: vec![chat("c1", "First", true), chat("c2", "", false)],
             teams: vec![SidebarTeam {
+                access: Default::default(),
                 rights: Default::default(),
                 team: TeamRecord {
                     id: "t".into(),
@@ -5568,6 +5915,109 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_open_chat_marked_unread_on_another_device_stays_unread_until_it_is_read(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store
+            .upsert_chats(&[chat("open", "First", true), chat("other", "Second", true)])
+            .unwrap();
+        let mode = Mode {
+            demo: true,
+            ..Mode::default()
+        };
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), mode)));
+        let is_unread = |id: &str| store.chat(id).unwrap().unwrap().unread;
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.reload_sidebar(cx);
+                state.selection = Some(Selection::Chat("open".into()));
+                let change_mark =
+                    |state: &mut AppState, chat_id: &str, marked_unread, cx: &mut _| {
+                        let change = CoreEvent::ChatUnreadMarkChanged {
+                            chat_id: chat_id.to_owned(),
+                            marked_unread,
+                        };
+                        state.apply(BackendEvent::Core(change), cx);
+                    };
+                change_mark(state, "open", true, cx);
+                change_mark(state, "other", true, cx);
+                assert!(state.keeps_unread("open"));
+                // It can be open in a window of its own.
+                assert!(state.keeps_unread("other"));
+
+                // The list can show it as read before the mark is stored.
+                state.sidebar.chats[0].unread = false;
+                state.reload_sidebar(cx);
+                change_mark(state, "other", false, cx);
+                assert!(!state.keeps_unread("other"));
+                assert!(state.keeps_unread("open"));
+                change_mark(state, "open", false, cx);
+                assert!(!state.keeps_unread("open"));
+
+                change_mark(state, "open", true, cx);
+                state.select(Selection::Chat("open".into()), cx);
+                assert!(!state.keeps_unread("open"));
+                assert!(!is_unread("open"));
+                assert!(is_unread("other"));
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_request_marked_unread_is_not_read_before_it_is_accepted(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let mut asked = chat("asked", "First", true);
+        asked.request = Some(true);
+        store.upsert_chats(&[asked]).unwrap();
+        let mode = Mode {
+            demo: true,
+            ..Mode::default()
+        };
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), mode)));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.reload_sidebar(cx);
+                state.selection = Some(Selection::Chat("asked".into()));
+                state.follow_unread_mark("asked".into(), true);
+                state.select(Selection::Chat("asked".into()), cx);
+            })
+        });
+        assert!(store.chat("asked").unwrap().unwrap().unread);
+
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.follow_unread_mark("asked".into(), true);
+                state.accept_chat("asked", Some("mara"), cx);
+                assert!(!state.keeps_unread("asked"));
+            })
+        });
+        assert!(!store.chat("asked").unwrap().unwrap().unread);
+    }
+
+    #[gpui_kit::test]
+    fn a_request_keeps_its_mark_until_teams_has_accepted_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let mut asked = chat("asked", "First", true);
+        asked.request = Some(true);
+        store.upsert_chats(&[asked]).unwrap();
+        let engine = super::test_engine(store.clone());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.engine = Some(engine);
+                state.reload_sidebar(cx);
+                state.follow_unread_mark("asked".into(), true);
+                state.accept_chat("asked", Some("mara"), cx);
+                assert!(state.keeps_unread("asked"));
+            })
+        });
+    }
+
+    #[gpui_kit::test]
     fn the_badge_goes_while_the_read_mark_is_on_its_way_and_returns_when_it_fails(
         cx: &mut TestAppContext,
     ) {
@@ -5614,6 +6064,12 @@ mod tests {
             })
         });
         assert_eq!(badges(cx), (false, false));
+        cx.update(|cx| {
+            app.update(cx, |state, _| {
+                state.follow_unread_mark("c1".into(), true);
+                assert!(!state.keeps_unread("c1"), "the read removes the mark");
+            })
+        });
         assert!(store.chat("c1").unwrap().unwrap().unread);
         assert!(store.channel("channel").unwrap().unwrap().unread);
 

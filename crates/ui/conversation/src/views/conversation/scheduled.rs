@@ -247,8 +247,15 @@ impl ConversationView {
             cx.notify();
             return;
         }
+        if outgoing.exceeds_message_size_limit() {
+            self.notice = Some(crate::i18n::tr("conversation.notice.message_too_large"));
+            composer.update(cx, |composer, cx| composer.fail_schedule(cx));
+            cx.notify();
+            return;
+        }
         let html = scheduled_html(&outgoing);
         let images = outgoing.extras().images;
+        let to_edit = outgoing.files_to_edit();
         let mentions = outgoing.mentions;
         let replies = outgoing.replies;
         let files: Vec<teams_core::FileReference> = (outgoing.files.into_iter())
@@ -290,8 +297,16 @@ impl ConversationView {
                 )
                 .await
         });
+        let app = self.app.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = receiver.await;
+            if let Ok(Ok((_, recovered))) = &result {
+                let chat = recovered
+                    .as_ref()
+                    .map_or(&conversation_id, |chat| &chat.conversation_id)
+                    .clone();
+                app.update(cx, |state, cx| state.give_edit_access(chat, to_edit, cx));
+            }
             this.update_in(cx, |this, window, cx| match result {
                 Ok(Ok((draft, recovered))) => {
                     this.app
@@ -401,6 +416,16 @@ impl ConversationView {
         if !changeable {
             self.restore_unsent(
                 &crate::i18n::tr("conversation.notice.scheduled_edit_lost"),
+                &outgoing,
+                None,
+                window,
+                cx,
+            );
+            return;
+        }
+        if outgoing.exceeds_message_size_limit() {
+            self.restore_unsent(
+                &crate::i18n::tr("conversation.notice.message_too_large"),
                 &outgoing,
                 None,
                 window,

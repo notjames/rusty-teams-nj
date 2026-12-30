@@ -35,7 +35,8 @@ use super::report::{
 use super::ring::{MissedCall, RingOutcome};
 use super::summary::ShareTarget;
 use super::target::{
-    CallPlan, has_group_room, is_echo_chat, is_organizer, organized_by, plan_for_chat, same_user_id,
+    CallPlan, has_group_room, is_echo_chat, is_organizer, organized_by, plan_for_chat,
+    same_user_id, too_big_to_ring, too_big_to_ring_text,
 };
 use crate::app_state::{AppEvent, AppState, CaptionLine, Selection, chat_title, selection_for};
 use crate::demo::{JONAS_ID, LEA_ID, MARA_ID, PRIYA_ID, TOBIAS_ID};
@@ -384,17 +385,29 @@ impl AppState {
     }
 
     pub fn start_chat_call(&mut self, conversation_id: &str, cx: &mut Context<Self>) {
-        self.start_chat_call_with(conversation_id, false, cx);
+        self.ring_chat_call(conversation_id, false, cx);
     }
 
+    /// In a group chat this is "Meet now".
     pub fn start_chat_video_call(&mut self, conversation_id: &str, cx: &mut Context<Self>) {
-        self.start_chat_call_with(conversation_id, true, cx);
+        self.start_chat_call_with(conversation_id, true, true, cx);
+    }
+
+    /// Rings everyone in the chat, also in a group and with video.
+    pub fn ring_chat_call(
+        &mut self,
+        conversation_id: &str,
+        with_video: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_chat_call_with(conversation_id, with_video, false, cx);
     }
 
     fn start_chat_call_with(
         &mut self,
         conversation_id: &str,
         with_video: bool,
+        room_in_group: bool,
         cx: &mut Context<Self>,
     ) {
         if let Some(call) = &self.call {
@@ -431,8 +444,12 @@ impl AppState {
         }
         // The group's Meet now button (the video start) opens the chat's room: it rings nobody
         // and follows the camera choice saved from the prejoin (off by default), like every
-        // other join. "Audio call" from the same menu still rings the members.
-        let room = with_video && chat.is_some_and(has_group_room);
+        // other join. The calls from the menu beside it ring the members.
+        let room = room_in_group && chat.is_some_and(has_group_room);
+        if !room && chat.is_some_and(too_big_to_ring) {
+            self.raise_notice(too_big_to_ring_text(), None, cx);
+            return;
+        }
         let with_video = if room {
             self.join_options.camera_on
         } else {
@@ -872,6 +889,7 @@ impl AppState {
                         }
                         state.check_meeting_timer_chime(now_ms, cx);
                         state.check_alone_in_meeting(now, cx);
+                        state.check_meeting_alerts(now, cx);
                         let layout_changed = state.tick_call_layout(cx);
                         if let Some(call) = state.call.as_ref() {
                             let snapshot = call_tick_snapshot(call, now, now_ms);
@@ -1029,6 +1047,13 @@ impl AppState {
                 CallMedia::changed(&media, cx);
                 return;
             }
+            CallUpdate::LanguageDetected {
+                ref detection,
+                transcript_is_mine,
+            } => {
+                self.note_heard_language(detection, transcript_is_mine, cx);
+                return;
+            }
             CallUpdate::Stats { .. } => return,
             CallUpdate::Levels { local, remote } => {
                 let rings = |model: &CallModel| (model.local_speaking, model.remote_speaking);
@@ -1099,7 +1124,9 @@ impl AppState {
                 return;
             }
             CallUpdate::MeetingOptions(result) => {
-                if let Some(dialog) = call.options_dialog.as_mut() {
+                let result = result.map(|options| self.with_option_names(options));
+                let dialog = (self.call.as_mut()).and_then(|call| call.options_dialog.as_mut());
+                if let Some(dialog) = dialog {
                     dialog.loaded(result);
                 }
                 cx.notify();
@@ -1153,7 +1180,35 @@ impl AppState {
         .then(|| call.model.share_thumbnails.clone());
         let app_icons = matches!(update, CallUpdate::ShareApps(_))
             .then(|| std::mem::take(&mut call.model.share_apps));
+        let turned_off = [calling::Modality::Mic, calling::Modality::Camera]
+            .map(|modality| (modality, call.model.turned_off_for_me(modality)));
+        let labelled = matches!(
+            &update,
+            CallUpdate::Capability(capability) if capability.sensitivity_label.is_some()
+        );
+        let label_before = call.model.capability.sensitivity_label;
         call.model.apply(update);
+        let relabelled = (call.model.capability.sensitivity_label)
+            .filter(|label| label_before.is_some_and(|before| before != *label));
+        let turned: Vec<(calling::Modality, bool)> = turned_off
+            .into_iter()
+            .map(|(modality, before)| (modality, before, call.model.turned_off_for_me(modality)))
+            .filter(|(_, before, now)| before != now)
+            .map(|(modality, _, now)| (modality, now))
+            .collect();
+        for (modality, off) in turned {
+            self.attendee_modality_turned(modality, off, cx);
+        }
+        if labelled {
+            self.load_sensitivity_labels(cx);
+        }
+        if let Some(label) = relabelled.and_then(|id| self.sensitivity_labels.get(id)) {
+            let text = tr_with("calls.view.label_changed", &[("label", &label.name)]);
+            self.raise_notice(text, None, cx);
+        }
+        let Some(call) = self.call.as_mut().filter(|call| call.id == call_id) else {
+            return;
+        };
         for image in app_icons
             .into_iter()
             .flatten()
@@ -1365,6 +1420,45 @@ impl AppState {
                 }
             }
         }
+    }
+
+    fn attendee_modality_turned(
+        &mut self,
+        modality: calling::Modality,
+        off: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use calling::Modality::{Camera, Mic};
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        let stop = match modality {
+            Mic if off && !call.model.muted => Some(CallCommand::Mute(MuteCommand::Mute)),
+            Camera if off && call.model.camera_on => Some(CallCommand::SetCamera(false)),
+            _ => None,
+        };
+        let (title, detail) = match (modality, off) {
+            (Mic, true) => ("calls.notice.mic_turned_off", "calls.notice.cannot_unmute"),
+            (Mic, false) => ("calls.notice.mic_turned_on", "calls.notice.unmute_to_speak"),
+            (Camera, true) => (
+                "calls.notice.camera_turned_off",
+                "calls.notice.cannot_share_video",
+            ),
+            (Camera, false) => ("calls.notice.camera_turned_on", ""),
+        };
+        let text = if detail.is_empty() {
+            app_base::ui_locale::tr(title)
+        } else {
+            format!(
+                "{} {}",
+                app_base::ui_locale::tr(title),
+                app_base::ui_locale::tr(detail)
+            )
+        };
+        if let Some(command) = stop {
+            self.send_call_command(command);
+        }
+        self.raise_notice(text, None, cx);
     }
 
     pub fn toggle_call_mute(&mut self, _cx: &mut Context<Self>) {
@@ -1640,6 +1734,10 @@ impl AppState {
         }
         self.play_at(level);
         cx.notify();
+    }
+
+    pub fn toggle_call_speaker(&mut self, cx: &mut Context<Self>) {
+        self.set_call_speaker(self.call_speaker().toggled(), cx);
     }
 
     pub(super) fn play_at(&mut self, level: SpeakerLevel) {
@@ -1970,6 +2068,11 @@ impl AppState {
         })
     }
 
+    /// `None` for the default yellow, as Teams sends it.
+    fn chosen_skin_tone(&self) -> Option<u8> {
+        Some(teams_core::skin_tone(&self.store)).filter(|tone| *tone > 0)
+    }
+
     pub fn toggle_call_hand(&mut self, cx: &mut Context<Self>) {
         let Some(call) = self
             .call
@@ -1980,7 +2083,11 @@ impl AppState {
         };
         let raised = call.model.own_hand.is_none();
         call.model.own_hand = raised.then_some(u64::MAX);
-        self.send_call_command(CallCommand::SetHand(raised));
+        self.send_call_command(if raised {
+            CallCommand::RaiseHand(self.chosen_skin_tone())
+        } else {
+            CallCommand::LowerOwnHand
+        });
         if raised {
             self.raise_notice(tr("calls.notice.hand_raised"), None, cx);
         }
@@ -2020,7 +2127,8 @@ impl AppState {
             call.model
                 .note_reaction(own_mri, reaction.clone(), Instant::now());
         }
-        self.send_call_command(CallCommand::SendReaction(reaction));
+        let skin_tone = self.chosen_skin_tone();
+        self.send_call_command(CallCommand::SendReaction(reaction, skin_tone));
         cx.emit(AppEvent::Call);
         cx.notify();
     }
@@ -3259,7 +3367,7 @@ mod tests {
     use crate::call::background::{BackgroundLibrary, BackgroundPick};
     use crate::call::demo::demo_ring;
     use crate::call::features::room_closed_move;
-    use crate::call::model::BreakoutState;
+    use crate::call::model::{BreakoutState, CallKind};
     use crate::call::{CaptionPosition, CaptionSize, RecordAction, SpeakerLevel, ViewSettings};
     use crate::data::Person;
     use chatsvc::sounds::CallTone;
@@ -3609,7 +3717,7 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |state, cx| {
                 state.set_call_speaker(SpeakerLevel::at(40), cx);
-                state.set_call_speaker(state.call_speaker().toggled(), cx);
+                state.toggle_call_speaker(cx);
             })
         });
         for heard in [40, 0] {
@@ -4079,10 +4187,13 @@ mod tests {
                 state.lower_all_call_hands(cx);
             })
         });
-        assert_eq!(control.try_recv_command(), Some(CallCommand::SetHand(true)));
         assert_eq!(
             control.try_recv_command(),
-            Some(CallCommand::SendReaction(Reaction::Heart))
+            Some(CallCommand::RaiseHand(None))
+        );
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::SendReaction(Reaction::Heart, None))
         );
         assert_eq!(control.try_recv_command(), None);
         let (organizer, mut organizer_control) = app_with_commands(cx, live_meeting(true), None);
@@ -4638,6 +4749,77 @@ mod tests {
             Some(CallCommand::SetCaptionLanguage("de-DE".into()))
         );
         assert_eq!(control.try_recv_command(), None);
+    }
+
+    fn hear(
+        app: &Entity<AppState>,
+        cx: &mut TestAppContext,
+        detected: &str,
+        transcript_is_mine: bool,
+    ) -> Option<&'static str> {
+        let update = CallUpdate::LanguageDetected {
+            detection: calling::LanguageDetection {
+                detected: detected.into(),
+                current: "fr-fr".into(),
+            },
+            transcript_is_mine,
+        };
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.apply_call_update(7, update, cx);
+                state.call.as_ref().unwrap().model.heard_language
+            })
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_transcript_in_the_wrong_language_is_told_to_who_can_change_it(cx: &mut TestAppContext) {
+        let _locale = app_base::ui_locale::locale_test_lock();
+        let (app, mut control) = app_with_commands(cx, live_meeting(false), None);
+        assert_eq!(hear(&app, cx, "en", true), None, "nothing is transcribed");
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.apply_call_update(7, CallUpdate::Transcribing(true), cx);
+                state.choose_call_caption_language("pt-PT", cx);
+            })
+        });
+        let speak = |cx: &mut TestAppContext, tag: &str| {
+            let update = CallUpdate::SpokenLanguage(tag.into());
+            cx.update(|cx| {
+                app.update(cx, |state, cx| {
+                    state.apply_call_update(7, update, cx);
+                    state.call.as_ref().unwrap().model.heard_language
+                })
+            })
+        };
+        assert_eq!(hear(&app, cx, "pt", true), None, "sent before the change");
+        speak(cx, "fr-fr");
+        assert_eq!(
+            hear(&app, cx, "pt", false),
+            None,
+            "somebody else started it"
+        );
+        assert_eq!(
+            hear(&app, cx, "de", true),
+            None,
+            "not a language of this user"
+        );
+        assert_eq!(hear(&app, cx, "pt", true), Some("pt-PT"));
+        assert_eq!(hear(&app, cx, "fr", true), None, "the language fits again");
+        assert_eq!(hear(&app, cx, "pt", true), Some("pt-PT"));
+        assert_eq!(speak(cx, "pt-br"), None, "somebody else changed it");
+        speak(cx, "fr-fr");
+        assert_eq!(hear(&app, cx, "pt", true), Some("pt-PT"));
+        let left = cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.choose_call_caption_language("pt-PT", cx);
+                state.call.as_ref().unwrap().model.heard_language
+            })
+        });
+        assert_eq!(left, None);
+        while let Some(command) = control.try_recv_command() {
+            assert_eq!(command, CallCommand::SetCaptionLanguage("pt-PT".into()));
+        }
     }
 
     #[gpui_kit::test]
@@ -5807,6 +5989,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_group_video_call_rings_everyone(cx: &mut TestAppContext) {
+        let group = "19:group@thread.v2";
+        let app = app_with_group(cx, group);
+        let (handle, _control) = call_channel();
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.next_demo_call = Some(handle);
+                state.ring_chat_call(group, true, cx);
+                let call = state.call.as_ref().expect("the call");
+                assert!(!call.model.group_room);
+                assert_eq!(call.model.tiles.len(), 2, "Bea and Cy are called");
+            })
+        });
+    }
+
+    #[gpui_kit::test]
     fn rejoining_a_dropped_group_room_rings_nobody(cx: &mut TestAppContext) {
         let group = "19:group@thread.v2";
         let app = app_with_group(cx, group);
@@ -5961,6 +6159,11 @@ mod tests {
             assert_eq!(state.meeting_banner(), Some((None, "Standup".into())));
             state.live_meetings.clear();
             assert_eq!(state.meeting_banner(), Some((None, "Standup".into())));
+            // A call between two people has no meeting, and its window can be out of sight too.
+            let call = state.call.as_mut().unwrap();
+            call.model.kind = CallKind::Direct;
+            call.meeting_target = None;
+            assert_eq!(state.meeting_banner(), Some((None, "Standup".into())));
         });
     }
 
@@ -5971,6 +6174,7 @@ mod tests {
             app.update(cx, |state, cx| {
                 state.mode.demo = true;
                 state.sidebar.teams.push(store::SidebarTeam {
+                    access: Default::default(),
                     team: store::TeamRecord {
                         id: "team".into(),
                         name: "Design".into(),

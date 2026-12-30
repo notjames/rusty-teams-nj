@@ -419,22 +419,5 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
                 })
             }),
         )
-        .child(
-            toggle_row(
-                "settings-read-receipts",
-                tr("settings.chats.read_receipts"),
-                tr("settings.chats.read_receipts_detail"),
-                theme::text_muted(),
-                settings.read_receipts,
-            )
-            .on_click(move |_, _, cx| {
-                receipts_app.update(cx, |state, cx| {
-                    state.save_chat_setting(
-                        ChatSettingChange::ReadReceipts(!settings.read_receipts),
-                        cx,
-                    )
-                })
-            }),
-        )
         .child(status_icons_row(app, state.status_icons))
 }

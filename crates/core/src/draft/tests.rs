@@ -142,6 +142,15 @@ fn mark(range: Range<usize>, kind: MarkKind) -> Mark {
 }
 
 #[test]
+fn one_tilde_on_each_side_strikes_the_text_through() {
+    let draft = typed_draft("old ~price~ and ~~gone~~, but ~/bin and ~/lib");
+    assert_eq!(draft.text(), "old price and gone, but ~/bin and ~/lib");
+    let strike = |range| mark(range, MarkKind::Strike);
+    assert_eq!(draft.marks(), [strike(4..9), strike(14..18)]);
+    assert_eq!(typed_draft("a~b~").text(), "a~b~");
+}
+
+#[test]
 fn typed_markdown_becomes_formatting() {
     let draft = typed_draft("a **bold** and *it* or _it_ ~~gone~~ `code`");
     assert_eq!(draft.text(), "a bold and it or it gone code");
@@ -556,7 +565,11 @@ fn a_closing_fence_on_the_last_line_leaves_the_code_block() {
     assert_eq!(draft.lines(), [LineKind::Code(None), LineKind::Text]);
     assert_eq!(draft.text(), "\u{FFF9}x\n");
     assert_eq!(end, draft.line_ranges()[1].start);
-    assert!(draft.to_html().contains("<code>x</code>"), "{}", draft.to_html());
+    assert!(
+        draft.to_html().contains("<code>x</code>"),
+        "{}",
+        draft.to_html()
+    );
     assert!(!draft.to_html().contains("```"));
 }
 
@@ -930,6 +943,28 @@ fn a_selection_ending_at_the_next_line_start_leaves_that_line_alone() {
     );
     assert!(draft.indent(0..end_of_first, false));
     assert_eq!(draft.lines()[1], LineKind::Text);
+}
+
+#[test]
+fn an_indented_number_starts_a_list_of_its_own() {
+    let mut draft = Draft::from_markdown("1. a\n2. b\n3. c\n4. d");
+    let ranges = draft.line_ranges();
+    assert!(draft.indent(ranges[1].start..ranges[2].end, false));
+    assert_eq!(draft.text(), "1. a\n1. b\n2. c\n2. d");
+    assert!(!draft.to_html().contains("start="));
+}
+
+#[test]
+fn deleting_several_lines_at_once_leaves_a_plain_paragraph() {
+    for markdown in ["# a\nb", "```\na\nb\n```", "1. a\n2. b", "> a\n> b"] {
+        let mut draft = Draft::from_markdown(markdown);
+        draft.apply_edit("", 0, None);
+        assert_eq!(draft.text(), "", "{markdown}");
+        assert_eq!(draft.lines(), [LineKind::Text], "{markdown}");
+    }
+    let mut heading = Draft::from_markdown("# a");
+    heading.apply_edit("", 0, None);
+    assert_eq!(heading.lines(), [LineKind::Heading(1)]);
 }
 
 #[test]

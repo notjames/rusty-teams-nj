@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicBool;
 use chatsvc::compose_copilot::{ComposeCopilot, ComposeRewrite};
 use chatsvc::copilot::{Copilot, CopilotAsk};
 use chatsvc::pins::{TagChange, TagMember, TagOutcome, TagPolicy, TeamTags};
+use chatsvc::policy_case::{PolicyCase, PolicyDecision};
 use chatsvc::sound_settings::{SoundSettings, SoundSettingsClient};
 use chatsvc::substrate_search::{
     QueryRequest, QueryResults, SearchIdentity, SearchSession, SubstrateSearch, Suggestions,
@@ -14,21 +15,23 @@ use chatsvc::{
     DesktopNotifications, PinnedApp, UserSettings, parse_app_consumption_horizon,
 };
 use chatsvc::{
-    BotProfile, BotProfiles, CallLogEntry, CardActions, ChatApp, ChatPinbar, ConversationRef,
-    ConversationState, Conversations, DraftList, EditChanges, ForcedAvailability, ForwardResult,
-    Gif, Gifs, HistoryShare, InvokeRequest, InvokeResponse, Language, LanguageSettings,
-    LanguageSettingsClient, LinkInfo, MemberHorizon, MessageEmotions, MessageLanguage,
-    MessageLinks, MessageReminder, MessageWindow, Messages, PinnedMessage, Pins, PresenceLookup,
-    PresenceService, PresenceStatus, Receipts, RecordingPolicy, ReminderChange, SavedMessage,
-    ScheduledDraft, ScheduledDrafts, StatusNote, ThreadActivity, ThreadMembers, TranslateRequest,
-    Translation, TranslationTrigger, Translator, WindowDirection, WorkLocationKind,
+    BotProfile, BotProfiles, CallLogEntry, CardActions, ChatApp, ChatPinbar, ChatRequests,
+    ConversationRef, ConversationState, Conversations, DraftList, EditChanges, ForcedAvailability,
+    ForwardResult, Gif, Gifs, HistoryShare, InvokeRequest, InvokeResponse, Language,
+    LanguageSettings, LanguageSettingsClient, LinkInfo, MemberHorizon, MessageEmotions,
+    MessageLanguage, MessageLinks, MessageReminder, MessageWindow, Messages, PinnedMessage, Pins,
+    PresenceLookup, PresenceService, PresenceStatus, Receipts, RecordingPolicy, ReminderChange,
+    SafeLinksClient, SafeLinksPolicy, SavedMessage, ScheduledDraft, ScheduledDrafts, StatusNote,
+    StorylinePolicy, ThreadActivity, ThreadMembers, TranslateRequest, Translation,
+    TranslationTrigger, Translator, WindowDirection, WorkLocationKind, WorkflowPlace,
+    WorkflowTemplates,
 };
 use chrono::{DateTime, Utc};
 use graph::{
     Channel, Chat, CloudFile, DriveEntry, DriveFolder, DriveItemVersion, FolderDownloadOperation,
-    Graph, IncomingChannel, LibraryFolderManifest, Member, Message, MessageExtras, MessageTarget,
-    OutgoingMention, Photo, Presence, QuickSite, Recipient, ShareLinkScope, ShareLinkType,
-    SharedFile, Tag, Team, UploadDestination, UploadedFile, User,
+    Graph, IncomingChannel, LibraryFolderManifest, LinkAccess, Member, Message, MessageExtras,
+    MessageTarget, OutgoingMention, Photo, Presence, QuickSite, Recipient, ShareLinkScope,
+    ShareLinkType, ShareRole, SharedFile, Tag, Team, UploadDestination, UploadedFile, User,
 };
 
 use crate::error::{Error, Result};
@@ -62,6 +65,10 @@ pub struct DeltaPage {
 pub struct ChatsPage {
     pub items: Vec<Chat>,
     pub next_link: Option<String>,
+    /// What the first row is sorted by: nothing in the list changed later.
+    pub sorted_from: Option<DateTime<Utc>>,
+    /// Nothing on the pages after this one changed later. Only the chat service says so.
+    pub sorted_down_to: Option<DateTime<Utc>>,
 }
 
 #[allow(async_fn_in_trait)]
@@ -237,6 +244,18 @@ pub trait Remote {
         extras: &MessageExtras,
         subject: Option<&str>,
     ) -> Result<()>;
+    /// What the sender may do about a message that a rule stopped; `None` is nothing.
+    async fn policy_case(&self, _target: &MessageTarget) -> Result<Option<PolicyCase>> {
+        Err(Error::Unsupported("the rule of a message"))
+    }
+    async fn decide_policy(
+        &self,
+        _target: &MessageTarget,
+        _case: &PolicyCase,
+        _decision: &PolicyDecision,
+    ) -> Result<()> {
+        Err(Error::Unsupported("the rule of a message"))
+    }
     async fn soft_delete_message(&self, user_id: &str, target: &MessageTarget) -> Result<()>;
     async fn undo_soft_delete_message(&self, user_id: &str, target: &MessageTarget) -> Result<()>;
     /// Open an existing chat or a local draft without creating a server thread.
@@ -298,6 +317,14 @@ pub trait Remote {
 
     async fn channel_member_count(&self, _team_id: &str, _channel_id: &str) -> Result<usize> {
         Err(Error::Unsupported("a channel member count"))
+    }
+
+    async fn team_visibility(&self, _team_id: &str) -> Result<Option<String>> {
+        Err(Error::Unsupported("the visibility of a team"))
+    }
+
+    async fn people_profiles(&self, _user_ids: &[String]) -> Result<Vec<chatsvc::UserProfile>> {
+        Err(Error::Unsupported("profiles of people"))
     }
 
     async fn channel_members(
@@ -499,8 +526,26 @@ pub trait Remote {
         &self,
         _file: &UploadedFile,
         _recipients: &[Recipient],
+        _role: ShareRole,
     ) -> Result<Option<String>> {
         Err(Error::Unsupported("sharing a file"))
+    }
+
+    async fn link_access(
+        &self,
+        _url: &str,
+        _recipients: &[Recipient],
+    ) -> Result<Option<LinkAccess>> {
+        Ok(None)
+    }
+
+    async fn grant_link(
+        &self,
+        _url: &str,
+        _recipients: &[Recipient],
+        _role: ShareRole,
+    ) -> Result<()> {
+        Err(Error::Unsupported("sharing a link"))
     }
 
     async fn recent_files(&self, _top: usize) -> Result<Vec<CloudFile>> {
@@ -733,6 +778,14 @@ pub trait Remote {
         Err(Error::Unsupported("marking activity as read"))
     }
 
+    async fn mark_activity_unread(&self, _message_id: &str) -> Result<()> {
+        Err(Error::Unsupported("marking activity as unread"))
+    }
+
+    async fn remove_activity(&self, _message_id: &str) -> Result<()> {
+        Err(Error::Unsupported("removing activity"))
+    }
+
     async fn mark_all_activity_read(&self, _now_ms: i64) -> Result<()> {
         Err(Error::Unsupported("marking all activity as read"))
     }
@@ -759,6 +812,10 @@ pub trait Remote {
 
     async fn user_apps(&self) -> Result<Vec<ChatApp>> {
         Err(Error::Unsupported("user apps"))
+    }
+
+    async fn workflow_templates(&self, _place: &WorkflowPlace) -> Result<WorkflowTemplates> {
+        Err(Error::Unsupported("workflow templates"))
     }
 
     async fn invoke_card(&self, _invoke: InvokeRequest) -> Result<InvokeResponse> {
@@ -866,12 +923,41 @@ pub trait Remote {
         Err(Error::Unsupported("recording policy"))
     }
 
+    async fn set_priority_contact(&self, _user_id: &str, _priority: bool) -> Result<()> {
+        Err(Error::Unsupported("priority contacts"))
+    }
+
     async fn priority_contacts(&self) -> Result<Vec<String>> {
         Err(Error::Unsupported("priority contacts"))
     }
 
+    async fn accept_chat_person(&self, _user_id: &str) -> Result<()> {
+        Err(Error::Unsupported("accepting a chat"))
+    }
+
+    async fn accept_group_chat(&self, _chat_id: &str, _own_user_id: &str) -> Result<()> {
+        Err(Error::Unsupported("accepting a chat"))
+    }
+
+    async fn set_person_blocked(&self, _user_id: &str, _blocked: bool) -> Result<()> {
+        Err(Error::Unsupported("blocking a person"))
+    }
+
+    /// The MRIs of the blocked people.
+    async fn blocked_people(&self) -> Result<Vec<String>> {
+        Err(Error::Unsupported("blocked contacts"))
+    }
+
+    async fn safe_links_policy(&self) -> Result<SafeLinksPolicy> {
+        Err(Error::Unsupported("safe links policy"))
+    }
+
     async fn allow_priority_messages(&self) -> Result<bool> {
         Err(Error::Unsupported("messaging policy"))
+    }
+
+    async fn storyline_policy(&self) -> Result<StorylinePolicy> {
+        Err(Error::Unsupported("storyline policy"))
     }
 
     async fn allow_paste_internet_image(&self) -> Result<bool> {
@@ -1443,6 +1529,28 @@ impl Remote for Graph {
         }
     }
 
+    async fn policy_case(&self, target: &MessageTarget) -> Result<Option<PolicyCase>> {
+        let Some(conversation) = chatsvc_conversation(target) else {
+            return Ok(None);
+        };
+        Ok(Messages::new(self.session())
+            .policy_case(&conversation, target.message_id())
+            .await?)
+    }
+
+    async fn decide_policy(
+        &self,
+        target: &MessageTarget,
+        case: &PolicyCase,
+        decision: &PolicyDecision,
+    ) -> Result<()> {
+        let conversation =
+            chatsvc_conversation(target).ok_or(Error::Unsupported("the rule of a message here"))?;
+        Ok(Messages::new(self.session())
+            .decide_policy(&conversation, target.message_id(), case, decision)
+            .await?)
+    }
+
     async fn soft_delete_message(&self, user_id: &str, target: &MessageTarget) -> Result<()> {
         match chatsvc_conversation(target) {
             Some(conversation) => Ok(Messages::new(self.session())
@@ -1598,6 +1706,16 @@ impl Remote for Graph {
 
     async fn channel_member_count(&self, team_id: &str, channel_id: &str) -> Result<usize> {
         Ok(Graph::channel_member_count(self, team_id, channel_id).await?)
+    }
+
+    async fn team_visibility(&self, team_id: &str) -> Result<Option<String>> {
+        Ok(Graph::team_visibility(self, team_id).await?)
+    }
+
+    async fn people_profiles(&self, user_ids: &[String]) -> Result<Vec<chatsvc::UserProfile>> {
+        Ok(chatsvc::UserProfiles::new(self.session())
+            .fetch(user_ids)
+            .await?)
     }
 
     async fn channel_members(&self, team_id: &str, channel_id: &str) -> Result<Vec<graph::Member>> {
@@ -1825,8 +1943,17 @@ impl Remote for Graph {
         &self,
         file: &UploadedFile,
         recipients: &[Recipient],
+        role: ShareRole,
     ) -> Result<Option<String>> {
-        Ok(Graph::share_item(self, file, recipients).await?)
+        Ok(Graph::share_item(self, file, recipients, role).await?)
+    }
+
+    async fn link_access(&self, url: &str, recipients: &[Recipient]) -> Result<Option<LinkAccess>> {
+        Ok(Graph::link_access(self, url, recipients).await?)
+    }
+
+    async fn grant_link(&self, url: &str, recipients: &[Recipient], role: ShareRole) -> Result<()> {
+        Ok(Graph::grant_link(self, url, recipients, role).await?)
     }
 
     async fn recent_files(&self, top: usize) -> Result<Vec<CloudFile>> {
@@ -2137,6 +2264,16 @@ impl Remote for Graph {
             .await?)
     }
 
+    async fn mark_activity_unread(&self, message_id: &str) -> Result<()> {
+        Ok(ActivityFeed::new(self.session())
+            .mark_unread(message_id)
+            .await?)
+    }
+
+    async fn remove_activity(&self, message_id: &str) -> Result<()> {
+        Ok(ActivityFeed::new(self.session()).remove(message_id).await?)
+    }
+
     async fn mark_all_activity_read(&self, now_ms: i64) -> Result<()> {
         Ok(ActivityFeed::new(self.session())
             .mark_all_read(now_ms)
@@ -2172,6 +2309,12 @@ impl Remote for Graph {
 
     async fn user_apps(&self) -> Result<Vec<ChatApp>> {
         Ok(CardActions::new(self.session()).user_apps().await?)
+    }
+
+    async fn workflow_templates(&self, place: &WorkflowPlace) -> Result<WorkflowTemplates> {
+        Ok(chatsvc::Workflows::new(self.session())
+            .templates(place)
+            .await?)
     }
 
     async fn invoke_card(&self, invoke: InvokeRequest) -> Result<InvokeResponse> {
@@ -2295,9 +2438,53 @@ impl Remote for Graph {
         Ok(chatsvc::list_priority_contacts(self.session()).await?)
     }
 
+    async fn accept_chat_person(&self, user_id: &str) -> Result<()> {
+        Ok(ChatRequests::new(self.session())
+            .accept_person(user_id)
+            .await?)
+    }
+
+    async fn accept_group_chat(&self, chat_id: &str, own_user_id: &str) -> Result<()> {
+        Ok(ChatRequests::new(self.session())
+            .accept_group(chat_id, own_user_id)
+            .await?)
+    }
+
+    async fn set_person_blocked(&self, user_id: &str, blocked: bool) -> Result<()> {
+        let requests = ChatRequests::new(self.session());
+        if blocked {
+            Ok(requests.block(user_id).await?)
+        } else {
+            Ok(requests.unblock(user_id).await?)
+        }
+    }
+
+    async fn set_priority_contact(&self, user_id: &str, priority: bool) -> Result<()> {
+        Ok(ChatRequests::new(self.session())
+            .set_priority_contact(user_id, priority)
+            .await?)
+    }
+
+    async fn blocked_people(&self) -> Result<Vec<String>> {
+        Ok(ChatRequests::new(self.session()).blocked().await?)
+    }
+
+    async fn safe_links_policy(&self) -> Result<SafeLinksPolicy> {
+        Ok(SafeLinksClient::new(self.session())
+            .await
+            .read_policy()
+            .await?)
+    }
+
     async fn allow_priority_messages(&self) -> Result<bool> {
         Ok(LanguageSettingsClient::new(self.session())
             .read_allow_priority_messages()
+            .await?)
+    }
+
+    async fn storyline_policy(&self) -> Result<StorylinePolicy> {
+        Ok(LanguageSettingsClient::new(self.session())
+            .read_storyline_policy()
             .await?)
     }
 
@@ -2562,6 +2749,8 @@ impl From<graph::Page<Chat>> for ChatsPage {
         ChatsPage {
             items: page.items,
             next_link: page.next_link,
+            sorted_from: None,
+            sorted_down_to: None,
         }
     }
 }
