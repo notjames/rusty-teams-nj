@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -330,7 +330,8 @@ pub struct Focus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptionLine {
     pub id: String,
-    row: usize,
+    /// The row in the transcript. Unlike the id it never repeats.
+    pub row: usize,
     pub speaker: String,
     pub text: String,
     pub at: Instant,
@@ -418,13 +419,18 @@ pub struct CallModel {
     pub own_spotlight: Option<u64>,
     pub organizer: bool,
     pub own_role: Option<MeetingRole>,
+    pub own_limits: AttendeeLimits,
     pub capability: MeetingCapability,
     pub pinned: Option<String>,
-    pub fitted: HashSet<String>,
+    /// The sign language interpreters this account chose, as MRIs.
+    interpreters: Vec<String>,
+    pub fit_choices: HashMap<String, bool>,
     pub captions: CaptionState,
     pub caption_lines: Vec<CaptionLine>,
     pub transcript: Transcript,
     pub caption_language: Option<String>,
+    /// The language heard instead of the one of the transcript, until it is changed or closed.
+    pub heard_language: Option<&'static str>,
     language_pending: bool,
     pub background: BackgroundPick,
     pub video_quality: calling::VideoQuality,
@@ -438,6 +444,9 @@ pub struct CallModel {
     pub consent_required: bool,
     pub hold: HoldState,
     pub health: HealthState,
+    pub end_alert: super::meeting_alerts::EndAlert,
+    pub hand_alert: super::meeting_alerts::HandAlert,
+    pub spotlight_alert: super::meeting_alerts::SpotlightAlert,
     pub whiteboard: Option<ContentShare>,
     pub meeting_timer: Option<MeetingTimerState>,
     pub breakout: Option<BreakoutState>,
@@ -503,13 +512,16 @@ impl CallModel {
             own_spotlight: None,
             organizer: false,
             own_role: None,
+            own_limits: AttendeeLimits::default(),
             capability: MeetingCapability::default(),
             pinned: None,
-            fitted: HashSet::new(),
+            interpreters: Vec::new(),
+            fit_choices: HashMap::new(),
             captions: CaptionState::Off,
             caption_lines: Vec::new(),
             transcript: Transcript::default(),
             caption_language: None,
+            heard_language: None,
             language_pending: false,
             background: BackgroundPick::None,
             video_quality: calling::VideoQuality::default(),
@@ -523,6 +535,9 @@ impl CallModel {
             consent_required: false,
             hold: HoldState::Active,
             health: HealthState::default(),
+            end_alert: Default::default(),
+            hand_alert: Default::default(),
+            spotlight_alert: Default::default(),
             whiteboard: None,
             meeting_timer: None,
             breakout: None,
@@ -725,12 +740,19 @@ impl CallModel {
             CallUpdate::Caption(entry) => self.note_caption(entry, Instant::now()),
             CallUpdate::Recording(on) => self.recording = on,
             CallUpdate::RecordingAudioOnly(audio_only) => self.recording_audio_only = audio_only,
-            CallUpdate::Transcribing(on) => self.transcribing = on,
+            CallUpdate::Transcribing(on) => {
+                self.transcribing = on;
+                if !on {
+                    self.heard_language = None;
+                }
+            }
             CallUpdate::SpokenLanguage(tag) => {
                 if !self.language_pending {
                     self.caption_language = calling::spoken_language(&tag).map(str::to_owned);
                 }
+                self.heard_language = None;
             }
+            CallUpdate::LanguageDetected { .. } => {}
             CallUpdate::RecordingPending(pending) => self.record_pending = pending,
             CallUpdate::CaptureStarted(_) => {}
             CallUpdate::MeetingTenant(tenant) => self.meeting_tenant = Some(tenant),
@@ -825,6 +847,7 @@ impl CallModel {
     pub fn choose_caption_language(&mut self, tag: &str) {
         self.caption_language = Some(tag.to_owned());
         self.language_pending = true;
+        self.heard_language = None;
     }
 
     pub fn take_ready_caption_language(&mut self) -> Option<String> {
@@ -1007,14 +1030,40 @@ impl CallModel {
         self.refresh_layout(Instant::now());
     }
 
+    /// Returns whether they changed.
+    pub fn set_interpreters(&mut self, interpreters: Vec<String>) -> bool {
+        let changed = self.interpreters != interpreters;
+        if changed {
+            self.interpreters = interpreters;
+            self.refresh_layout(Instant::now());
+        }
+        changed
+    }
+
+    /// An interpreter can only be followed while their camera is on.
+    fn is_shown_interpreter(&self, tile: &Tile) -> bool {
+        self.kind != CallKind::Direct
+            && tile.has_video
+            && tile.state == TileState::Present
+            && self.interpreters.contains(&tile.mri)
+    }
+
+    fn shown_interpreter(&self) -> Option<&Tile> {
+        self.visible_tiles()
+            .into_iter()
+            .find(|tile| self.is_shown_interpreter(tile))
+    }
+
     pub fn is_fitted(&self, mri: &str) -> bool {
-        self.fitted.contains(mri)
+        self.fit_choices
+            .get(mri)
+            .copied()
+            .unwrap_or_else(|| self.is_one_to_one())
     }
 
     pub fn toggle_fit(&mut self, mri: &str) {
-        if !self.fitted.remove(mri) {
-            self.fitted.insert(mri.to_owned());
-        }
+        let fitted = !self.is_fitted(mri);
+        self.fit_choices.insert(mri.to_owned(), fitted);
     }
 
     pub fn is_spotlighted(&self, mri: &str) -> bool {
@@ -1040,6 +1089,14 @@ impl CallModel {
                 own: own(pinned),
                 spotlight: self.is_spotlighted(pinned),
                 pinned: true,
+            });
+        }
+        if let Some(interpreter) = self.shown_interpreter() {
+            return Some(Focus {
+                mri: interpreter.mri.clone(),
+                own: false,
+                spotlight: interpreter.spotlight.is_some(),
+                pinned: false,
             });
         }
         let remote = self
@@ -1083,8 +1140,8 @@ impl CallModel {
         if self.pinned.as_deref() == Some(old) {
             self.pinned = Some(new.to_owned());
         }
-        if self.fitted.remove(old) {
-            self.fitted.insert(new.to_owned());
+        if let Some(fitted) = self.fit_choices.remove(old) {
+            self.fit_choices.insert(new.to_owned(), fitted);
         }
         if self.screen_sharer.as_deref() == Some(old) {
             self.screen_sharer = Some(new.to_owned());
@@ -1110,12 +1167,10 @@ impl CallModel {
             .find(|entry| Some(&entry.mri) == self.own_mri.as_ref());
         if let Some(entry) = own_entry {
             self.own_hand = entry.hand.as_ref().map(|hand| hand.rank);
-        }
-        self.own_spotlight =
-            own_entry.and_then(|entry| entry.spotlight.as_ref().map(|spotlight| spotlight.rank));
-        if let Some(entry) = own_entry {
+            self.own_spotlight = entry.spotlight.as_ref().map(|spotlight| spotlight.rank);
             self.organizer = entry.organizer;
             self.own_role = entry.role;
+            self.own_limits = entry.limits.clone();
         }
         let own_mri = self.own_mri.clone();
         for entry in entries
@@ -1215,6 +1270,7 @@ impl CallModel {
             };
             (
                 !self.is_pinned(&tile.mri),
+                !self.is_shown_interpreter(tile),
                 tile.hand.is_none(),
                 tile.hand.unwrap_or(0),
                 state,
@@ -1240,18 +1296,24 @@ impl CallModel {
     }
 
     pub fn effective_layout(&self) -> CallLayout {
-        match self.view.layout {
-            CallLayout::Content if self.has_content() => CallLayout::Content,
-            CallLayout::Content => match self.view.layout_before_content {
-                CallLayout::Content => CallLayout::Gallery,
-                before => before,
-            },
+        let people = match self.view.layout {
+            CallLayout::Content if self.has_content() => return CallLayout::Content,
+            CallLayout::Content => self.view.layout_before_content,
             layout => layout,
+        };
+        // Only this layout has a large tile.
+        match people {
+            CallLayout::Speaker => CallLayout::Speaker,
+            _ if self.shown_interpreter().is_some() => CallLayout::Speaker,
+            _ => CallLayout::Gallery,
         }
     }
 
-    pub(crate) fn is_prioritized(&self, tile: &Tile) -> bool {
-        self.is_pinned(&tile.mri) || tile.spotlight.is_some() || tile.hand.is_some()
+    pub fn is_prioritized(&self, tile: &Tile) -> bool {
+        self.is_pinned(&tile.mri)
+            || self.is_shown_interpreter(tile)
+            || tile.spotlight.is_some()
+            || tile.hand.is_some()
     }
 
     pub fn hidden_for_no_video(&self, tile: &Tile) -> bool {
@@ -1626,7 +1688,7 @@ impl CallModel {
     }
 
     pub fn can_use_camera(&self) -> bool {
-        !self.cameras.is_empty()
+        !self.cameras.is_empty() && !self.turned_off_for_me(calling::Modality::Camera)
     }
 
     /// The camera choice the camera menu ticks: a saved camera that is not
@@ -1693,7 +1755,13 @@ impl CallModel {
     }
 
     pub fn can_unmute(&self) -> bool {
-        !self.listen_only && !self.audio_off
+        !self.listen_only && !self.audio_off && !self.turned_off_for_me(calling::Modality::Mic)
+    }
+
+    /// The organizer does not let this attendee speak or show a picture.
+    pub fn turned_off_for_me(&self, modality: calling::Modality) -> bool {
+        self.own_role == Some(MeetingRole::Attendee)
+            && !calling::modality_allowed(modality, self.capability, &self.own_limits)
     }
 }
 
@@ -1735,6 +1803,10 @@ pub fn ended_notice(reason: &EndReason, elapsed: Option<Duration>, peer_name: &s
         EndReason::Remote(EndKind::Unavailable) => {
             tr_with("calls.model.peer_unavailable", &[("name", peer_name)])
         }
+        EndReason::Remote(EndKind::DeniedFromLobby) => tr("calls.model.denied_from_lobby"),
+        EndReason::Remote(EndKind::LobbyTimedOut) => tr("calls.model.lobby_timed_out"),
+        EndReason::Remote(EndKind::MeetingFull) => tr("calls.model.meeting_full"),
+        EndReason::Remote(EndKind::LobbyFull) => tr("calls.model.lobby_full"),
         EndReason::Remote(_) => ended(),
     }
 }
@@ -2102,6 +2174,26 @@ mod tests {
     }
 
     #[test]
+    fn a_mic_turned_off_for_attendees_blocks_only_attendees() {
+        let mut model = connected_model();
+        model.apply(CallUpdate::Capability(MeetingCapability {
+            attendee_mic_off: true,
+            ..MeetingCapability::default()
+        }));
+        for (role, can_speak) in [
+            (MeetingRole::Organizer, true),
+            (MeetingRole::Presenter, true),
+            (MeetingRole::Attendee, false),
+        ] {
+            model.own_role = Some(role);
+            assert_eq!(model.can_unmute(), can_speak);
+        }
+        assert!(!model.turned_off_for_me(calling::Modality::Camera));
+        model.apply(CallUpdate::Capability(MeetingCapability::default()));
+        assert!(model.can_unmute());
+    }
+
+    #[test]
     fn a_call_without_audio_blocks_unmuting() {
         let mut model = connected_model();
         model.audio_off = true;
@@ -2354,6 +2446,15 @@ mod tests {
     }
 
     #[test]
+    fn the_only_other_picture_is_shown_whole_until_the_user_chooses() {
+        let mut model = CallModel::people("Bea", &[("8:orgid:b".into(), "Bea".into())]);
+        assert!(model.is_one_to_one());
+        assert!(model.is_fitted("8:orgid:b"));
+        model.toggle_fit("8:orgid:b");
+        assert!(!model.is_fitted("8:orgid:b"));
+    }
+
+    #[test]
     fn fit_to_frame_is_per_tile_and_toggles_back_to_fill() {
         let mut model = meeting_with_me();
         assert!(!model.is_fitted("8:orgid:a"));
@@ -2420,6 +2521,34 @@ mod tests {
         model.toggle_pin("8:orgid:p2");
         let focus = model.speaker_focus().unwrap();
         assert_eq!((focus.mri.as_str(), focus.pinned), ("8:orgid:p2", true));
+    }
+
+    #[test]
+    fn a_chosen_interpreter_stays_large_while_their_camera_is_on() {
+        let mut model = meeting_with_me();
+        let roster = |has_video| {
+            CallUpdate::Roster(vec![
+                entry("8:orgid:a", "Ana", false, false),
+                RosterEntry {
+                    has_video,
+                    ..entry("8:orgid:b", "Bo", false, false)
+                },
+            ])
+        };
+        let large = |model: &CallModel| model.focus().map(|focus| focus.mri);
+        model.apply(roster(true));
+        assert_eq!(large(&model), None);
+        assert_eq!(model.effective_layout(), CallLayout::Gallery);
+        assert!(model.set_interpreters(vec!["8:orgid:b".into()]));
+        assert_eq!(model.effective_layout(), CallLayout::Speaker);
+        assert_eq!(large(&model).as_deref(), Some("8:orgid:b"));
+        assert_eq!(model.layout_members()[0].mri, "8:orgid:b");
+        model.toggle_pin("8:orgid:a");
+        assert_eq!(large(&model).as_deref(), Some("8:orgid:a"));
+        model.toggle_pin("8:orgid:a");
+        model.apply(roster(false));
+        assert_eq!(large(&model), None);
+        assert_eq!(model.effective_layout(), CallLayout::Gallery);
     }
 
     #[test]
@@ -2917,6 +3046,18 @@ mod tests {
                 pinned: false
             })
         );
+    }
+
+    #[test]
+    fn a_roster_without_the_own_entry_keeps_the_own_spotlight() {
+        let mut model = meeting_with_me();
+        model.apply(CallUpdate::Roster(vec![spotlit("8:orgid:me", "Me", 1)]));
+        let ana = entry("8:orgid:a", "Ana", false, false);
+        model.apply(CallUpdate::Roster(vec![ana]));
+        assert_eq!(model.own_spotlight, Some(1));
+        let me = entry("8:orgid:me", "Me", false, false);
+        model.apply(CallUpdate::Roster(vec![me]));
+        assert_eq!(model.own_spotlight, None);
     }
 
     #[test]

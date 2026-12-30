@@ -2,10 +2,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
+use calling::timeline::Timeline;
 use calling::video_frame::{VideoHub, VideoKey};
 use calling::video_layout::VideoRouter;
 use calling::video_pattern::{PatternKind, pattern_frame, spawn_pattern};
-use calling::timeline::Timeline;
 use calling::video_receive::{ScreenRecovery, VideoCounters, spawn_video_pump};
 use calling::video_send::LocalSink;
 use calling::{CallUpdate, devices::shared_factory};

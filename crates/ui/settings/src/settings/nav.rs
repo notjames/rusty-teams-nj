@@ -9,8 +9,10 @@ use crate::settings_section::SettingsSection;
 use crate::theme;
 use crate::views::widgets::icon;
 
-pub const TEAMS_GROUP: [SettingsSection; 9] = [
+pub const TEAMS_GROUP: [SettingsSection; 11] = [
     SettingsSection::General,
+    SettingsSection::Accounts,
+    SettingsSection::Privacy,
     SettingsSection::Notifications,
     SettingsSection::Appearance,
     SettingsSection::Files,
@@ -86,6 +88,15 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("install.auto_updates"),
             tr("install.nightly_updates"),
         ],
+        SettingsSection::Accounts => {
+            vec![tr("status_menu.add_account"), tr("status_menu.sign_out")]
+        }
+        SettingsSection::Privacy => vec![
+            tr("settings.privacy.manage_vips"),
+            tr("settings.chats.read_receipts"),
+            tr("settings.privacy.in_reports"),
+            tr("settings.caption.blocked_contacts"),
+        ],
         SettingsSection::Notifications => vec![
             tr("settings.notifications.weekly_pause"),
             tr("settings.notifications.chat_messages"),
@@ -119,6 +130,8 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.appearance.theme"),
             tr("settings.appearance.font"),
             tr("settings.appearance.color_scheme"),
+            tr("settings.appearance.sign_language"),
+            tr("settings.appearance.interpreters"),
         ],
         SettingsSection::Files => vec![
             tr("settings.files.office"),
@@ -131,7 +144,6 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.chats.customize_view"),
             tr("settings.chats.density"),
             tr("settings.chats.channel_posts"),
-            tr("settings.chats.read_receipts"),
             tr("settings.chats.status_icons"),
             tr("settings.chats.message_actions"),
             tr("sidebar.show_message_previews"),
@@ -224,6 +236,8 @@ pub fn first_match(query: &str, agents_available: bool) -> Option<SettingsSectio
 pub fn label(section: SettingsSection) -> String {
     match section {
         SettingsSection::General => tr("settings.nav.general"),
+        SettingsSection::Accounts => tr("settings.nav.accounts"),
+        SettingsSection::Privacy => tr("settings.nav.privacy"),
         SettingsSection::Notifications => tr("settings.nav.notifications"),
         SettingsSection::Appearance => tr("settings.nav.appearance"),
         SettingsSection::Chats => tr("settings.nav.chats"),
@@ -242,6 +256,8 @@ pub fn label(section: SettingsSection) -> String {
 fn icon_name(section: SettingsSection) -> IconName {
     match section {
         SettingsSection::General => IconName::SlidersHorizontal,
+        SettingsSection::Accounts => IconName::Building2,
+        SettingsSection::Privacy => IconName::Shield,
         SettingsSection::Notifications => IconName::Bell,
         SettingsSection::Appearance => IconName::Palette,
         SettingsSection::Chats => IconName::MessageSquare,
@@ -268,6 +284,8 @@ pub fn label_selector(section: SettingsSection) -> String {
 fn element_id(section: SettingsSection) -> &'static str {
     match section {
         SettingsSection::General => "settings-nav-general",
+        SettingsSection::Accounts => "settings-nav-accounts",
+        SettingsSection::Privacy => "settings-nav-privacy",
         SettingsSection::Notifications => "settings-nav-notifications",
         SettingsSection::Appearance => "settings-nav-appearance",
         SettingsSection::Chats => "settings-nav-chats",
@@ -475,7 +493,7 @@ mod tests {
     fn search_finds_sections_by_name_and_by_setting() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        assert!(matches(SettingsSection::Chats, "read receipts"));
+        assert!(matches(SettingsSection::Privacy, "read receipts"));
         assert!(matches(SettingsSection::General, "quitting during a call"));
         assert!(matches(SettingsSection::General, "nightly"));
         assert!(matches(SettingsSection::Devices, "MICRO"));
@@ -567,15 +585,21 @@ mod tests {
                 "settings.appearance.language.title",
                 "settings.appearance.theme",
                 "settings.appearance.color_scheme",
+                "settings.appearance.sign_language",
             ],
             SettingsSection::Files => &[
                 "settings.files.office",
                 "settings.general.ask_where_to_save",
             ],
+            SettingsSection::Privacy => &[
+                "settings.privacy.manage_vips",
+                "settings.chats.read_receipts",
+                "settings.privacy.in_reports",
+                "settings.caption.blocked_contacts",
+            ],
             SettingsSection::Chats => &[
                 "settings.chats.density",
                 "settings.chats.channel_posts",
-                "settings.chats.read_receipts",
                 "settings.chats.status_icons",
                 "settings.chats.message_actions",
                 "sidebar.show_message_previews",
@@ -632,6 +656,13 @@ mod tests {
             "\n",
             include_str!("sign_in_browser_form.rs"),
         );
+        let privacy_source = concat!(
+            include_str!("privacy.rs"),
+            "\n",
+            include_str!("people_list.rs"),
+            "\n",
+            include_str!("blocked_contacts.rs"),
+        );
         let pages = [
             (SettingsSection::General, general_source),
             (
@@ -640,6 +671,7 @@ mod tests {
             ),
             (SettingsSection::Appearance, include_str!("appearance.rs")),
             (SettingsSection::Files, include_str!("files.rs")),
+            (SettingsSection::Privacy, privacy_source),
             (SettingsSection::Chats, include_str!("chats.rs")),
             (SettingsSection::Devices, include_str!("devices.rs")),
             (SettingsSection::Calendar, include_str!("calendar.rs")),

@@ -16,6 +16,7 @@ use super::super::add_people_dialog::{open_add_people, open_add_person};
 use super::super::avatar::{bot_avatar, person_avatar, square_avatar};
 use super::super::new_chat::Pick;
 use super::super::share_contact_dialog::open_share_contact;
+use super::super::suggestions::{SuggestionList, Suggestions as _};
 use super::super::widgets::symbol;
 use crate::card_state::BotIdentity;
 use crate::data::Directory;
@@ -23,6 +24,7 @@ use crate::i18n::tr;
 use crate::runtime;
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::title_bar::TITLE_BAR_HEIGHT;
+use app_ui_kit::spoken::{SpokenControl as _, joined};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, input::InlineToken, v_flex};
 use std::ops::Range;
@@ -219,6 +221,35 @@ fn candidate_key(candidate: &MentionCandidate) -> &str {
         MentionCandidate::Tag { tag_id, .. } => tag_id,
         MentionCandidate::Bot { bot_id, .. } => bot_id,
     }
+}
+
+/// A late answer moves the rows, and an id by position would then belong to someone else. Two apps
+/// can share a bot, so a key that stands twice is counted.
+fn row_ids(candidates: &[MentionCandidate], actions: &[MentionAction]) -> Vec<ElementId> {
+    let people = candidates.iter().map(|one| candidate_key(one).to_owned());
+    let actions = actions.iter().map(|action| format!("{action:?}"));
+    let mut seen = HashMap::new();
+    let ids = people.chain(actions).map(|key| {
+        let earlier = seen.entry(key.clone()).or_insert(0);
+        *earlier += 1;
+        ElementId::Name(format!("mention-row-{key}-{earlier}").into())
+    });
+    ids.collect()
+}
+
+/// What this app puts beside the plain text on the clipboard.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Copied {
+    pub(super) lines: Vec<teams_core::DraftLine>,
+    pub(super) mentions: Vec<CopiedMention>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct CopiedMention {
+    label: String,
+    /// How often the same text stands before it in what was copied.
+    earlier: usize,
+    mention: teams_core::MentionInput,
 }
 
 impl Composer {
@@ -766,6 +797,68 @@ impl Composer {
                     .any(|member| member.user_id.as_deref() == Some(me.user_id.as_str()))
         })
     }
+    /// The mentions that lie completely in the selection.
+    pub(super) fn copied_mentions(&self, selection: Range<usize>, cx: &App) -> Vec<CopiedMention> {
+        let state = self.input.read(cx);
+        let text = self.draft.text();
+        (state.tokens().iter())
+            .filter_map(|span| {
+                let range = span.range();
+                let mention = self.mention_inputs.get(span.token().id().as_ref())?;
+                if range.start < selection.start || range.end > selection.end {
+                    return None;
+                }
+                let label = span.token().text().to_string();
+                let before = text.get(selection.start..range.start)?;
+                Some(CopiedMention {
+                    earlier: before.matches(label.as_str()).count(),
+                    label,
+                    mention: mention.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Makes the names in the pasted text mentions again.
+    pub(super) fn place_copied_mentions(
+        &mut self,
+        pasted: Range<usize>,
+        mentions: Vec<CopiedMention>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for copied in mentions {
+            let text = self.draft.text().get(pasted.clone()).unwrap_or_default();
+            let Some((at, _)) = text.match_indices(&copied.label).nth(copied.earlier) else {
+                continue;
+            };
+            let start = pasted.start + at;
+            let range = start..start + copied.label.len();
+            self.mention_counter += 1;
+            let token_id = format!("mention-{}", self.mention_counter);
+            let mut token = InlineToken::new(token_id.clone(), copied.label);
+            match copied.mention.target {
+                teams_core::MentionTarget::User { .. } => token = token.display_as_text(),
+                teams_core::MentionTarget::Contact { .. } => {
+                    token = token.with_label(copied.mention.text.clone())
+                }
+                _ => {}
+            }
+            let placed = self.input.update(cx, |state, cx| {
+                state
+                    .replace_range_with_token(range, token, window, cx)
+                    .is_ok()
+            });
+            if placed {
+                self.mention_inputs.insert(token_id, copied.mention);
+            }
+        }
+        self.input.update(cx, |state, cx| {
+            state.set_selected_range(pasted.end..pasted.end, cx)
+        });
+        self.refresh_style(cx);
+    }
+
     pub(super) fn accept_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(popup) = self.popup.take() else {
             return;
@@ -940,6 +1033,7 @@ impl Composer {
                 candidate_subtitle(candidate),
             )
         });
+        let ids = row_ids(&popup.candidates, &actions);
         let action_rows = actions.iter().map(|action| {
             let (icon, text) = match action {
                 MentionAction::AddSomeone => ("person_add", "composer.mention.add_someone"),
@@ -947,12 +1041,23 @@ impl Composer {
             };
             (symbol_avatar(icon, 28., 14.), tr(text), String::new())
         });
-        let mut rows: Vec<_> = people
-            .chain(action_rows)
+        let rows: Vec<_> = people.chain(action_rows).collect();
+        let labels: Vec<_> = rows
+            .iter()
+            .map(|(_, name, subtitle)| joined([name.clone(), subtitle.clone()]))
+            .collect();
+        let suggestions = tr("composer.mention.suggestions");
+        let spoken = popup
+            .highlighted
+            .and_then(|index| labels.get(index))
+            .unwrap_or(&suggestions)
+            .clone();
+        let mut rows: Vec<_> = rows
+            .into_iter()
             .enumerate()
             .map(|(index, (avatar, name, subtitle))| {
                 h_flex()
-                    .id(ElementId::Name(format!("mention-row-{index}").into()))
+                    .id(ids[index].clone())
                     .mx(px(6.))
                     .px(px(6.))
                     .h(px(POPUP_ROW_HEIGHT))
@@ -965,6 +1070,11 @@ impl Composer {
                         row.bg(theme::popup_hover())
                     })
                     .hover(|row| row.bg(theme::popup_hover()))
+                    .suggestion_row(
+                        labels[index].clone(),
+                        index,
+                        Some(index) == popup.highlighted,
+                    )
                     .child(avatar)
                     .child(
                         v_flex()
@@ -987,7 +1097,7 @@ impl Composer {
                                 )
                             }),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_press(cx.listener(move |this, _, window, cx| {
                         if let Some(popup) = this.popup.as_mut() {
                             popup.highlighted = Some(index);
                         }
@@ -1004,11 +1114,13 @@ impl Composer {
             .rounded(px(10.))
             .flyout_surface()
             .occlude()
-            .child(
-                div()
-                    .px(px(4.))
-                    .child(label(tr("composer.mention.suggestions"))),
-            )
+            .suggestion_list(SuggestionList {
+                name: suggestions.clone(),
+                count: labels.len(),
+                highlighted: popup.highlighted,
+                spoken,
+            })
+            .child(div().px(px(4.)).child(label(suggestions)))
             .when(!rows.is_empty(), |panel| {
                 panel.child(
                     // `overflow_y_scrollbar` wraps the rows in one child, which

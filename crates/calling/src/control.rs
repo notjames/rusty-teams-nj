@@ -64,7 +64,9 @@ pub enum CallCommand {
     RefreshShareSources,
     /// Lists the screens and windows without capturing them.
     ListShareSources,
-    SetHand(bool),
+    /// With the skin tone the user chose (1 to 5), if any.
+    RaiseHand(Option<u8>),
+    LowerOwnHand,
     LowerHand {
         mri: String,
     },
@@ -121,7 +123,7 @@ pub enum CallCommand {
     SetIncomingVideo(bool),
     SetVideoWants(Vec<VideoWant>),
     SetCameraEffects(CameraEffects),
-    SendReaction(Reaction),
+    SendReaction(Reaction, Option<u8>),
     StartRecording {
         kind: RecordingKind,
         title: String,
@@ -225,6 +227,10 @@ pub enum CallUpdate {
     Transcribing(bool),
     /// The spoken language the recorder works with, for captions and the transcript alike.
     SpokenLanguage(String),
+    LanguageDetected {
+        detection: crate::captions::LanguageDetection,
+        transcript_is_mine: bool,
+    },
     ConsentRequired(bool),
     Hold(HoldState),
     /// Sent after the local hold update, only in response to HoldForSwitch.
@@ -276,7 +282,7 @@ pub struct CallControl {
     pub(crate) preview_camera: Option<crate::camera::CameraBinding>,
     pub(crate) running_camera: Option<crate::running_camera::RunningCamera>,
     /// Set for a join that waits for the click, see `PreparedCall`.
-    pub(crate) clicked: Option<tokio::sync::oneshot::Receiver<crate::call::JoinNow>>,
+    pub(crate) clicked: Option<crate::call::ClickWait>,
     commands: Commands,
     command_sender: UnboundedSender<CallCommand>,
     updates: UnboundedSender<CallUpdate>,

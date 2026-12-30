@@ -18,7 +18,8 @@ use super::super::super::section_icon::section_icon_picture;
 use super::super::super::widgets::{count_badge, icon, menu_icon};
 use super::super::{
     NEW_CHAT_BUTTON_SIZE, NEW_ITEMS_BUTTON_WIDTH, SECTION_HEIGHT, SIDEBAR_SCROLL_DIVIDER,
-    SidebarTab, SidebarView, channel_menu, chat_row_selector, customize_view_item, lists_channels,
+    SidebarTab, SidebarView, TEAMS_SECTION_ID, channel_menu, chat_row_selector,
+    customize_view_item, lists_channels,
 };
 use crate::app_state::{AppState, Selection, chat_title};
 use crate::channel_menu::ChannelMenuItem;
@@ -77,7 +78,7 @@ impl InboxSection {
         }
     }
 
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Self::Favorites => "Favorites",
             Self::Recent => "Recent",
@@ -3537,8 +3538,22 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// Collapses every section and team of the open list.
+    /// Collapses every section and team of the open list, or expands them when all are already collapsed.
     pub fn collapse_list(&mut self, cx: &mut Context<Self>) {
+        if self.all_sections_collapsed(cx) {
+            if self.tab == SidebarTab::Chats {
+                let mut section_ids = self.section_ids.borrow().clone();
+                if lists_channels(self.tab, self.state.read(cx)) {
+                    section_ids.push(TEAMS_SECTION_ID.to_owned());
+                }
+                self.state
+                    .update(cx, |state, cx| state.expand_sections(&section_ids, cx));
+            }
+            if lists_channels(self.tab, self.state.read(cx)) {
+                self.expand_all_teams(cx);
+            }
+            return;
+        }
         if self.tab == SidebarTab::Chats {
             self.inbox.collapsed_unified.extend(SECTION_KEYS);
             let folder_ids: Vec<String> = self
@@ -3719,6 +3734,8 @@ fn channel_menu_icon(item: ChannelMenuItem) -> IconName {
         ChannelMenuItem::CopyLink => IconName::Link,
         ChannelMenuItem::DeleteChannel => IconName::Trash,
         ChannelMenuItem::PopOut => IconName::ExternalLink,
+        ChannelMenuItem::Workflows => IconName::Zap,
+        ChannelMenuItem::LeaveChannel => IconName::LogOut,
     }
 }
 
@@ -3825,6 +3842,10 @@ mod tests {
             picture_url: None,
             picture_known: false,
             threaded: None,
+            request: None,
+            writing: None,
+            marked_unread: false,
+            mark_changed_at: None,
         }
     }
 
@@ -3853,6 +3874,7 @@ mod tests {
             threaded_channel_ids: Vec::new(),
             notifications: HashMap::new(),
             mentions: HashMap::new(),
+            access: HashMap::new(),
         }
     }
 

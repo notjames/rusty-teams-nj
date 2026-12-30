@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use chatsvc::{ChatApp, ConversationRef, ConversationState, TrouterEndpoint};
+use chatsvc::{ChatApp, ConversationRef, ConversationState, TeamPrivacy, TrouterEndpoint};
 use chrono::{DateTime, Duration, Utc};
 use graph::{DriveFolder, Graph, MESSAGE_PAGE_SIZE, Message};
 use store::{
@@ -90,6 +90,9 @@ pub struct SidebarSummary {
     pub teams: usize,
     pub channels: usize,
     pub failed_teams: usize,
+    /// The read marks were read, and with them when channels had their last post. A recent refresh
+    /// reads those of the conversations with the latest activity.
+    pub marks_read: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -172,7 +175,15 @@ pub struct SyncEngine<R: Remote = Graph> {
     /// Group pictures this app just set, by chat id: a chat listing fetched before the change landed
     /// would otherwise put the old picture back.
     pub(crate) set_pictures: Mutex<HashMap<String, (String, std::time::Instant)>>,
+    /// The privacy this app gave a team, and when: Graph answers with the old one for some minutes.
+    pub(crate) set_privacy: Mutex<HashMap<String, (TeamPrivacy, std::time::Instant)>>,
+    /// When a message of each listed chat last changed, by the last listing.
+    pub(crate) chat_changes: Mutex<HashMap<String, DateTime<Utc>>>,
+    /// What the first row of the last listing was sorted by, channels included.
+    pub(crate) listed_up_to: Mutex<Option<DateTime<Utc>>>,
     pub(crate) confirmed_reads: Mutex<crate::confirmed_reads::ConfirmedReads>,
+    /// By chat id: whoever holds the lock is sending a read mark or an unread mark.
+    pub(crate) mark_turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Apart from the chats: their listing is another request and may lag behind chatsvc.
     pub(crate) confirmed_channel_reads: Mutex<crate::confirmed_reads::ConfirmedReads>,
     /// Scheduled messages that "Send now" posted already, by draft id.
@@ -258,8 +269,12 @@ impl<R: Remote> SyncEngine<R> {
             feed_read: Mutex::new(HashSet::new()),
             rc_read_at: Mutex::new(HashMap::new()),
             rc_in_flight: Mutex::new(HashSet::new()),
+            set_privacy: Mutex::new(HashMap::new()),
             set_pictures: Mutex::new(HashMap::new()),
+            chat_changes: Mutex::default(),
+            listed_up_to: Mutex::default(),
             confirmed_reads: Mutex::default(),
+            mark_turns: Mutex::default(),
             confirmed_channel_reads: Mutex::default(),
             posted_scheduled: Mutex::default(),
             images_in_flight: Mutex::new(HashSet::new()),

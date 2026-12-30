@@ -12,8 +12,8 @@ use store::Store;
 
 use super::chat::{
     NativeMember, ORGID_PREFIX, aggregator_members, chat_type, graph_chat,
-    graph_chat_from_aggregator, graph_member, is_team_thread, one_on_one_ids, thread_bots,
-    thread_members,
+    graph_chat_from_aggregator, graph_member, is_team_thread, one_on_one_ids, sorted_by,
+    thread_bots, thread_members,
 };
 use super::message::graph_message;
 use crate::error::{Error, Result};
@@ -140,6 +140,9 @@ impl<'a> NativeChats<'a> {
         Ok(ChatsPage {
             items,
             next_link: page.next_url,
+            sorted_from: page.conversations.first().and_then(sorted_by),
+            // Of all rows: a page can end with channels, or have nothing else.
+            sorted_down_to: page.conversations.last().and_then(sorted_by),
         })
     }
 
@@ -692,6 +695,16 @@ impl NativeCache {
         people.into_iter().collect()
     }
 
+    /// The people whose sign-in name says that they are guests of the organization.
+    pub fn guests(&self) -> Vec<String> {
+        let profiles = self.0.profiles.lock().unwrap();
+        profiles
+            .iter()
+            .filter(|(_, profile)| profile.as_ref().is_some_and(is_guest))
+            .map(|(user_id, _)| user_id.clone())
+            .collect()
+    }
+
     /// What the directory lookups learned about a user, for callers outside the chat path.
     pub fn known_profile(&self, user_id: &str) -> Option<UserProfile> {
         self.0
@@ -712,6 +725,14 @@ impl NativeCache {
         self.known_profile(user_id)
             .and_then(|profile| profile.email)
     }
+}
+
+/// Entra gives a guest account a sign-in name such as `ada_example.com#EXT#@contoso.onmicrosoft.com`.
+fn is_guest(profile: &UserProfile) -> bool {
+    profile
+        .user_principal_name
+        .as_deref()
+        .is_some_and(|name| name.to_ascii_uppercase().contains("#EXT#"))
 }
 
 /// What a lookup refetches after a sync.
@@ -1035,6 +1056,7 @@ mod tests {
             email: None,
             user_principal_name: None,
             job_title: None,
+            location: None,
             department: None,
             tenant_name: Some("Home Corp".into()),
         }]);
@@ -1062,6 +1084,7 @@ mod tests {
             email: None,
             user_principal_name: None,
             job_title: None,
+            location: None,
             department: None,
             tenant_name: None,
         };

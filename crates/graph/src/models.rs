@@ -188,6 +188,18 @@ impl Message {
 pub struct ChatViewpoint {
     pub last_message_read_date_time: Option<DateTime<Utc>>,
     pub is_hidden: Option<bool>,
+    /// Graph does not send this; the chat service does.
+    #[serde(default)]
+    pub bookmark: Option<ReadBookmark>,
+}
+
+/// Teams' "Mark as unread" on a chat, or the trace of one that is gone.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadBookmark {
+    /// `None`: the chat is not marked any more.
+    pub unread_from: Option<DateTime<Utc>>,
+    pub changed_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -198,6 +210,9 @@ pub struct Chat {
     pub chat_type: String,
     pub created_date_time: Option<DateTime<Utc>>,
     pub last_updated_date_time: Option<DateTime<Utc>>,
+    /// When any message last changed, also by an edit or a deletion; only the chat service says so.
+    #[serde(default)]
+    pub last_change_date_time: Option<DateTime<Utc>>,
     #[serde(default)]
     pub members: Vec<Member>,
     /// Agents and bots in the chat, beside the people in `members`. Graph does
@@ -217,6 +232,15 @@ pub struct Chat {
     /// Whether messages have threads here; only the chat service says so.
     #[serde(default)]
     pub threaded: Option<bool>,
+    /// Whether the chat waits for the account to accept or block it; only the chat service says so.
+    #[serde(default)]
+    pub request: Option<bool>,
+    /// The key of the store's `ChatWriting`; only the chat service says so.
+    #[serde(default)]
+    pub writing: Option<String>,
+    /// Who may write in the chat of a meeting also outside it: its organizer.
+    #[serde(default)]
+    pub writes_always: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

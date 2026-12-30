@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use calling::OptionPicks;
+use calling::{LabelChoice, LabelPick, OptionPicks};
 use chatsvc::ical::{TimeZoneChoice, computer_zone_label, time_zone_choices};
 use chatsvc::{CalendarEvent, EventOptions, EventReminder, Repeat, ShowAs};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -18,12 +18,15 @@ use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::label_reason_dialog::ask_label_reason;
 use super::meeting_option_picks::{EditPicks, option_picks_view};
+use super::meeting_options::label_menu;
 use super::meeting_print::MeetingPrint;
 use super::new_chat::{NewChatDraft, NewChatEvent, Pick, email_pick};
 use super::room_field::RoomField;
 use super::scheduler::{DAY_VIEW_WIDTH, FormTimeFields, Scheduler, TimeChanged};
 use super::series_field::SeriesField;
+use super::shortcuts::{MEETING_FORM_CONTEXT, SaveMeeting};
 use super::widgets::{date_field, time_field};
 use crate::app_state::AppState;
 use crate::call::scheduler::{LaneKind, LaneOwner};
@@ -61,6 +64,7 @@ pub const SCHEDULER_TAG: &str = "new-meeting/scheduler";
 pub const TIME_ZONE_TAG: &str = "new-meeting/time-zone";
 pub const RECURRING_TAG: &str = "new-meeting/recurring";
 pub const CATEGORY_TAG: &str = "new-meeting/category";
+pub const SENSITIVITY_TAG: &str = "new-meeting/sensitivity";
 pub const MEETING_OPTIONS_TAG: &str = "new-meeting/meeting-options";
 pub const MEETING_CANCEL_TAG: &str = "meeting-cancel";
 const MEETING_DISCARD_TAG: &str = "meeting-discard";
@@ -79,6 +83,7 @@ struct MeetingForm {
     end_date: Entity<DatePickerState>,
     /// The date the end was last moved along with.
     followed_date: NaiveDate,
+    followed_start: NaiveTime,
     end: Entity<TimeFieldState>,
     room: Entity<RoomField>,
     details: Entity<TextareaState>,
@@ -165,8 +170,17 @@ impl MeetingForm {
             cx.subscribe(&date, |form: &mut Self, _, _: &DatePickerEvent, cx| {
                 form.check_rooms(cx)
             }),
-            cx.subscribe(&start, |form: &mut Self, _, _: &TimeFieldEvent, cx| {
-                form.check_rooms(cx)
+            cx.subscribe_in(
+                &start,
+                window,
+                |form: &mut Self, _, _: &TimeFieldEvent, window, cx| {
+                    form.move_end_time(window, cx);
+                    form.check_rooms(cx)
+                },
+            ),
+            // The Scheduler sets both times itself, and tells it with a notify only.
+            cx.observe(&start, |form: &mut Self, start, cx| {
+                form.followed_start = start.read(cx).time()
             }),
             cx.subscribe(&end, |form: &mut Self, _, _: &TimeFieldEvent, cx| {
                 form.check_rooms(cx)
@@ -191,6 +205,9 @@ impl MeetingForm {
             cx.observe(&room, |_, _, cx| cx.notify()),
             // The categories and the mailbox time zone may load after the form opened.
             cx.observe(&state, |form: &mut Self, _, cx| {
+                if !form.state.read(cx).copilot_available() {
+                    form.meeting_options.facilitator = None;
+                }
                 form.check_rooms(cx);
                 cx.notify();
             }),
@@ -220,6 +237,7 @@ impl MeetingForm {
             start,
             end_date,
             followed_date: start_moment.date(),
+            followed_start: start_moment.time(),
             end,
             room,
             details,
@@ -249,6 +267,86 @@ impl MeetingForm {
         form
     }
 
+    /// The labels of the organization for a new Teams meeting. None for a meeting that exists:
+    /// its options have the label.
+    fn label_choices(&self, cx: &App) -> Vec<LabelChoice> {
+        if self.edit.is_some() || !self.options.teams_meeting {
+            return Vec::new();
+        }
+        let labels = &self.state.read(cx).sensitivity_labels;
+        let choices = labels.for_own_meetings();
+        if choices.is_empty() || labels.policy.mandatory {
+            return choices;
+        }
+        std::iter::once(LabelChoice::default())
+            .chain(choices)
+            .collect()
+    }
+
+    /// The picked label, or the default of the organization.
+    fn label_pick(&self, cx: &App) -> Option<LabelPick> {
+        if self.label_choices(cx).is_empty() {
+            return None;
+        }
+        self.meeting_options.sensitivity_label.clone().or_else(|| {
+            let label = (self.state.read(cx).sensitivity_labels).default_for_own_meetings()?;
+            Some(LabelPick {
+                label,
+                lowering_reason: None,
+                preset: true,
+            })
+        })
+    }
+
+    fn label_missing(&self, cx: &App) -> bool {
+        self.state.read(cx).sensitivity_labels.policy.mandatory
+            && !self.label_choices(cx).is_empty()
+            && self.label_pick(cx).is_none()
+    }
+
+    /// The organization wants to know why the meeting is less sensitive than its default.
+    fn label_reason_missing(&self, cx: &App) -> bool {
+        let labels = &self.state.read(cx).sensitivity_labels;
+        labels.policy.lowering_needs_reason
+            && self.label_pick(cx).is_some_and(|pick| {
+                pick.lowering_reason.is_none()
+                    && (labels.default_for_own_meetings())
+                        .is_some_and(|preset| pick.label.priority < preset.priority)
+            })
+    }
+
+    fn label_field(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let choices = self.label_choices(cx);
+        if choices.is_empty() {
+            return None;
+        }
+        let current = self.label_pick(cx).map(|pick| pick.label);
+        let button = Button::new("meeting-sensitivity")
+            .outline()
+            .w(px(OPTION_WIDTH));
+        let form = cx.entity();
+        let menu = label_menu(
+            button,
+            &current.unwrap_or_default(),
+            choices,
+            move |label, cx| {
+                form.update(cx, |form, cx| {
+                    form.error = None;
+                    form.meeting_options.sensitivity_label = Some(LabelPick {
+                        label,
+                        lowering_reason: None,
+                        preset: false,
+                    });
+                    cx.notify();
+                })
+            },
+        );
+        Some(labeled(
+            &tr("calendar.peek.sensitivity"),
+            div().w(px(OPTION_WIDTH)).child(menu),
+        ))
+    }
+
     /// Another date moves the whole meeting, so it keeps the number of days it runs over. An end
     /// that was picked before its start stays, unless it still is too early.
     fn move_end_date(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,6 +364,24 @@ impl MeetingForm {
         };
         self.end_date
             .update(cx, |field, cx| field.set_date(end_date, window, cx));
+    }
+
+    /// Another start moves the end along, so the meeting keeps its length.
+    fn move_end_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self.start.read(cx).time();
+        let from = std::mem::replace(&mut self.followed_start, start);
+        let Some((new_start, end)) = self.typed_times(cx) else {
+            return;
+        };
+        let length = end - new_start.date().and_time(from);
+        if length < chrono::Duration::zero() {
+            return;
+        }
+        let end = new_start + length;
+        self.end
+            .update(cx, |field, cx| field.set_time(end.time(), window, cx));
+        self.end_date
+            .update(cx, |field, cx| field.set_date(end.date(), window, cx));
     }
 
     /// When the typed times say that the meeting starts and ends, `None` without a date.
@@ -454,10 +570,15 @@ impl MeetingForm {
                 cx.notify();
             })
         });
+        let show_facilitator = self.state.read(cx).copilot_available();
         v_flex()
             .track_focus(&self.meeting_options_focus)
             .gap(px(FIELD_GAP))
-            .child(option_picks_view(&edit_picks, &self.meeting_options))
+            .child(option_picks_view(
+                &edit_picks,
+                &self.meeting_options,
+                show_facilitator,
+            ))
             .child(
                 h_flex().child(
                     Button::new("meeting-options-back")
@@ -606,6 +727,11 @@ impl MeetingForm {
         if self.sending {
             return;
         }
+        if self.label_missing(cx) {
+            self.error = Some(tr("calls.meeting.label_required"));
+            cx.notify();
+            return;
+        }
         let values = self.values(cx);
         let time_zone_name = self.state.read(cx).own_time_zone.clone();
         let draft = match &self.edit {
@@ -624,8 +750,28 @@ impl MeetingForm {
                 return;
             }
         };
-        draft.meeting_options = self.meeting_options.clone();
         self.error = None;
+        if self.label_reason_missing(cx) {
+            let form = cx.entity();
+            ask_label_reason(window, cx, move |reason, window, cx| {
+                form.update(cx, |form, cx| {
+                    if let Some(pick) = &mut form.meeting_options.sensitivity_label {
+                        pick.lowering_reason = Some(reason);
+                    }
+                    form.submit(window, cx);
+                })
+            });
+            cx.notify();
+            return;
+        }
+        let mut meeting_options = self.meeting_options.clone();
+        if !self.state.read(cx).copilot_available() {
+            meeting_options.facilitator = None;
+        }
+        draft.meeting_options = OptionPicks {
+            sensitivity_label: self.label_pick(cx),
+            ..meeting_options
+        };
         self.sending = true;
         let edit = self.edit.clone();
         let created = self.state.update(cx, |state, cx| match edit {
@@ -814,6 +960,7 @@ impl Render for MeetingForm {
                         let row_name = name.clone();
                         menu.item(
                             PopupMenuItem::element(move |_, _| category_row(&row_name, preset))
+                                .aria_label(name.clone())
                                 .checked(picked.contains(&name))
                                 .on_click(move |_, _, cx| {
                                     form.update(cx, |form, cx| form.toggle_category(&name, cx))
@@ -1023,6 +1170,10 @@ impl Render for MeetingForm {
                 labeled(&tr("calls.meeting.category"), button)
                     .debug_selector(|| CATEGORY_TAG.into())
             }))
+            .children(
+                self.label_field(cx)
+                    .map(|field| field.debug_selector(|| SENSITIVITY_TAG.into())),
+            )
             .child(labeled(
                 &tr("calls.meeting.details"),
                 Textarea::new(&self.details),
@@ -1054,6 +1205,8 @@ impl Render for MeetingForm {
             })
             .children(self.error_line());
         h_flex()
+            .key_context(MEETING_FORM_CONTEXT)
+            .on_action(cx.listener(|form, _: &SaveMeeting, window, cx| form.submit(window, cx)))
             .items_start()
             .gap(px(DAY_GAP))
             .child(fields)
@@ -1216,6 +1369,9 @@ fn open_meeting_form(
     // A card still waiting from Activity must not pop up over the new meeting.
     state.update(cx, |state, cx| state.drop_calendar_event_peek_target(cx));
     let editing = edit.is_some();
+    if !editing {
+        state.update(cx, |state, cx| state.load_sensitivity_labels(cx));
+    }
     let form = cx.new(|cx| {
         let mut form = MeetingForm::new(state, when, window, cx);
         if let Some(edit) = edit {
@@ -1543,6 +1699,27 @@ mod tests {
         assert!(visual.debug_bounds(SCHEDULER_NEXT_TAG).is_some());
         click(&mut visual, SCHEDULER_TAG);
         assert!(visual.debug_bounds(SCHEDULER_BLOCK_TAG).is_none(), "back");
+    }
+
+    #[gpui_kit::test]
+    fn another_start_keeps_the_length(cx: &mut TestAppContext) {
+        let (mut visual, form) = open(cx);
+        let hour = |hour| chrono::NaiveTime::from_hms_opt(hour, 0, 0).unwrap();
+        visual.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                (form.start).update(cx, |field, cx| field.set_time(hour(11), window, cx));
+                (form.end).update(cx, |field, cx| field.set_time(hour(12), window, cx));
+            })
+        });
+        let start = form.read_with(&visual, |form, _| form.start.clone());
+        visual.update(|window, cx| {
+            start.update(cx, |field, cx| {
+                cx.emit(super::TimeFieldEvent::Change(hour(15)));
+                field.set_time(hour(15), window, cx);
+            })
+        });
+        let end = form.read_with(&visual, |form, cx| form.end.read(cx).time());
+        assert_eq!(end, hour(16));
     }
 
     #[gpui_kit::test]
@@ -1898,6 +2075,153 @@ mod tests {
             visual.debug_bounds(MEETING_OPTIONS_TAG).is_none(),
             "without a Teams link there are none"
         );
+    }
+
+    #[gpui_kit::test]
+    fn facilitator_pick_is_shown_only_when_copilot_is_available(cx: &mut TestAppContext) {
+        use super::MEETING_OPTIONS_TAG;
+        let (mut visual, form) = open(cx);
+        visual.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(1000.)));
+        click(&mut visual, MEETING_OPTIONS_TAG);
+        assert!(
+            visual.debug_bounds("pick-facilitator").is_some(),
+            "shown in demo mode where Copilot is available"
+        );
+
+        let state = form.read_with(&visual, |form, _| form.state.clone());
+        form.update(&mut visual, |form, _| {
+            form.meeting_options.facilitator = Some(true);
+        });
+        state.update(&mut visual, |state, cx| {
+            state.mode.demo = false;
+            state.copilot_licence = Some(false);
+            cx.notify();
+        });
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("pick-facilitator").is_none(),
+            "hidden when the account has no Copilot licence"
+        );
+        form.read_with(&visual, |form, _| {
+            assert_eq!(
+                form.meeting_options.facilitator, None,
+                "stale facilitator pick is cleared when Copilot becomes unavailable"
+            );
+        });
+
+        state.update(&mut visual, |state, cx| {
+            state.copilot_licence = Some(true);
+            cx.notify();
+        });
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("pick-facilitator").is_some(),
+            "shown when the account has a Copilot licence"
+        );
+    }
+
+    fn labelled(
+        mandatory: bool,
+        preset: bool,
+        cx: &mut TestAppContext,
+    ) -> (VisualTestContext, Entity<MeetingForm>) {
+        use chatsvc::sensitivity_labels::{LabelPolicy, SensitivityLabel};
+        let (mut visual, form) = open(cx);
+        let label = |priority: u128, name: &str| SensitivityLabel {
+            id: uuid::Uuid::from_u128(priority),
+            name: name.to_owned(),
+            parent: None,
+            priority: priority as i64,
+            for_own_meetings: true,
+            is_default: preset && priority == 2,
+        };
+        let policy = LabelPolicy {
+            mandatory,
+            lowering_needs_reason: true,
+        };
+        let state = form.read_with(&visual, |form, _| form.state.clone());
+        state.update(&mut visual, |state, cx| {
+            let labels = vec![label(2, "Internal"), label(1, "Public")];
+            state.sensitivity_labels.set_for_test(labels, policy);
+            cx.notify();
+        });
+        visual.run_until_parked();
+        (visual, form)
+    }
+
+    fn pick_label(form: &Entity<MeetingForm>, name: &str, visual: &mut VisualTestContext) {
+        form.update(visual, |form, cx| {
+            let label = (form.label_choices(cx).into_iter())
+                .find(|choice| choice.name == name)
+                .unwrap();
+            form.meeting_options.sensitivity_label = Some(calling::LabelPick {
+                label,
+                lowering_reason: None,
+                preset: false,
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_new_meeting_starts_with_the_label_of_the_organization(cx: &mut TestAppContext) {
+        let (mut visual, form) = labelled(false, true, cx);
+        assert!(visual.debug_bounds(super::SENSITIVITY_TAG).is_some());
+        form.read_with(&visual, |form, cx| {
+            let names: Vec<_> = form.label_choices(cx).into_iter().map(|c| c.name).collect();
+            assert_eq!(names, ["", "Public", "Internal"]);
+            assert_eq!(form.label_pick(cx).unwrap().label.name, "Internal");
+            assert!(!form.label_reason_missing(cx) && !form.changed(cx));
+        });
+        pick_label(&form, "Public", &mut visual);
+        assert!(form.read_with(&visual, |form, cx| form.label_reason_missing(cx)));
+        form.update(&mut visual, |form, cx| {
+            let pick = form.meeting_options.sensitivity_label.as_mut().unwrap();
+            pick.lowering_reason = Some("Not needed".into());
+            assert!(!form.label_reason_missing(cx));
+            form.options.teams_meeting = false;
+            assert!(
+                form.label_pick(cx).is_none(),
+                "only Teams meetings have one"
+            );
+            cx.notify();
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds(super::SENSITIVITY_TAG).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_s_saves_the_meeting_from_a_text_field(cx: &mut TestAppContext) {
+        use crate::views::shortcuts::{Scope, bind_scopes};
+
+        let (mut visual, form) = labelled(true, false, cx);
+        visual.update(|window, cx| {
+            bind_scopes(cx, &[Scope::MeetingForm]);
+            let title = form.read(cx).title.clone();
+            title.update(cx, |title, cx| title.focus(window, cx));
+        });
+        visual.run_until_parked();
+        visual.simulate_keystrokes("ctrl-s");
+        let required = crate::i18n::tr("calls.meeting.label_required");
+        visual.update(|_, cx| assert_eq!(form.read(cx).error, Some(required)));
+    }
+
+    #[gpui_kit::test]
+    fn a_meeting_without_the_required_label_is_not_saved(cx: &mut TestAppContext) {
+        let (mut visual, form) = labelled(true, false, cx);
+        let submit = |visual: &mut VisualTestContext| {
+            visual.update(|window, cx| {
+                form.update(cx, |form, cx| {
+                    form.title
+                        .update(cx, |title, cx| title.set_value("Plan", window, cx));
+                    form.submit(window, cx);
+                    (form.sending, form.error.clone())
+                })
+            })
+        };
+        let required = crate::i18n::tr("calls.meeting.label_required");
+        assert_eq!(submit(&mut visual), (false, Some(required)));
+        pick_label(&form, "Public", &mut visual);
+        assert_eq!(submit(&mut visual), (true, None));
     }
 
     #[gpui_kit::test]

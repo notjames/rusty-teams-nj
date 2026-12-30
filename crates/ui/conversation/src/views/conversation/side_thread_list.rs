@@ -68,6 +68,7 @@ impl Render for SideThreadList {
                 reply_editor: None,
                 timeline: conversation.side_thread.bounds.clone(),
                 post_message_bounds: conversation.post_message_bounds.clone(),
+                post_folds: conversation.post_folds.clone(),
                 agent_runs: conversation.agent_runs.clone(),
                 reaction_proposals: conversation.reaction_proposals.clone(),
                 forward_selection: conversation.active_forward_selection(cx),

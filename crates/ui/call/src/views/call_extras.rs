@@ -1,5 +1,6 @@
 use crate::i18n::{tr, tr_args, tr_with};
 
+use app_ui_kit::spoken::{SpokenControl as _, joined, read_text};
 use calling::{CameraEffects, HoldState};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -40,6 +41,7 @@ pub fn recording_chip(model: &CallModel) -> Option<AnyElement> {
     Some(
         h_flex()
             .id("call-recording")
+            .text_reading(chip.label())
             .flex_none()
             .gap(px(6.))
             .items_center()
@@ -60,10 +62,14 @@ pub fn captions_chip(app: &Entity<AppState>, model: &CallModel) -> Option<AnyEle
     }
     let app = app.clone();
     Some(
-        pill("call-captions-chip", tr("calls.organizer.captions_off"), false)
-            .debug_selector(|| "shell/islands/main/call-header/captions".into())
-            .on_click(move |_, _, cx| app.update(cx, |state, cx| state.toggle_call_captions(cx)))
-            .into_any_element(),
+        pill(
+            "call-captions-chip",
+            tr("calls.organizer.captions_off"),
+            false,
+        )
+        .debug_selector(|| "shell/islands/main/call-header/captions".into())
+        .on_click(move |_, _, cx| app.update(cx, |state, cx| state.toggle_call_captions(cx)))
+        .into_any_element(),
     )
 }
 
@@ -89,6 +95,8 @@ pub fn room_chip(model: &CallModel) -> Option<AnyElement> {
     model.breakout.as_ref()?;
     Some(
         div()
+            .id("call-room")
+            .text_reading(tr("calls.chrome.breakout_room"))
             .flex_none()
             .text_size(theme::text_label())
             .text_color(theme::text_muted())
@@ -118,6 +126,7 @@ pub fn hold_panel(app: &Entity<AppState>, model: &CallModel) -> Option<AnyElemen
     Some(
         v_flex()
             .id("call-hold")
+            .group_named(joined([title.clone(), detail.clone()]))
             .flex_1()
             .min_h_0()
             .items_center()
@@ -158,14 +167,13 @@ pub fn whiteboard_stage(app: &Entity<AppState>, model: &CallModel) -> Option<Any
         IconName::FileText
     };
     let subject = model.content_share_subject().map(|subject| {
-        div()
+        read_text("subject", subject.to_owned())
             .max_w_full()
             .min_w_0()
             .truncate()
             .text_center()
             .text_size(theme::text_body())
             .text_color(hsla(0., 0., 1., 0.72))
-            .child(subject.to_owned())
     });
     let open = model.content_share_url().is_some().then(|| {
         let app = app.clone();
@@ -190,13 +198,12 @@ pub fn whiteboard_stage(app: &Entity<AppState>, model: &CallModel) -> Option<Any
             .text_color(theme::white())
             .child(icon(glyph, 56., theme::white()))
             .child(
-                div()
+                read_text("label", label)
                     .max_w_full()
                     .min_w_0()
                     .text_center()
                     .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label),
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .children(subject)
             .children(open)
@@ -214,6 +221,7 @@ pub fn held_meeting_banner(app: &Entity<AppState>, state: &AppState) -> Option<A
     }
     let held = state.held_call.as_ref()?;
     let id = held.id;
+    let title = &held.model.title;
     let resume = app.clone();
     let leave = app.clone();
     Some(
@@ -225,17 +233,15 @@ pub fn held_meeting_banner(app: &Entity<AppState>, state: &AppState) -> Option<A
             .font_weight(FontWeight::NORMAL)
             .child(icon(IconName::Clock, 16., theme::text_muted()))
             .child(
-                div()
+                read_text("held-title", title.clone())
                     .flex_1()
                     .min_w(px(HELD_TITLE_MIN_WIDTH))
-                    .truncate()
-                    .child(held.model.title.clone()),
+                    .truncate(),
             )
             .child(
-                div()
+                read_text("held-state", tr("calls.chrome.on_hold"))
                     .flex_none()
-                    .text_color(theme::text_muted())
-                    .child(tr("calls.chrome.on_hold")),
+                    .text_color(theme::text_muted()),
             )
             .child(
                 banner_buttons()
@@ -243,6 +249,7 @@ pub fn held_meeting_banner(app: &Entity<AppState>, state: &AppState) -> Option<A
                     .child(
                         Button::new("resume-meeting")
                             .label(tr("common.resume"))
+                            .accessibility_label(joined([tr("common.resume"), title.clone()]))
                             .disabled(!state.can_resume_meeting(id))
                             .on_click(move |_, _, cx| {
                                 resume.update(cx, |state, cx| state.resume_meeting(id, cx))
@@ -251,6 +258,7 @@ pub fn held_meeting_banner(app: &Entity<AppState>, state: &AppState) -> Option<A
                     .child(
                         Button::new("leave-held-meeting")
                             .label(tr("common.leave"))
+                            .accessibility_label(joined([tr("common.leave"), title.clone()]))
                             .disabled(
                                 held.pending_leave
                                     || state.call_switch_in_flight()
@@ -284,11 +292,11 @@ pub fn consult_banner(app: &Entity<AppState>, state: &AppState) -> Option<AnyEle
     let transfer = pill("call-consult-transfer", tr("calls.chrome.transfer"), true)
         .debug_selector(|| "shell/islands/main/call-banners/call-consult/transfer".into());
     let transfer = if ready {
-        transfer.on_click(move |_, _, cx| {
+        transfer.on_press(move |_, _, cx| {
             transfer_app.update(cx, |state, cx| state.transfer_consulted(cx))
         })
     } else {
-        transfer.opacity(0.5).cursor_default()
+        transfer.opacity(0.5).cursor_default().aria_disabled(true)
     };
     let resume = {
         let mut args = std::collections::HashMap::new();
@@ -301,10 +309,10 @@ pub fn consult_banner(app: &Entity<AppState>, state: &AppState) -> Option<AnyEle
     }
     .debug_selector(|| "shell/islands/main/call-banners/call-consult/resume".into());
     let resume = if merging {
-        resume.opacity(0.5).cursor_default()
+        resume.opacity(0.5).cursor_default().aria_disabled(true)
     } else {
         resume
-            .on_click(move |_, _, cx| resume_app.update(cx, |state, cx| state.resume_held_call(cx)))
+            .on_press(move |_, _, cx| resume_app.update(cx, |state, cx| state.resume_held_call(cx)))
     };
     Some(
         call_banner("call-consult-banner", theme::amber(), dark_text())
@@ -330,6 +338,7 @@ pub fn consent_overlay(app: &Entity<AppState>, model: &CallModel) -> Option<AnyE
         .on_click(move |_, _, cx| app.update(cx, |state, cx| state.accept_recording_notice(cx)));
     Some(call_card(
         "call-consent",
+        tr("calls.chrome.recording_notice"),
         title,
         tr("calls.chrome.recording_accept_hint"),
         h_flex().child(accept),
@@ -358,6 +367,7 @@ pub fn alone_overlay(app: &Entity<AppState>, call: &ActiveCall) -> Option<AnyEle
         .on_click(move |_, _, cx| leave_app.update(cx, |state, cx| state.leave_call(cx)));
     Some(call_card(
         "call-alone",
+        tr("calls.alone.title"),
         card_title(tr("calls.alone.title")),
         detail,
         h_flex().gap(px(8.)).child(stay).child(leave),
@@ -372,7 +382,13 @@ fn card_title(text: String) -> Div {
 }
 
 /// A question that covers the whole call until it is answered.
-fn call_card(name: &'static str, title: Div, detail: String, buttons: Div) -> AnyElement {
+fn call_card(
+    name: &'static str,
+    question: String,
+    title: Div,
+    detail: String,
+    buttons: Div,
+) -> AnyElement {
     div()
         .id(name)
         .debug_selector(move || name.into())
@@ -396,6 +412,9 @@ fn call_card(name: &'static str, title: Div, detail: String, buttons: Div) -> An
         .child(
             v_flex()
                 .id((name, 2usize))
+                .role(Role::Dialog)
+                .aria_label(question)
+                .aria_description(detail.clone())
                 .w(px(CARD_WIDTH))
                 .max_w(relative(1.))
                 .p(px(20.))

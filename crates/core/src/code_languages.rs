@@ -115,7 +115,11 @@ pub fn detect_code_language(code: &str) -> &'static str {
         if lower.contains("python") {
             return "python";
         }
-        if lower.contains("bash") || lower.contains("zsh") || lower.ends_with("/sh") || lower.contains(" sh") {
+        if lower.contains("bash")
+            || lower.contains("zsh")
+            || lower.ends_with("/sh")
+            || lower.contains(" sh")
+        {
             return "bash";
         }
         if lower.contains("node") || lower.contains("deno") || lower.contains("bun") {
@@ -152,7 +156,10 @@ pub fn detect_code_language(code: &str) -> &'static str {
         return "html";
     }
     if trimmed.starts_with('<') && trimmed.ends_with('>') && trimmed.contains("</") {
-        let html_tags = ["<div", "<span", "<p>", "<p ", "<a ", "<table", "<pre", "<body", "<head", "<ul", "<ol", "<li"];
+        let html_tags = [
+            "<div", "<span", "<p>", "<p ", "<a ", "<table", "<pre", "<body", "<head", "<ul", "<ol",
+            "<li",
+        ];
         if html_tags.iter().any(|tag| lower.contains(tag)) {
             return "html";
         }
@@ -161,7 +168,17 @@ pub fn detect_code_language(code: &str) -> &'static str {
 
     // 4. Dockerfile
     let has_from = trimmed.lines().any(|l| l.trim_start().starts_with("FROM "));
-    let docker_instr = ["RUN ", "COPY ", "ADD ", "WORKDIR ", "ENV ", "ENTRYPOINT ", "CMD ", "EXPOSE ", "ARG "];
+    let docker_instr = [
+        "RUN ",
+        "COPY ",
+        "ADD ",
+        "WORKDIR ",
+        "ENV ",
+        "ENTRYPOINT ",
+        "CMD ",
+        "EXPOSE ",
+        "ARG ",
+    ];
     if has_from
         && trimmed
             .lines()
@@ -190,7 +207,8 @@ pub fn detect_code_language(code: &str) -> &'static str {
     }
 
     // 6. Rust
-    if (trimmed.contains("fn ") && (trimmed.contains("->") || trimmed.contains("pub fn ") || trimmed.contains("println!(")))
+    if (trimmed.contains("fn ")
+        && (trimmed.contains("->") || trimmed.contains("pub fn ") || trimmed.contains("println!(")))
         || trimmed.contains("#[derive(")
         || (trimmed.contains("impl ") && trimmed.contains("fn "))
         || (trimmed.contains("use ") && trimmed.contains("::") && trimmed.contains(';'))
@@ -312,7 +330,10 @@ mod tests {
     #[test]
     fn detects_common_languages_and_defaults_to_plaintext() {
         assert_eq!(detect_code_language("hello world"), PLAIN_LANGUAGE);
-        assert_eq!(detect_code_language("let a = 1;\n\u{2003}b"), PLAIN_LANGUAGE);
+        assert_eq!(
+            detect_code_language("let a = 1;\n\u{2003}b"),
+            PLAIN_LANGUAGE
+        );
         assert_eq!(detect_code_language("#!/usr/bin/env bash\necho hi"), "bash");
         assert_eq!(detect_code_language("{\"a\": 1, \"b\": [2, 3]}"), "json");
         assert_eq!(
@@ -332,10 +353,7 @@ mod tests {
             detect_code_language("pub fn add(a: i32, b: i32) -> i32 { a + b }"),
             "rust"
         );
-        assert_eq!(
-            detect_code_language("package main\nfunc main() {}"),
-            "go"
-        );
+        assert_eq!(detect_code_language("package main\nfunc main() {}"), "go");
         assert_eq!(
             detect_code_language("def greet(name):\n    return f'hi {name}'"),
             "python"

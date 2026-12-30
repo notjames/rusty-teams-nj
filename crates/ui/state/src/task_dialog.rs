@@ -5,11 +5,26 @@ use gpui_kit::*;
 
 use crate::backend::Engine;
 use crate::card_state::CardScope;
+use crate::runtime;
+use teams_core::DialogIdentity;
 
 #[cfg(windows)]
 pub mod hosted;
 #[cfg(windows)]
 use app_base::task_dialog::sdk;
+
+pub(crate) async fn fetch_identity(engine: Option<Arc<Engine>>) -> DialogIdentity {
+    let empty = DialogIdentity {
+        user_id: String::new(),
+        display_name: String::new(),
+        tenant_id: String::new(),
+    };
+    let Some(engine) = engine else {
+        return empty;
+    };
+    let lookup = runtime::spawn(async move { engine.dialog_identity().await.ok() });
+    lookup.await.ok().flatten().unwrap_or(empty)
+}
 
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +43,8 @@ pub struct UrlDialog {
     pub recipient: Option<(teams_core::ChatApp, String)>,
     pub app_name: Option<String>,
     pub app_icon: Option<String>,
+    /// The dialog rates the answer of a bot.
+    pub feedback: Option<teams_core::BotReaction>,
 }
 
 /// What the main window draws around an open URL dialog, like Teams: the app's icon and

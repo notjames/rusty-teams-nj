@@ -1215,5 +1215,4 @@ mod tests {
             Some("go-amer.trouter.teams.microsoft.com")
         );
     }
-
 }

@@ -10,13 +10,24 @@ use crate::layout_guard::frames::{collect, menu_rows, mount};
 use crate::settings_section::SettingsSection;
 use crate::views::shell::AppShell;
 use crate::views::shell::rail_flyout::{RAIL_FLYOUT_TAG, SHOW_APPS_TAG};
-use crate::views::shortcuts::{OpenCalendar, OpenChannelsTab, OpenSettings, ShowShortcuts};
+use crate::views::shortcuts::{
+    OpenCalendar, OpenChannelsTab, OpenChatFilter, OpenSettings, ShowShortcuts,
+};
 
 const MARK_ALL_READ: &str = "shift-escape";
 const COLLAPSE_ALL: &str = "alt-q";
 const CLOUD_PICKER: &str = "composer/cloud-picker";
 
 fn shell(cx: &mut TestAppContext) -> (VisualTestContext, Entity<AppState>) {
+    let (visual, app) = asking_shell(cx);
+    app.read_with(&visual, |state, _| {
+        let skip = "sidebar.mark_all_read.dont_ask";
+        state.store.set_meta(skip, "1").unwrap();
+    });
+    (visual, app)
+}
+
+fn asking_shell(cx: &mut TestAppContext) -> (VisualTestContext, Entity<AppState>) {
     let (handle, app) = mount(cx);
     let mut visual = VisualTestContext::from_window(handle, cx);
     visual.simulate_resize(size(px(1280.), px(800.)));
@@ -124,6 +135,20 @@ fn choose(visual: &mut VisualTestContext, label: &str) {
 }
 
 #[gpui_kit::test]
+fn marking_everything_read_asks_first(cx: &mut TestAppContext) {
+    let (mut visual, app) = asking_shell(cx);
+    assert!(unread_chats(&visual, &app) > 0);
+    press(&mut visual, MARK_ALL_READ);
+    assert!(unread_chats(&visual, &app) > 0);
+    let confirm = visual
+        .debug_bounds("mark-all-read-confirm")
+        .expect("the question");
+    visual.simulate_click(confirm.center(), Modifiers::default());
+    collect(&mut visual, None);
+    assert_eq!(unread_chats(&visual, &app), 0);
+}
+
+#[gpui_kit::test]
 fn the_chat_list_menu_holds_what_teams_has_there(cx: &mut TestAppContext) {
     let (mut visual, app) = shell(cx);
     assert_eq!(
@@ -163,14 +188,41 @@ fn the_chat_list_menu_marks_as_read_and_collapses(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn collapse_all_switches_to_expand_all_when_all_sections_are_collapsed(cx: &mut TestAppContext) {
+    let (mut visual, app) = shell(cx);
+    let initial_collapsed = collapsed_sections(&visual, &app);
+    assert_eq!(
+        open_menu(&mut visual, "chat-list-more"),
+        [
+            "Mark all as read",
+            "Collapse all sections",
+            "Customize view"
+        ]
+    );
+    choose(&mut visual, "Collapse all sections");
+    assert!(collapsed_sections(&visual, &app) > initial_collapsed);
+    assert_eq!(
+        open_menu(&mut visual, "chat-list-more"),
+        ["Mark all as read", "Expand all sections", "Customize view"]
+    );
+    choose(&mut visual, "Expand all sections");
+    assert_eq!(collapsed_sections(&visual, &app), 0);
+    assert_eq!(
+        open_menu(&mut visual, "chat-list-more"),
+        [
+            "Mark all as read",
+            "Collapse all sections",
+            "Customize view"
+        ]
+    );
+}
+
+#[gpui_kit::test]
 fn the_shortcuts_act_on_the_channel_list(cx: &mut TestAppContext) {
     let (mut visual, app) = shell(cx);
     visual.dispatch_action(OpenChannelsTab);
     collect(&mut visual, None);
-    let (chats, collapsed) = (
-        unread_chats(&visual, &app),
-        collapsed_sections(&mut visual),
-    );
+    let (chats, collapsed) = (unread_chats(&visual, &app), collapsed_sections(&mut visual));
     press(&mut visual, MARK_ALL_READ);
     assert_eq!(unread_channels(&visual, &app), 0);
     assert_eq!(unread_chats(&visual, &app), chats);
@@ -231,12 +283,40 @@ fn the_shortcuts_cover_the_channels_of_a_combined_list(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn combined_view_filter_keeps_collapse_all_when_teams_section_is_collapsed(
+    cx: &mut TestAppContext,
+) {
+    let (mut visual, app) = shell(cx);
+    app.update(&mut visual, |state, cx| {
+        state.set_chat_section(ChatSection::CombinedView, true, cx)
+    });
+    collect(&mut visual, None);
+    press(&mut visual, COLLAPSE_ALL);
+    assert_eq!(
+        open_menu(&mut visual, "chat-list-more"),
+        ["Mark all as read", "Expand all sections", "Customize view"]
+    );
+    // Close the open menu, open the chat filter, and type a query so the Teams section
+    // and matching teams are held open despite TEAMS_SECTION_ID being stored collapsed.
+    press(&mut visual, "escape");
+    visual.dispatch_action(OpenChatFilter);
+    collect(&mut visual, None);
+    visual.simulate_input("a");
+    collect(&mut visual, None);
+    assert_eq!(
+        open_menu(&mut visual, "chat-list-more"),
+        [
+            "Mark all as read",
+            "Collapse all sections",
+            "Customize view"
+        ]
+    );
+}
+
+#[gpui_kit::test]
 fn an_open_dialog_keeps_the_shortcuts_from_the_list_behind_it(cx: &mut TestAppContext) {
     let (mut visual, app) = shell(cx);
-    let (unread, collapsed) = (
-        unread_chats(&visual, &app),
-        collapsed_sections(&mut visual),
-    );
+    let (unread, collapsed) = (unread_chats(&visual, &app), collapsed_sections(&mut visual));
     for dialog in [OpenSettings.boxed_clone(), ShowShortcuts.boxed_clone()] {
         visual.update(|window, cx| window.dispatch_action(dialog, cx));
         collect(&mut visual, None);
@@ -256,10 +336,7 @@ fn click(visual: &mut VisualTestContext, tag: &'static str) {
 #[gpui_kit::test]
 fn an_open_menu_keeps_the_shortcuts_from_the_list(cx: &mut TestAppContext) {
     let (mut visual, app) = shell(cx);
-    let (unread, collapsed) = (
-        unread_chats(&visual, &app),
-        collapsed_sections(&mut visual),
-    );
+    let (unread, collapsed) = (unread_chats(&visual, &app), collapsed_sections(&mut visual));
     open_menu(&mut visual, "chat-list-more");
     press(&mut visual, COLLAPSE_ALL);
     press(&mut visual, MARK_ALL_READ);
@@ -270,10 +347,7 @@ fn an_open_menu_keeps_the_shortcuts_from_the_list(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_cloud_file_picker_keeps_the_shortcuts_from_the_list(cx: &mut TestAppContext) {
     let (mut visual, app) = shell(cx);
-    let (unread, collapsed) = (
-        unread_chats(&visual, &app),
-        collapsed_sections(&mut visual),
-    );
+    let (unread, collapsed) = (unread_chats(&visual, &app), collapsed_sections(&mut visual));
     click(&mut visual, "composer/actions/attach");
     click(&mut visual, "composer/attach/cloud");
     assert!(visual.debug_bounds(CLOUD_PICKER).is_some());
@@ -297,6 +371,50 @@ fn a_file_picker_hidden_by_a_team_page_does_not_block_the_shortcuts(cx: &mut Tes
     focus_shell(&mut visual);
     press(&mut visual, MARK_ALL_READ);
     assert_eq!(unread_chats(&visual, &app), 0);
+}
+
+#[gpui_kit::test]
+fn an_owner_changes_what_the_members_of_a_team_may_do(cx: &mut TestAppContext) {
+    use state::manage_team_settings::SettingsLoad;
+    use teams_core::{TeamPermission, TeamSettings};
+
+    let (mut visual, app) = shell(cx);
+    let team_id = all_teams(&visual, &app).pop_first().expect("a demo team");
+    app.update(&mut visual, |state, cx| {
+        state.open_manage_team(&team_id, cx)
+    });
+    collect(&mut visual, None);
+    click(&mut visual, "manage-team/tab/settings");
+    let settings = |visual: &VisualTestContext| -> TeamSettings {
+        app.read_with(visual, |state, _| {
+            match &state.manage_team.as_ref().unwrap().settings.load {
+                SettingsLoad::Loaded(settings) => settings.clone(),
+                other => panic!("no settings: {other:?}"),
+            }
+        })
+    };
+    assert!(settings(&visual).members_may(TeamPermission::CreatePrivateChannels));
+    click(&mut visual, "manage-team/team_page.create_channels");
+    let changed = settings(&visual);
+    assert!(!changed.members_may(TeamPermission::CreateChannels));
+    assert!(!changed.members_may(TeamPermission::CreatePrivateChannels));
+    // Nothing happens while the setting it needs is off.
+    click(&mut visual, "manage-team/team_page.create_private_channels");
+    assert_eq!(settings(&visual), changed);
+}
+
+#[gpui_kit::test]
+fn a_deleted_channel_of_a_team_is_restored(cx: &mut TestAppContext) {
+    let (mut visual, app) = shell(cx);
+    let team_id = all_teams(&visual, &app).pop_first().expect("a demo team");
+    app.update(&mut visual, |state, cx| {
+        state.open_manage_team(&team_id, cx)
+    });
+    collect(&mut visual, None);
+    click(&mut visual, "manage-team/tab/channels");
+    click(&mut visual, "manage-team/restore");
+    click(&mut visual, "manage-team/restore-channel");
+    assert!(visual.debug_bounds("manage-team/restore").is_none());
 }
 
 #[gpui_kit::test]
@@ -330,10 +448,7 @@ fn the_apps_over_a_narrow_window_keep_the_shortcuts_from_the_list(cx: &mut TestA
     let (mut visual, app) = shell(cx);
     visual.simulate_resize(size(px(700.), px(800.)));
     collect(&mut visual, None);
-    let (unread, collapsed) = (
-        unread_chats(&visual, &app),
-        collapsed_sections(&mut visual),
-    );
+    let (unread, collapsed) = (unread_chats(&visual, &app), collapsed_sections(&mut visual));
     click(&mut visual, SHOW_APPS_TAG);
     assert!(visual.debug_bounds(RAIL_FLYOUT_TAG).is_some());
     press(&mut visual, COLLAPSE_ALL);
@@ -388,7 +503,11 @@ fn search_list(visual: &mut VisualTestContext, text: &str) {
     visual.update(|window, cx| {
         let root = window.root::<Root>().flatten().expect("a mounted window");
         let shell = root.read(cx).view().clone().downcast::<AppShell>();
-        let sidebar = shell.expect("the shell is the main view").read(cx).sidebar().clone();
+        let sidebar = shell
+            .expect("the shell is the main view")
+            .read(cx)
+            .sidebar()
+            .clone();
         sidebar.update(cx, |sidebar, cx| sidebar.toggle_filter_box(window, cx));
     });
     collect(visual, None);
