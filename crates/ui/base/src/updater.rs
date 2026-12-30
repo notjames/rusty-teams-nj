@@ -23,12 +23,12 @@ const OLD_EXE_NAME: &str = "teams.old";
 const PDB_NAME: &str = "teams.pdb";
 const VERSION_FILE_NAME: &str = "version.txt";
 #[cfg(any(target_os = "macos", test))]
-const MACOS_BUNDLE_ARCHIVE: &str = "Rusty Teams.zip";
+const MACOS_BUNDLE_ARCHIVE: &str = "Rusty Teams NJ.zip";
 /// Homebrew on Apple silicon and on Intel.
 #[cfg(any(target_os = "macos", test))]
 const CASKROOMS: [&str; 2] = ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"];
 #[cfg(any(target_os = "macos", test))]
-const MACOS_APP_NAME: &str = "Rusty Teams.app";
+const MACOS_APP_NAME: &str = "Rusty Teams NJ.app";
 pub const RELAUNCH_ENV: &str = "RUSTY_TEAMS_RELAUNCH";
 const CLEANUP_ATTEMPTS: u32 = 30;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(1);
@@ -786,10 +786,13 @@ mod tests {
 
     #[test]
     fn macos_bundle_and_fallbacks_are_detected() {
-        let app_exe = Path::new("/nonexistent/Applications/Rusty Teams.app/Contents/MacOS/teams");
+        let app_exe =
+            Path::new("/nonexistent/Applications/Rusty Teams NJ.app/Contents/MacOS/teams");
         assert_eq!(
             app_bundle(app_exe),
-            Some(PathBuf::from("/nonexistent/Applications/Rusty Teams.app"))
+            Some(PathBuf::from(
+                "/nonexistent/Applications/Rusty Teams NJ.app"
+            ))
         );
         assert_eq!(app_bundle(Path::new("/usr/local/bin/teams")), None);
 
@@ -801,13 +804,13 @@ mod tests {
         ));
         assert!(!macos_update_allowed(
             Path::new(
-                "/private/var/folders/x/AppTranslocation/1A2B/d/Rusty Teams.app/Contents/MacOS/teams"
+                "/private/var/folders/x/AppTranslocation/1A2B/d/Rusty Teams NJ.app/Contents/MacOS/teams"
             ),
             |_| true
         ));
         assert!(!macos_update_allowed(
             Path::new(
-                "/opt/homebrew/Caskroom/rusty-teams/0.12.0/Rusty Teams.app/Contents/MacOS/teams"
+                "/opt/homebrew/Caskroom/rusty-teams/0.12.0/Rusty Teams NJ.app/Contents/MacOS/teams"
             ),
             |_| true
         ));
@@ -817,13 +820,13 @@ mod tests {
     #[test]
     fn a_homebrew_copy_is_known_by_the_link_in_the_caskroom() {
         let directory = tempfile::tempdir().unwrap();
-        let bundle = directory.path().join("Applications/Rusty Teams.app");
+        let bundle = directory.path().join("Applications/Rusty Teams NJ.app");
         let version = directory.path().join("Homebrew/rusty-teams/0.12.0");
         fs::create_dir_all(&bundle).unwrap();
         fs::create_dir_all(&version).unwrap();
         let caskroom = directory.path().join("Homebrew");
         assert!(!is_homebrew_bundle(&bundle, &[&caskroom]));
-        std::os::unix::fs::symlink(&bundle, version.join("Rusty Teams.app")).unwrap();
+        std::os::unix::fs::symlink(&bundle, version.join("Rusty Teams NJ.app")).unwrap();
         assert!(is_homebrew_bundle(&bundle, &[&caskroom]));
         assert!(!is_homebrew_bundle(&bundle, &[]));
     }
@@ -834,8 +837,8 @@ mod tests {
         let apps = directory.path().join("Applications");
         let staging = directory.path().join("staging");
         let extracted = directory.path().join("extracted");
-        let bundle = apps.join("Rusty Teams.app");
-        let extracted_app = extracted.join("Rusty Teams.app");
+        let bundle = apps.join("Rusty Teams NJ.app");
+        let extracted_app = extracted.join("Rusty Teams NJ.app");
         fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
         fs::write(bundle.join("Contents/MacOS/teams"), "old").unwrap();
         fs::create_dir_all(extracted_app.join("Contents/MacOS")).unwrap();

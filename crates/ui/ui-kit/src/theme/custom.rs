@@ -43,7 +43,7 @@ pub fn themes_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(THEMES_DIR_ENV).filter(|path| !path.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    directories::BaseDirs::new().map(|base| base.config_dir().join("rusty-teams").join("themes"))
+    directories::BaseDirs::new().map(|base| base.config_dir().join("rusty-teams-nj").join("themes"))
 }
 
 /// Reads the themes from adapters and the user's theme files. Slow enough (file system) to keep off the UI thread.

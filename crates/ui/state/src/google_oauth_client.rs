@@ -9,7 +9,7 @@ use store::account::Account;
 use chatsvc::GoogleOAuth;
 
 pub const CLIENT_ID_KEY: &str = "calendar.google_client_id";
-const SERVICE: &str = "rusty-teams.google-oauth";
+const SERVICE: &str = "rusty-teams-nj.google-oauth";
 const ACCOUNT: &str = "desktop";
 
 pub enum GoogleClientSave {

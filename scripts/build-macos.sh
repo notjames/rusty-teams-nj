@@ -81,7 +81,7 @@ mkdir -p "$outputDirectory"
 # (detach() only sets a process group, which does not change that), so macOS
 # charges its privacy requests to this bundle. Without the key, a passkey
 # sign-in (phone over Bluetooth) makes TCC abort the browser.
-app="$outputDirectory/Rusty Teams.app"
+app="$outputDirectory/Rusty Teams NJ.app"
 binary="$(basename "$output")"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repoRoot/Cargo.toml" | head -1)"
 rm -rf "$app"
