@@ -1,12 +1,18 @@
 use std::sync::OnceLock;
 
+use calling::ShareKind;
 use gpui_kit::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::connection::Connection as _;
+use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
-use x11rb::protocol::xproto::{AtomEnum, ClipOrdering, ConnectionExt as _, PropMode};
+use x11rb::protocol::xproto::{
+    AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, PropMode, StackMode,
+};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+
+use super::{NativeHandle, ScreenRect, ShareGeometry, WorkArea};
 
 const WINDOW_ICON_SIZES: [u32; 3] = [32, 64, 128];
 
@@ -107,6 +113,178 @@ pub fn set_window_icon(window: &Window, png: &[u8]) {
     if let (Some(id), Some(property)) = (x11_window_id(window), window_icon_property(png)) {
         let _ = write_window_icon(None, id, &property);
     }
+}
+
+pub fn native_handle(window: &Window) -> Option<NativeHandle> {
+    x11_window_id(window).map(|id| id as NativeHandle)
+}
+
+pub fn prepare_overlay_window(handle: NativeHandle) {
+    let Ok(window) = u32::try_from(handle) else {
+        return;
+    };
+    let Ok((connection, _)) = RustConnection::connect(None) else {
+        return;
+    };
+    let intern = |name: &[u8]| {
+        connection
+            .intern_atom(false, name)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom)
+    };
+    let Some(wm_state) = intern(b"_NET_WM_STATE") else {
+        return;
+    };
+    let states: Vec<u32> = [
+        b"_NET_WM_STATE_ABOVE".as_slice(),
+        b"_NET_WM_STATE_SKIP_TASKBAR".as_slice(),
+        b"_NET_WM_STATE_SKIP_PAGER".as_slice(),
+    ]
+    .into_iter()
+    .filter_map(intern)
+    .collect();
+    if states.is_empty() {
+        return;
+    }
+    let _ =
+        connection.change_property32(PropMode::REPLACE, window, wm_state, AtomEnum::ATOM, &states);
+    let _ = connection.flush();
+}
+
+pub fn place_rect(handle: NativeHandle, x: i32, y: i32, width: i32, height: i32) {
+    let Ok(window) = u32::try_from(handle) else {
+        return;
+    };
+    let Ok((connection, _)) = RustConnection::connect(None) else {
+        return;
+    };
+    let aux = ConfigureWindowAux::new()
+        .x(x)
+        .y(y)
+        .width(width.max(1) as u32)
+        .height(height.max(1) as u32)
+        .stack_mode(StackMode::ABOVE);
+    let _ = connection.configure_window(window, &aux);
+    let _ = connection.flush();
+}
+
+pub fn show_window(handle: NativeHandle) {
+    let Ok(window) = u32::try_from(handle) else {
+        return;
+    };
+    let Ok((connection, _)) = RustConnection::connect(None) else {
+        return;
+    };
+    let _ = connection.map_window(window);
+    let _ = connection.flush();
+}
+
+pub fn hide_window(handle: NativeHandle) {
+    let Ok(window) = u32::try_from(handle) else {
+        return;
+    };
+    let Ok((connection, _)) = RustConnection::connect(None) else {
+        return;
+    };
+    let _ = connection.unmap_window(window);
+    let _ = connection.flush();
+}
+
+pub fn window_rect(handle: NativeHandle) -> Option<ScreenRect> {
+    let window = u32::try_from(handle).ok()?;
+    let (connection, screen_number) = RustConnection::connect(None).ok()?;
+    let root = connection.setup().roots.get(screen_number)?.root;
+    let geom = connection.get_geometry(window).ok()?.reply().ok()?;
+    let translated = connection
+        .translate_coordinates(window, root, 0, 0)
+        .ok()?
+        .reply()
+        .ok()?;
+    let left = i32::from(translated.dst_x);
+    let top = i32::from(translated.dst_y);
+    let width = i32::from(geom.width);
+    let height = i32::from(geom.height);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(ScreenRect {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    })
+}
+
+fn x11_screen_rect(id: u64) -> Option<ScreenRect> {
+    let (connection, screen_number) = RustConnection::connect(None).ok()?;
+    let screen = connection.setup().roots.get(screen_number)?;
+    if let Ok(cookie) = connection.randr_get_monitors(screen.root, true)
+        && let Ok(reply) = cookie.reply()
+        && !reply.monitors.is_empty()
+    {
+        let chosen = reply
+            .monitors
+            .get(id as usize)
+            .or_else(|| reply.monitors.iter().find(|m| m.primary))
+            .or_else(|| reply.monitors.first())?;
+        let left = i32::from(chosen.x);
+        let top = i32::from(chosen.y);
+        let width = i32::from(chosen.width);
+        let height = i32::from(chosen.height);
+        if width > 0 && height > 0 {
+            return Some(ScreenRect {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            });
+        }
+    }
+    Some(ScreenRect {
+        left: 0,
+        top: 0,
+        right: i32::from(screen.width_in_pixels),
+        bottom: i32::from(screen.height_in_pixels),
+    })
+}
+
+fn work_area_for(target: ScreenRect) -> WorkArea {
+    WorkArea {
+        left: target.left,
+        top: target.top,
+        right: target.right,
+        bottom: target.bottom,
+        scale: 1.,
+    }
+}
+
+pub fn share_geometry(kind: ShareKind, id: u64) -> Option<ShareGeometry> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if kind == ShareKind::Screen
+            && let Some((x, y, w, h)) = calling::wayland_dmabuf::active_portal_share_rect()
+        {
+            let target = ScreenRect {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            };
+            return Some(ShareGeometry {
+                target,
+                work: work_area_for(target),
+            });
+        }
+        return None;
+    }
+    let target = match kind {
+        ShareKind::Screen => x11_screen_rect(id)?,
+        ShareKind::Window => window_rect(id as NativeHandle)?,
+    };
+    Some(ShareGeometry {
+        target,
+        work: work_area_for(target),
+    })
 }
 
 #[cfg(test)]

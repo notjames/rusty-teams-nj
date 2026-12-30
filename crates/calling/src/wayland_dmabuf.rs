@@ -348,10 +348,54 @@ fn extract_session_handle(results: &HashMap<String, OwnedValue>) -> Option<Strin
     None
 }
 
-fn extract_first_stream_node_id(results: &HashMap<String, OwnedValue>) -> Option<u32> {
+static ACTIVE_PORTAL_SHARE_RECT: std::sync::Mutex<Option<(i32, i32, i32, i32)>> =
+    std::sync::Mutex::new(None);
+
+/// Active Wayland portal screen-share geometry `(x, y, width, height)` when
+/// the compositor reported both `position` and `size` for the shared stream.
+pub fn active_portal_share_rect() -> Option<(i32, i32, i32, i32)> {
+    ACTIVE_PORTAL_SHARE_RECT
+        .lock()
+        .ok()
+        .and_then(|guard| *guard)
+}
+
+struct PortalShareRectGuard;
+
+impl PortalShareRectGuard {
+    fn set(rect: Option<(i32, i32, i32, i32)>) -> Self {
+        if let Ok(mut guard) = ACTIVE_PORTAL_SHARE_RECT.lock() {
+            *guard = rect;
+        }
+        Self
+    }
+}
+
+impl Drop for PortalShareRectGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = ACTIVE_PORTAL_SHARE_RECT.lock() {
+            *guard = None;
+        }
+    }
+}
+
+fn extract_first_stream_info(
+    results: &HashMap<String, OwnedValue>,
+) -> Option<(u32, Option<(i32, i32, i32, i32)>)> {
     let streams_val = results.get("streams")?;
     let streams = Vec::<(u32, HashMap<String, OwnedValue>)>::try_from(streams_val.clone()).ok()?;
-    streams.first().map(|(node_id, _)| *node_id)
+    let (node_id, props) = streams.first()?;
+    let pos = props
+        .get("position")
+        .and_then(|v| <(i32, i32)>::try_from(v.clone()).ok());
+    let size = props
+        .get("size")
+        .and_then(|v| <(i32, i32)>::try_from(v.clone()).ok());
+    let rect = match (pos, size) {
+        (Some((x, y)), Some((w, h))) if w > 0 && h > 0 => Some((x, y, w, h)),
+        _ => None,
+    };
+    Some((*node_id, rect))
 }
 
 enum PortalNegotiation {
@@ -361,6 +405,7 @@ enum PortalNegotiation {
         closed_stream: Option<MessageStream>,
         pw_fd: OwnedFd,
         node_id: u32,
+        rect: Option<(i32, i32, i32, i32)>,
     },
     Cancelled,
     Stopped,
@@ -566,22 +611,22 @@ async fn negotiate_portal_stream_on(
         return negotiation_failure(stop);
     };
 
-    let node_id =
-        match classify_portal_start(start_code, extract_first_stream_node_id(&start_results)) {
-            PortalStartOutcome::Selected(id) => id,
-            PortalStartOutcome::Cancelled => {
-                close_portal_session(&connection, &session_path).await;
-                return if stop.load(Ordering::SeqCst) {
-                    PortalNegotiation::Stopped
-                } else {
-                    PortalNegotiation::Cancelled
-                };
-            }
-            PortalStartOutcome::Failed => {
-                close_portal_session(&connection, &session_path).await;
-                return negotiation_failure(stop);
-            }
-        };
+    let stream_info = extract_first_stream_info(&start_results);
+    let (node_id, rect) = match classify_portal_start(start_code, stream_info.map(|(id, _)| id)) {
+        PortalStartOutcome::Selected(id) => (id, stream_info.and_then(|(_, rect)| rect)),
+        PortalStartOutcome::Cancelled => {
+            close_portal_session(&connection, &session_path).await;
+            return if stop.load(Ordering::SeqCst) {
+                PortalNegotiation::Stopped
+            } else {
+                PortalNegotiation::Cancelled
+            };
+        }
+        PortalStartOutcome::Failed => {
+            close_portal_session(&connection, &session_path).await;
+            return negotiation_failure(stop);
+        }
+    };
 
     // 4. OpenPipeWireRemote
     let empty_options: HashMap<&str, Value<'_>> = HashMap::new();
@@ -614,6 +659,7 @@ async fn negotiate_portal_stream_on(
         closed_stream,
         pw_fd: OwnedFd::from(pw_fd),
         node_id,
+        rect,
     }
 }
 
@@ -638,7 +684,7 @@ pub(crate) fn run_dmabuf_portal_capture(
         return;
     };
 
-    let (connection, session_path, mut closed_stream, pw_fd, node_id) =
+    let (connection, session_path, mut closed_stream, pw_fd, node_id, portal_rect) =
         match runtime.block_on(negotiate_portal_stream(kind, stop)) {
             PortalNegotiation::Ready {
                 connection,
@@ -646,7 +692,15 @@ pub(crate) fn run_dmabuf_portal_capture(
                 closed_stream,
                 pw_fd,
                 node_id,
-            } => (connection, session_path, closed_stream, pw_fd, node_id),
+                rect,
+            } => (
+                connection,
+                session_path,
+                closed_stream,
+                pw_fd,
+                node_id,
+                rect,
+            ),
             PortalNegotiation::Cancelled => {
                 if !stop.load(Ordering::SeqCst) {
                     outcome(PortalFollowUp::Quiet);
@@ -718,6 +772,7 @@ pub(crate) fn run_dmabuf_portal_capture(
         return;
     }
 
+    let _share_rect_guard = PortalShareRectGuard::set(portal_rect);
     outcome(PortalFollowUp::Share(ShareSource {
         id: 0,
         kind,
