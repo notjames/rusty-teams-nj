@@ -3150,6 +3150,11 @@ impl SidebarView {
     pub fn collapse_list(&mut self, cx: &mut Context<Self>) {
         if self.tab == SidebarTab::Chats {
             self.inbox.collapsed_unified.extend(SECTION_KEYS);
+            if !self.inbox.enabled() && lists_channels(self.tab, self.state.read(cx)) {
+                self.state.update(cx, |state, cx| {
+                    state.collapse_sections(&[super::super::TEAMS_SECTION_ID.to_owned()], cx)
+                });
+            }
             cx.notify();
         }
         if lists_channels(self.tab, self.state.read(cx)) {
@@ -3404,6 +3409,7 @@ mod tests {
             muted: false,
             keeps_stored_time: false,
             members: Vec::new(),
+            bots: Vec::new(),
             last_message_preview: None,
             last_message_sender_id: None,
             last_message_sender_name: None,
@@ -3413,6 +3419,7 @@ mod tests {
             without_last_message: false,
             picture_url: None,
             picture_known: false,
+            threaded: None,
         }
     }
 

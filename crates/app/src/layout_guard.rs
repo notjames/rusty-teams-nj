@@ -5337,6 +5337,113 @@ pub(crate) mod frames {
         );
     }
 
+    fn click_at(visual: &mut VisualTestContext, position: gpui_kit::Point<Pixels>) {
+        visual.simulate_mouse_down(position, MouseButton::Left, Default::default());
+        visual.simulate_mouse_up(position, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+    }
+
+    /// Mounts with the unified inbox off, which shows upstream's chat list.
+    fn mount_with_chat_list(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::AnyWindowHandle, Entity<AppState>) {
+        mount_prepared(cx, false, |app, cx| {
+            let store = &app.read(cx).store;
+            store
+                .set_meta("sidebar_unified_inbox", "0")
+                .expect("inbox setting stored");
+            store
+                .set_meta("sidebar_unified_filter_pills", "[]")
+                .expect("filter pills cleared");
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_teams_section_of_the_combined_view_closes_like_the_chat_sections(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::views::shortcuts::{CollapseAllSections, FilterUnreadChats, NextConversation};
+        use crate::views::sidebar::{CHANNEL_ROW_TAG, TEAM_ROW_TAG, TEAMS_SECTION_ID};
+        use teams_core::ChatSection;
+
+        let (handle, app) = mount_with_chat_list(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(2400.)));
+        let header: &'static str =
+            Box::leak(section_header_selector(TEAMS_SECTION_ID).into_boxed_str());
+        visual.update(|_, cx| {
+            app.update(cx, |state, cx| {
+                state.set_chat_section(ChatSection::CombinedView, true, cx)
+            })
+        });
+        collect(&mut visual, Some(CHANNEL_ROW_TAG));
+        let channel = visual.debug_bounds(CHANNEL_ROW_TAG).expect("team channel");
+        visual.simulate_click(channel.center(), Default::default());
+        let selected = visual.update(|_, cx| app.read(cx).selection.clone());
+        assert!(matches!(selected, Some(Selection::Channel(_))));
+        let click = |visual: &mut VisualTestContext| {
+            let bounds = visual.debug_bounds(header).expect("section header");
+            visual.simulate_click(bounds.center(), Default::default());
+            collect(visual, Some(header));
+        };
+        click(&mut visual);
+        assert!(visual.debug_bounds(TEAM_ROW_TAG).is_none(), "closed");
+        visual.update(|window, cx| window.dispatch_action(Box::new(NextConversation), cx));
+        let next = visual.update(|_, cx| app.read(cx).selection.clone());
+        assert!(
+            matches!(next, Some(Selection::Chat(_))),
+            "steps over the channels"
+        );
+
+        // The filter looks into the closed section.
+        visual.update(|window, cx| window.dispatch_action(Box::new(FilterUnreadChats), cx));
+        collect(&mut visual, Some(TEAM_ROW_TAG));
+        assert!(visual.debug_bounds(TEAM_ROW_TAG).is_some());
+        visual.update(|window, cx| window.dispatch_action(Box::new(FilterUnreadChats), cx));
+        collect(&mut visual, Some(header));
+        assert!(visual.debug_bounds(TEAM_ROW_TAG).is_none());
+
+        click(&mut visual);
+        assert!(visual.debug_bounds(TEAM_ROW_TAG).is_some(), "open again");
+        visual.update(|window, cx| window.dispatch_action(Box::new(CollapseAllSections), cx));
+        collect(&mut visual, Some(header));
+        assert!(visual.debug_bounds(TEAM_ROW_TAG).is_none(), "collapse all");
+        let closed = visual.update(|_, cx| app.read(cx).collapsed.contains(TEAMS_SECTION_ID));
+        assert!(closed);
+    }
+
+    /// The demo keeps a favorite channel in Favorites between two chats. Its row takes the chat
+    /// row's slot, with message previews and without, and never runs into the row below it.
+    #[gpui_kit::test]
+    fn a_favorite_channel_fills_a_chat_row_slot(cx: &mut TestAppContext) {
+        use crate::views::sidebar::channel_row_selector;
+        use teams_core::ChatSection;
+        let (handle, app) = mount_with_chat_list(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        let channel: &'static str =
+            Box::leak(channel_row_selector("demo-channel-1-2").into_boxed_str());
+        let below: &'static str =
+            Box::leak(chat_row_selector("demo-chat-release").into_boxed_str());
+        for (previews, height) in [(true, 54.), (false, 32.)] {
+            visual.update(|_, cx| {
+                app.update(cx, |state, cx| {
+                    state.set_chat_section(ChatSection::MessagePreviews, previews, cx)
+                })
+            });
+            collect(&mut visual, Some(channel));
+            let row = visual
+                .debug_bounds(channel)
+                .expect("favorite channel listed");
+            let next = visual.debug_bounds(below).expect("next favorite listed");
+            assert_eq!(f32::from(row.size.height), height, "previews {previews}");
+            assert!(
+                row.bottom() <= next.top(),
+                "previews {previews}: row runs into the next one"
+            );
+        }
+    }
+
     #[gpui_kit::test]
     fn menu_items_keep_one_icon_gap_and_centred_icons(cx: &mut TestAppContext) {
         let (handle, _) = mount(cx);
@@ -5829,16 +5936,16 @@ pub(crate) mod frames {
             .collect()
     }
 
-    /// In the narrowest window History's filters end inside History's padding, on one
-    /// line.
+    /// In the narrowest window History's filters end inside History's padding. With the fork's
+    /// extra `Live` filter pill, they may wrap onto a second line at 640px.
     #[gpui_kit::test]
     fn calls_history_filters_fit_the_narrowest_window(cx: &mut TestAppContext) {
         let filters = history_filters_in_the_narrowest_window(cx, 1.);
+        let mut lines: Vec<Pixels> = filters.iter().map(|filter| filter.top()).collect();
+        lines.dedup();
         assert!(
-            filters
-                .iter()
-                .all(|filter| filter.top() == filters[0].top()),
-            "the filters do not share a line: {}",
+            lines.len() <= 2,
+            "the filters take too many lines: {}",
             filters
                 .iter()
                 .map(|&filter| describe(filter))
@@ -9693,7 +9800,7 @@ const OUTLINE_ALLOWLIST: &[(&str, &str, &str)] = &[
     ),
     ("settings_controls.rs", "if invalid", "input field"),
     (
-        "views/sidebar/unified.rs",
+        "views/sidebar/inbox/unified.rs",
         "theme::border()",
         "requested faint frame around the Inbox sections that Show/Hide toggles together",
     ),
@@ -9703,7 +9810,7 @@ const OUTLINE_ALLOWLIST: &[(&str, &str, &str)] = &[
         "disabled filter pill, not a surface",
     ),
     (
-        "views/sidebar/unified.rs",
+        "views/sidebar/inbox/unified.rs",
         "if checked",
         "circular radio button, not a surface",
     ),
