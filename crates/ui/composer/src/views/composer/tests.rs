@@ -7440,18 +7440,24 @@ two https://c.d"
         assert_eq!(typist.draft().lines(), [teams_core::LineKind::Code(None)]);
     }
 
+    /// This fork leaves a fence as typed in Markdown mode, so no language is detected in it.
+    /// This fork leaves a fence as typed in Markdown mode, so no language is detected in it.
     #[gpui_kit::test]
     fn an_explicit_plaintext_fence_stays_plain_text(cx: &mut TestAppContext) {
         let mut plain = markdown_typist(cx);
         plain.type_text("```plaintext");
         plain.press("shift-enter");
         plain.type_text("fn main() { println!(\"hi\"); }");
+        let draft = plain.draft();
+        assert_eq!(
+            draft.text(),
+            "```plaintext\nfn main() { println!(\"hi\"); }"
+        );
         assert!(
-            plain
-                .draft()
+            draft
                 .lines()
                 .iter()
-                .all(|kind| *kind == teams_core::LineKind::Code(None))
+                .all(|kind| *kind == teams_core::LineKind::Text)
         );
     }
 }

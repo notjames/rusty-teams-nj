@@ -61,7 +61,7 @@ use crate::sidebar_model::{
     channel_hoisted, channel_name_style, channel_shown, channel_shows_unread, chat_name_style,
     deleted_chat_preview, empty_folder_hint, older_chats_trigger_resets, step_id,
     step_id_from_removed, team_badge, team_channel_rows, team_hoisted, team_name_style,
-    visible_channel_ids, visible_chat_ids, wants_older_chats,
+    teams_badge, teams_have_unread, visible_channel_ids, visible_chat_ids, wants_older_chats,
 };
 use crate::theme;
 use app_ui_kit::render::elements::{emoji_label, emoji_text};
@@ -2135,6 +2135,7 @@ impl SidebarView {
     ) -> bool {
         let view = cx.entity();
         let filtering = filter.is_active();
+        let collapsed = combined && self.teams_section_collapsed(cx);
         let mut team_keys = Vec::new();
         let has_teams = {
             let state = self.state.read(cx);
@@ -2217,8 +2218,18 @@ impl SidebarView {
                     .iter()
                     .flat_map(|team| &team.channels)
                     .any(|channel| state.running_meeting(&channel.id).is_some());
-                self.plain_header(tr("settings.notifications.teams_channels"), live)
+                // Alone in its tab, or filtered, the list has nothing to close.
+                if combined && !self.chat_filter.is_active() {
+                    self.teams_section_header(teams, live, collapsed)
+                        .into_any_element()
+                } else {
+                    self.plain_header(tr("settings.notifications.teams_channels"), live)
+                        .into_any_element()
+                }
             });
+            if collapsed {
+                return !teams.is_empty();
+            }
             let hidden_teams: Vec<&SidebarTeam> =
                 teams.iter().filter(|entry| entry.hidden).collect();
             for entry in teams
@@ -2498,6 +2509,38 @@ impl SidebarView {
                 state.request_presence(presence_users, cx);
             });
         });
+    }
+
+    /// The channels in the chat list, all closed at once. A filter looks into them anyway.
+    fn teams_section_collapsed(&self, cx: &App) -> bool {
+        !self.chat_filter.is_active() && self.state.read(cx).collapsed.contains(TEAMS_SECTION_ID)
+    }
+
+    /// Closed, it tells what the rows of closed teams would tell.
+    fn teams_section_header(
+        &self,
+        teams: &[SidebarTeam],
+        live: bool,
+        collapsed: bool,
+    ) -> impl IntoElement {
+        let badge = teams_badge(teams).filter(|_| collapsed);
+        let color = if collapsed && teams_have_unread(teams) {
+            theme::text()
+        } else {
+            theme::text_soft()
+        };
+        let state = self.state.clone();
+        section_head(
+            TEAMS_SECTION_ID,
+            tr("settings.notifications.teams_channels"),
+            collapsed,
+            color,
+        )
+        .children(badge.map(mention_badge))
+        .when(live, |header| header.child(live_camera()))
+        .on_click(move |_, _, cx| {
+            state.update(cx, |state, cx| state.toggle_collapsed(TEAMS_SECTION_ID, cx))
+        })
     }
 
     fn plain_header(&self, label: impl Into<SharedString>, live: bool) -> impl IntoElement {

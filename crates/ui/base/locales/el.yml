@@ -284,6 +284,10 @@ settings:
     picker_connect_hint: Συνδέστε το Google από τις Ρυθμίσεις › Ημερολόγιο
     ics_name_placeholder: "Αργίες"
   general:
+    unread_indicator: "Εμφάνιση ένδειξης μη αναγνωσμένων στο εικονίδιο ειδοποιήσεων και στη γραμμή εργασιών"
+    unread_indicator_detail: "Εμφανίζει μια κόκκινη κουκκίδα στα εικονίδια όταν φτάνει μη αναγνωσμένο μήνυμα (αν είναι ανενεργό, η κουκκίδα εμφανίζεται μόνο για @αναφορές)"
+    unread_in_title: "Εμφάνιση αριθμού μη αναγνωσμένων στον τίτλο του παραθύρου"
+    unread_in_title_detail: "Προσθέτει τον αριθμό μη αναγνωσμένων στην αρχή του τίτλου, π.χ. (3) Rusty Teams"
     auto_start: Αυτόματη εκκίνηση του Teams
     os_sso: "Σύνδεση με τον λογαριασμό Windows"
     os_sso_detail: "Ανενεργό: η Microsoft ζητά να επιλέξετε λογαριασμό. Ισχύει από την επόμενη σύνδεση."
@@ -584,6 +588,9 @@ settings:
     call_queue: "Κλήσεις από ουρά αναμονής"
     delegate: "Εκχωρημένες κλήσεις"
 rail:
+  inbox: "Εισερχόμενα"
+  chat_short: "Συνομιλία"
+  calendar_short: "Ημερολόγιο"
   activity: Δραστηριότητα
   chat: Συνομιλία
   teams: Ομάδες
@@ -1913,6 +1920,8 @@ shortcuts:
     composer: Μηνύματα και πλαίσιο σύνταξης
     calls: Κλήσεις
   label:
+    close_the_thread_side_pane: "Κλείσιμο του πλαϊνού παραθύρου νήματος"
+    quit: "Έξοδος"
     create_a_new_event: "Δημιουργία νέου συμβάντος"
     go_to_next_time_period: "Μετάβαση στην επόμενη χρονική περίοδο"
     go_to_previous_time_period: "Μετάβαση στην προηγούμενη χρονική περίοδο"
@@ -2918,6 +2927,7 @@ announcement:
   periwinkle: "Απαλό μπλε-μοβ"
   rose: "Ροζ"
 attachments:
+  click_to_retry: "Κάντε κλικ για νέα προσπάθεια"
   empty_file: "Το %{name} είναι κενό."
   kind_archive: "Συμπιεσμένο αρχείο"
   kind_excel: "Υπολογιστικό φύλλο Excel"

@@ -489,7 +489,7 @@ mod tests {
                 }
             }
         });
-        let bidi = Bidi::new(port);
+        let bidi = Bidi::new(port.into());
         let gave_up = tokio::time::timeout(Duration::from_millis(100), bidi.connect()).await;
         assert!(gave_up.is_err());
         bidi.connect().await.unwrap();
