@@ -102,6 +102,8 @@ struct PipeWireApi {
                            uint32_t n_params) = nullptr;
   int (*pw_stream_disconnect)(struct pw_stream* stream) = nullptr;
   void (*pw_stream_destroy)(struct pw_stream* stream) = nullptr;
+  enum pw_stream_state (*pw_stream_get_state)(struct pw_stream* stream,
+                                               const char** error) = nullptr;
   int (*pw_stream_update_params)(struct pw_stream* stream,
                                  const struct spa_pod** params,
                                  uint32_t n_params) = nullptr;
@@ -155,6 +157,7 @@ const PipeWireApi* GetPipeWireApi() {
         LoadSym(handle, "pw_stream_disconnect",
                 &loaded->pw_stream_disconnect) &&
         LoadSym(handle, "pw_stream_destroy", &loaded->pw_stream_destroy) &&
+        LoadSym(handle, "pw_stream_get_state", &loaded->pw_stream_get_state) &&
         LoadSym(handle, "pw_stream_update_params",
                 &loaded->pw_stream_update_params) &&
         LoadSym(handle, "pw_stream_dequeue_buffer",
@@ -1269,21 +1272,6 @@ std::unique_ptr<PipeWireDmaBufStream> PipeWireDmaBufStream::Start(
     return nullptr;
   }
 
-  if (api->pw_thread_loop_start(impl->thread_loop) < 0) {
-    api->pw_core_disconnect(impl->core);
-    impl->core = nullptr;
-    api->pw_context_destroy(impl->context);
-    impl->context = nullptr;
-    api->pw_thread_loop_destroy(impl->thread_loop);
-    impl->thread_loop = nullptr;
-    return nullptr;
-  }
-
-  {
-    std::lock_guard<std::mutex> life_lock(impl->lifecycle_mutex);
-    impl->loop_running = true;
-  }
-
   static const struct pw_core_events kCoreEvents = {
       .version = PW_VERSION_CORE_EVENTS,
       .info = nullptr,
@@ -1311,10 +1299,25 @@ std::unique_ptr<PipeWireDmaBufStream> PipeWireDmaBufStream::Start(
       .trigger_done = nullptr,
   };
 
-  api->pw_thread_loop_lock(impl->thread_loop);
   pw_core_add_listener(impl->core, &impl->core_listener, &kCoreEvents,
                        impl.get());
   impl->core_listener_attached = true;
+
+  if (api->pw_thread_loop_start(impl->thread_loop) < 0) {
+    api->pw_core_disconnect(impl->core);
+    impl->core = nullptr;
+    api->pw_context_destroy(impl->context);
+    impl->context = nullptr;
+    api->pw_thread_loop_destroy(impl->thread_loop);
+    impl->thread_loop = nullptr;
+    return nullptr;
+  }
+  {
+    std::lock_guard<std::mutex> life_lock(impl->lifecycle_mutex);
+    impl->loop_running = true;
+  }
+
+  api->pw_thread_loop_lock(impl->thread_loop);
   struct pw_properties* props = api->pw_properties_new(
       PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture",
       PW_KEY_MEDIA_ROLE, "Screen", nullptr);
@@ -1341,6 +1344,12 @@ std::unique_ptr<PipeWireDmaBufStream> PipeWireDmaBufStream::Start(
       static_cast<enum pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT |
                                         PW_STREAM_FLAG_DONT_RECONNECT),
       param_pods.data(), static_cast<uint32_t>(param_pods.size()));
+  const char* stream_error = nullptr;
+  if (api->pw_stream_get_state(impl->stream, &stream_error) ==
+      PW_STREAM_STATE_ERROR) {
+    impl->NotifyEnded(true,
+                      stream_error ? stream_error : "PipeWire stream error");
+  }
   api->pw_thread_loop_unlock(impl->thread_loop);
 
   if (connect_res < 0) {
