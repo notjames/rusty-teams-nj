@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs Rusty Teams from its GitHub releases on Linux (x86_64 and ARM64) and macOS (Apple silicon).
 #
-#   curl -fsSL https://rusty-teams.app/install.sh | sh
-#   curl -fsSL https://rusty-teams.app/install.sh | sh -s -- --nightly
+#   curl -fsSL https://raw.githubusercontent.com/notjames/rusty-teams-nj/candidate/site/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/notjames/rusty-teams-nj/candidate/site/install.sh | sh -s -- --nightly
 #
 # Linux gets the package for its distro (.deb, .rpm or Arch), or the plain binary in
 # ~/.local/share/rusty-teams-nj when there is no such package or no sudo. macOS gets the app in
@@ -10,11 +10,11 @@
 # against the signature of the release key.
 set -eu
 
-REPO="danieldaeschle/rusty-teams"
+REPO="notjames/rusty-teams-nj"
 # By number, which stays the same when the repository moves to another owner.
-API="https://api.github.com/repositories/1409045630/releases"
+API="https://api.github.com/repositories/1493596946/releases"
 # The public halves of the release signing key, the same as RELEASE_PUBLIC_KEY of the builds.
-PUBLIC_KEYS="DVs5kaAXBQW5hJghxqqTl5YEEWTYtaPJGwYcnBkt5cU= aQO8Hgv6sosAY2U2GwgPBkOR81bvssSCIyoeRZkP6zE="
+PUBLIC_KEYS="GcobHHXc1Rri+LTPtF6XPrfCo9AwGBZmOuk1n0jCMP4="
 
 channel="stable"
 version=""
@@ -126,14 +126,13 @@ expected_hash() {
 
 # The releases from before the list was signed, each with the SHA-256 of its SHA256SUMS.
 UNSIGNED_RELEASES="
-v0.11.0 94231973f3165d27e2234b260dce43e0cdca27300807608920d763fd794cc206
-v0.12.0-nightly.202612230854 64322cc1d5e883412437251738a3c9dc51f5e682bfb419a50ec0bd9a77f5297b
-v0.12.0 fcb016b9ba73b56b3c627661de5c6e032890647ef83e96282e98ff2b6c0a4051
-v0.13.0-nightly.202612240859 ebbab0ef0647c05e185780cba09c99fbb3cd234f381cd828f448e7789221e5a3
-v0.13.0-nightly.202612250913 61d566e1de6d05a75d6e6a559753211e9ccd86339f40c85b0e2925d8077f7daa
-v0.13.0-nightly.202612260848 abd5e800517b8de3304bbb9015e7901d1504d0410a1b9ace8b2f1865bf83503d
-v0.13.0-nightly.202612270900 56b9f5b0121806cbf221ad4d3893b4fffeef0460797970a31928391b64fab05d
-v0.13.0-nightly.202612280958 5ff20f20361ea3bd0cbf121605c46b9c02dc3f99f266e3077f779c28109dff48
+v1.0.2-rc.1 e256175621af340e45bd1161c2600cf26fffc631bf23f55c9fdc12a81053c169
+v1.0.4-rc.1 a5f61a31db263a84143234efe5944cfadbc0b570c2af5b1f493e87ddec5f8480
+v1.0.4 b93faa8d071bfb319b0bb21bff7437c8afe758c8a9488b9f7f7b16dcd646e611
+v1.0.5-rc.1 fb6454f5a2a127f043d05e7ccd4a8cde5a988b83116709a500366a98fc7d1afc
+v1.0.5-rc.2 39b96996aef780401386fbe50d767384be83fcc6d369694ce3fd0063d1830fe9
+v1.0.5-rc.3 1caccd943f386325f4a015d9f630e5597e05d592adf89e7f9b71bdf5c54384e1
+v1.0.5-rc.4 e494b9b2448b5090686e3180a8f9e126448293af7b156405c6de7f14f50e4df4
 "
 
 # True when the SHA256SUMS in $work is the one that release $1 had.
