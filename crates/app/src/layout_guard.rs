@@ -1259,7 +1259,7 @@ pub(crate) mod frames {
         let (window, state) = mount(cx);
         let mut visual = VisualTestContext::from_window(window, cx);
         state.update(&mut visual, |state, cx| {
-            state.set_chat_section(ChatSection::CombinedView, combined, cx)
+            state.set_chat_section(teams_core::ChatSection::CombinedView, combined, cx)
         });
         collect(&mut visual, None);
         visual.simulate_keystrokes(if combined { "ctrl-2" } else { "ctrl-3" });
