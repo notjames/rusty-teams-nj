@@ -178,6 +178,11 @@ impl Account {
     }
 }
 
+/// Where the local MCP server listens unless the settings name another port.
+pub const MCP_PORT: u16 = 40616;
+/// Upstream's default. Its saved settings always name the port, so the copy gets [`MCP_PORT`].
+const UPSTREAM_MCP_PORT: u16 = 40615;
+
 /// Copied beside the databases. Logs and caches that fill again stay behind.
 const SEEDED_FILES: [&str; 2] = ["account-context.json", "orgs.json"];
 const SEEDED_FOLDER: &str = "call-backgrounds";
@@ -261,7 +266,27 @@ fn copy_database(from: &Path, to: &Path) -> Result<(), String> {
                 _ => {}
             }
         }
+        return Ok(());
     }
+    own_mcp_port(to).map_err(|error| error.to_string())
+}
+
+/// Moves a copied MCP setting off upstream's default port. A port the user chose stays.
+fn own_mcp_port(database: &Path) -> rusqlite::Result<()> {
+    let connection = Connection::open(database)?;
+    if !connection.table_exists(None, "meta")? {
+        return Ok(());
+    }
+    // Whole lines only: the settings are `key=value` lines.
+    connection.execute(
+        "UPDATE meta
+         SET value = trim(replace(char(10) || value || char(10),
+                                  char(10) || 'port=' || ?1 || char(10),
+                                  char(10) || 'port=' || ?2 || char(10)), char(10))
+         WHERE key IN ('mcp.settings', 'agents.settings')
+           AND instr(char(10) || value || char(10), char(10) || 'port=' || ?1 || char(10)) > 0",
+        [UPSTREAM_MCP_PORT.to_string(), MCP_PORT.to_string()],
+    )?;
     Ok(())
 }
 
@@ -424,6 +449,39 @@ mod tests {
         );
         assert_eq!(seed_from_upstream_dir(&src, &dst), Ok(false));
         assert_eq!(own.meta("key").unwrap().as_deref(), Some("own"));
+    }
+
+    #[test]
+    fn copied_mcp_settings_leave_the_upstream_port_and_keep_a_chosen_one() {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = (
+            root.path().join("RustyTeams"),
+            root.path().join("RustyTeamsNJ"),
+        );
+        let settings = "enabled=true\nport=40615\nwrite=false";
+        let upstream = crate::Store::open(&src.join("cache.sqlite3")).unwrap();
+        upstream.set_meta("mcp.settings", settings).unwrap();
+        let chosen = crate::Store::open(&src.join("cache-personal.sqlite3")).unwrap();
+        chosen
+            .set_meta("mcp.settings", "enabled=true\nport=50123")
+            .unwrap();
+
+        assert_eq!(seed_from_upstream_dir(&src, &dst), Ok(true));
+        let meta = |folder: &Path, file: &str| {
+            crate::Store::open(&folder.join(file))
+                .unwrap()
+                .meta("mcp.settings")
+                .unwrap()
+        };
+        assert_eq!(
+            meta(&dst, "cache.sqlite3").as_deref(),
+            Some("enabled=true\nport=40616\nwrite=false")
+        );
+        assert_eq!(
+            meta(&dst, "cache-personal.sqlite3").as_deref(),
+            Some("enabled=true\nport=50123")
+        );
+        assert_eq!(meta(&src, "cache.sqlite3").as_deref(), Some(settings));
     }
 
     #[test]
