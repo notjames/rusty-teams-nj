@@ -387,8 +387,14 @@ fn main() {
             .unwrap_or_else(|| data_path(diagnostics::PROCESS_FILE)),
     );
     let _ = diagnostics::enable_from_override();
-    if let Some(Err(error)) = folder_seed {
+    if let Some(Err(error)) = &folder_seed {
         diagnostics::record(format!("data folder: {error}"));
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(Ok(true)) = &folder_seed
+        && let Err(error) = browser::seed_choice_from_upstream()
+    {
+        diagnostics::record(format!("sign-in browser choice not copied: {error}"));
     }
     if let Some(Err(error)) = folder_move {
         diagnostics::record(format!("data folder: {error}"));

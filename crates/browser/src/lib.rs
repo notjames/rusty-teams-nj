@@ -43,7 +43,7 @@ pub use session::PersonalSignIn;
 pub use sign_in_choice::{
     BrowserPathError, InstalledBrowser, MAX_USER_AGENT_LEN, SignInBrowser, UserAgentError,
     automatic_browser, browser_display_name, installed_browsers, load_user_agent,
-    resolve_browser_path, save_user_agent, validate_user_agent,
+    resolve_browser_path, save_user_agent, seed_choice_from_upstream, validate_user_agent,
 };
 pub use targets::{APPS, App, LoginState, Mode, PERSONAL_APPS, Tab};
 pub use watchdog::{BrowserEvent, Watchdog, WatchdogConfig};

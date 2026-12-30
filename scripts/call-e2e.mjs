@@ -15,7 +15,7 @@ import { guestNow, measureFrames, saveRecordings, VIDEO_RECORDER } from './guest
 import { Browser, FAKE_MEDIA, NO_L16, PEER_HOOK, PEER_STATS } from './teams-web-cdp.mjs';
 
 const [workDir, givenLink] = process.argv.slice(2);
-const OWN_ENDPOINT = process.env.OWN_CDP ?? 'http://127.0.0.1:9222';
+const OWN_ENDPOINT = process.env.OWN_CDP ?? 'http://127.0.0.1:11222';
 const PROBE_DIR = process.env.PROBE_DIR ?? '/mnt/c/Users/dd/AppData/Local/Temp/call-e2e';
 const TEAMS_EXE = process.env.TEAMS_EXE ?? '/mnt/c/Users/dd/AppData/Local/Programs/ms-teams-linux/teams.exe';
 const POWERSHELL = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';

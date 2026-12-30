@@ -131,7 +131,7 @@ pub struct Browser {
 }
 
 /// Marker that Teams runs behind the MCAS proxy, next to the mode file
-/// (`rusty-teams-chrome.mode` gives `rusty-teams-chrome.mcas`).
+/// (`rusty-teams-nj-chrome.mode` gives `rusty-teams-nj-chrome.mcas`).
 fn mcas_marker(config: &Config) -> std::path::PathBuf {
     config.mode_file.with_extension("mcas")
 }
@@ -1906,9 +1906,9 @@ mod tests {
     #[test]
     fn mcas_marker_sits_next_to_the_mode_file_and_comes_and_goes() {
         let dir = tempfile::tempdir().unwrap();
-        let mode_file = dir.path().join("rusty-teams-chrome.mode");
+        let mode_file = dir.path().join("rusty-teams-nj-chrome.mode");
         let marker = mode_file.with_extension("mcas");
-        assert!(marker.ends_with("rusty-teams-chrome.mcas"));
+        assert!(marker.ends_with("rusty-teams-nj-chrome.mcas"));
         write_mcas_marker(&marker).unwrap();
         assert!(marker.exists());
         remove_mcas_marker(&marker).unwrap();
