@@ -328,8 +328,8 @@ fn stable_executable(executable: std::path::PathBuf) -> std::path::PathBuf {
 
 // APPDIR and APPIMAGE can be inherited by a different process. Only use the image
 // when this is the bundled binary that our AppRun starts.
-#[cfg(target_os = "linux")]
-fn appimage_executable(
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn appimage_executable(
     executable: &Path,
     app_dir: Option<&Path>,
     image: Option<&Path>,

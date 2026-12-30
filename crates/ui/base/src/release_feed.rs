@@ -60,6 +60,13 @@ const ASSET_SUFFIX: &str = "-unsupported";
 const EXECUTABLE_MAGIC: &[u8] = b"PK\x03\x04";
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 const ASSET_SUFFIX: &str = "-unsupported";
+
+/// The asset a copy installed in the update folder downloads.
+pub const PLATFORM_ASSET_SUFFIX: &str = ASSET_SUFFIX;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub const APPIMAGE_ASSET_SUFFIX: &str = "-linux-aarch64.AppImage";
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+pub const APPIMAGE_ASSET_SUFFIX: &str = "-linux-x86_64.AppImage";
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 const EXECUTABLE_MAGIC: &[u8] = b"\0unsupported";
 const PARTIAL_SUFFIX: &str = ".partial";
@@ -208,6 +215,16 @@ pub fn newest_update<'a>(
     include_prereleases: bool,
     releases: &'a [Release],
 ) -> Option<(&'a Release, &'a ReleaseAsset)> {
+    newest_update_with_suffix(running_tag, include_prereleases, releases, ASSET_SUFFIX)
+}
+
+/// The newest release with an asset ending in `suffix`, newer than `running_tag`.
+pub fn newest_update_with_suffix<'a>(
+    running_tag: &str,
+    include_prereleases: bool,
+    releases: &'a [Release],
+    suffix: &str,
+) -> Option<(&'a Release, &'a ReleaseAsset)> {
     let running = parse_version(running_tag)?;
     releases
         .iter()
@@ -219,7 +236,7 @@ pub fn newest_update<'a>(
             let asset = release
                 .assets
                 .iter()
-                .find(|asset| asset.name.ends_with(ASSET_SUFFIX))?;
+                .find(|asset| asset.name.ends_with(suffix))?;
             Some((version, release, asset))
         })
         .max_by(|left, right| left.0.cmp(&right.0))
@@ -725,6 +742,7 @@ async fn releases(
     client: &HttpClient,
     running_tag: &str,
     include_prereleases: bool,
+    suffix: &str,
 ) -> Result<Vec<Release>, String> {
     let refused = match get(client, &releases_url()).await {
         Ok(body) => return serde_json::from_slice(&body).map_err(|error| error.to_string()),
@@ -741,7 +759,7 @@ async fn releases(
         .iter_mut()
         .find(|release| Some(&release.tag_name) == newest.as_ref())
     {
-        release.assets = website_assets(client, &repository, &release.tag_name).await?;
+        release.assets = website_assets(client, &repository, &release.tag_name, suffix).await?;
     }
     Ok(releases)
 }
@@ -773,6 +791,7 @@ async fn website_assets(
     client: &HttpClient,
     repository: &str,
     tag: &str,
+    suffix: &str,
 ) -> Result<Vec<ReleaseAsset>, String> {
     let address =
         |name: &str| format!("https://github.com/{repository}/releases/download/{tag}/{name}");
@@ -782,7 +801,7 @@ async fn website_assets(
         let Some((digest, name)) = line.split_once("  ") else {
             continue;
         };
-        let size = if name.ends_with(ASSET_SUFFIX) {
+        let size = if name.ends_with(suffix) {
             content_length(client, &address(name)).await?
         } else {
             0
@@ -825,7 +844,7 @@ pub fn find_release(
 ) -> Task<Result<Option<TaggedRelease>, String>> {
     let client = cx.http_client();
     cx.background_executor().spawn(async move {
-        let releases = releases(&client, running_tag, include_prereleases).await?;
+        let releases = releases(&client, running_tag, include_prereleases, ASSET_SUFFIX).await?;
         Ok(
             newest_release(running_tag, include_prereleases, &releases).map(|release| {
                 TaggedRelease {
@@ -844,11 +863,24 @@ pub fn find_update(
     include_prereleases: bool,
     cx: &App,
 ) -> Task<Result<Option<AvailableUpdate>, String>> {
+    find_update_with_suffix(running_tag, include_prereleases, ASSET_SUFFIX, cx)
+}
+
+/// Looks for a release newer than `running_tag` with an asset ending in `suffix`
+/// (the AppImage of a copy that runs from one), without downloading it.
+pub fn find_update_with_suffix(
+    running_tag: &'static str,
+    include_prereleases: bool,
+    suffix: &'static str,
+    cx: &App,
+) -> Task<Result<Option<AvailableUpdate>, String>> {
     let client = cx.http_client();
     cx.background_executor().spawn(async move {
-        let releases = releases(&client, running_tag, include_prereleases).await?;
-        Ok(newest_update(running_tag, include_prereleases, &releases)
-            .map(|(release, asset)| AvailableUpdate::of(release, asset)))
+        let releases = releases(&client, running_tag, include_prereleases, suffix).await?;
+        Ok(
+            newest_update_with_suffix(running_tag, include_prereleases, &releases, suffix)
+                .map(|(release, asset)| AvailableUpdate::of(release, asset)),
+        )
     })
 }
 
@@ -1039,7 +1071,9 @@ mod tests {
             };
             async move { Ok(answer?) }
         });
-        let releases = releases(&client, "v1.0.0", false).await.unwrap();
+        let releases = releases(&client, "v1.0.0", false, ASSET_SUFFIX)
+            .await
+            .unwrap();
         let (release, asset) = newest_update("v1.0.0", false, &releases).unwrap();
         assert_eq!(release.tag_name, "v9.1.0");
         assert_eq!((asset.name.as_str(), asset.size), (name.as_str(), 42));
@@ -1142,6 +1176,20 @@ mod tests {
             "x86_64"
         };
         assert_eq!(ASSET_SUFFIX, asset_suffix_for(os, arch));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_appimage_copy_looks_for_the_appimage_asset() {
+        let mut release = release("v0.3.0", false);
+        let mut appimage = release.assets[0].clone();
+        appimage.name = format!("rusty-teams-0.3.0{APPIMAGE_ASSET_SUFFIX}");
+        release.assets.push(appimage);
+        let releases = [release];
+        let (_, asset) =
+            newest_update_with_suffix("v0.2.0", false, &releases, APPIMAGE_ASSET_SUFFIX).unwrap();
+        assert!(asset.name.ends_with(APPIMAGE_ASSET_SUFFIX));
+        assert!(asset.name.ends_with(".AppImage"));
     }
 
     #[test]

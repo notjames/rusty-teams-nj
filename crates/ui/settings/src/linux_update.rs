@@ -1,7 +1,8 @@
-//! Release check for every install kind. A Linux copy under `~/.local` asks, then
-//! downloads and swaps. Windows downloads quietly from the shell poll. Every other
-//! release build — including the single-file Flatpak bundle — opens the release page
-//! and leaves the binary in place. A build without a release tag stays quiet.
+//! Release check for every install kind. A Linux copy under `~/.local`, and an
+//! AppImage in a writable folder, ask, then download and swap. Windows downloads
+//! quietly from the shell poll. Every other release build — including the
+//! single-file Flatpak bundle — opens the release page and leaves the binary in
+//! place. A build without a release tag stays quiet.
 //! Settings > General uses `updates.enabled` and `updates.nightly`.
 
 use std::collections::HashMap;
@@ -219,17 +220,23 @@ pub fn checks_releases() -> bool {
     app_base::version::release_tag().is_some()
 }
 
-/// Linux under `~/.local` and writable macOS `.app` bundles replace themselves after the
-/// user agrees. Windows does that quietly from the shell poll, so this module does not
-/// download there.
-fn installed_release() -> Option<&'static str> {
+/// Linux under `~/.local`, a writable AppImage, and writable macOS `.app` bundles
+/// replace themselves after the user agrees. Windows does that quietly from the
+/// shell poll, so this module does not download there. The second value is the
+/// release asset suffix this copy downloads.
+fn installed_release() -> Option<(&'static str, &'static str)> {
     #[cfg(target_os = "linux")]
     {
-        crate::linux_install::updatable_release()
+        crate::linux_install::updatable_install()
     }
     #[cfg(target_os = "macos")]
     {
-        updater::self_update_allowed().then(app_base::version::running_release)
+        updater::self_update_allowed().then(|| {
+            (
+                app_base::version::running_release(),
+                release_feed::PLATFORM_ASSET_SUFFIX,
+            )
+        })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -308,7 +315,7 @@ pub fn start(cx: &mut App) {
         return;
     }
     ensure_state(cx);
-    if let Some(running_tag) = installed_release()
+    if let Some((running_tag, _suffix)) = installed_release()
         && let Some(tag) = staged_update(running_tag, nightly(cx))
     {
         set_stage(Stage::Ready(tag), cx);
@@ -345,7 +352,7 @@ pub fn check(manual: bool, cx: &mut App) {
         check_windows(manual, cx);
         return;
     }
-    let Some(running_tag) = installed_release() else {
+    let Some((running_tag, suffix)) = installed_release() else {
         check_notice(manual, cx);
         return;
     };
@@ -360,7 +367,7 @@ pub fn check(manual: bool, cx: &mut App) {
     if manual {
         notice(tr("install.update_checking"), cx);
     }
-    let find = release_feed::find_update(running_tag, nightly(cx), cx);
+    let find = release_feed::find_update_with_suffix(running_tag, nightly(cx), suffix, cx);
     cx.spawn(async move |cx| {
         let found = find.await;
         cx.update(|cx| match found {

@@ -12,6 +12,8 @@ use std::time::Duration;
 pub const POLL_INTERVAL: Duration = Duration::from_secs(15);
 
 const UPDATE_DIRECTORY: &str = "update";
+#[cfg(target_os = "linux")]
+const APPIMAGE_STAGING_DIRECTORY: &str = ".rusty-teams-nj-update";
 #[cfg(windows)]
 const EXE_NAME: &str = "teams.exe";
 #[cfg(windows)]
@@ -100,6 +102,23 @@ impl UpdatePaths {
             // It is deleted at the next start, so not a name that someone gives a copy of their own.
             old_exe: bundle.with_file_name(format!(".{name}.rusty-teams-previous.app")),
             update_exe: staging_dir.join(MACOS_BUNDLE_ARCHIVE),
+            version_file: staging_dir.join(VERSION_FILE_NAME),
+            pdb: staging_dir.join(PDB_NAME),
+            update_pdb: staging_dir.join(PDB_NAME),
+        }
+    }
+
+    /// An AppImage replaces the file it runs from; the download is staged in a hidden
+    /// folder beside it, so the swap stays on that folder's filesystem.
+    #[cfg(target_os = "linux")]
+    pub fn for_appimage(image: &Path) -> UpdatePaths {
+        let name = image.file_name().unwrap_or_default().to_string_lossy();
+        let directory = image.parent().unwrap_or_else(|| Path::new("."));
+        let staging_dir = directory.join(APPIMAGE_STAGING_DIRECTORY);
+        UpdatePaths {
+            exe: image.to_owned(),
+            old_exe: image.with_file_name(format!("{name}.old")),
+            update_exe: staging_dir.join(&*name),
             version_file: staging_dir.join(VERSION_FILE_NAME),
             pdb: staging_dir.join(PDB_NAME),
             update_pdb: staging_dir.join(PDB_NAME),
@@ -264,6 +283,10 @@ pub fn current_paths() -> Option<UpdatePaths> {
         && let Some(staging_dir) = macos_staging_dir()
     {
         return Some(UpdatePaths::for_macos_bundle(&bundle, &staging_dir));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(image) = APPIMAGE_TARGET.as_deref() {
+        return Some(UpdatePaths::for_appimage(image));
     }
     Some(UpdatePaths::beside(&exe))
 }
@@ -449,7 +472,7 @@ fn is_homebrew_bundle(bundle: &Path, caskrooms: &[&Path]) -> bool {
             })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn is_dir_writable(dir: &Path) -> bool {
     tempfile::NamedTempFile::new_in(dir).is_ok()
 }
@@ -463,6 +486,36 @@ fn macos_update_allowed(executable: &Path, writable: impl FnOnce(&Path) -> bool)
         return false;
     }
     bundle.parent().is_some_and(writable)
+}
+
+/// The image this process runs from, when its folder accepts the swap. `APPDIR` and
+/// `APPIMAGE` can be inherited by another process, so only the bundled binary counts.
+#[cfg(any(target_os = "linux", test))]
+fn appimage_update_target(
+    executable: Option<&Path>,
+    app_dir: Option<&Path>,
+    image: Option<&Path>,
+    writable: impl FnOnce(&Path) -> bool,
+) -> Option<PathBuf> {
+    let image = crate::autostart::appimage_executable(executable?, app_dir, image)?;
+    image.parent().is_some_and(writable).then_some(image)
+}
+
+#[cfg(target_os = "linux")]
+static APPIMAGE_TARGET: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+    appimage_update_target(
+        std::env::current_exe().ok().as_deref(),
+        std::env::var_os("APPDIR").as_deref().map(Path::new),
+        std::env::var_os("APPIMAGE").as_deref().map(Path::new),
+        is_dir_writable,
+    )
+});
+
+/// Whether this copy runs from an AppImage it may replace: the bundled binary of a
+/// writable folder. A read-only one keeps the release page instead.
+#[cfg(target_os = "linux")]
+pub fn appimage_update_allowed() -> bool {
+    crate::release_signature::required() && APPIMAGE_TARGET.is_some()
 }
 
 pub fn previous_process_id(relaunch_value: &str) -> Option<u32> {
@@ -544,20 +597,22 @@ mod platform {
     pub fn terminate_current() {}
 }
 
-/// Whether this build may replace itself from GitHub releases. On Linux only the copy
-/// installed in `~/.local/share/rusty-teams` updates; a binary run from a
-/// build folder or a package location is left alone. On macOS only a writable, non-Homebrew,
-/// non-translocated `.app` bundle updates itself by replacing the whole `.app`.
+/// Whether this build may replace itself from GitHub releases. On Linux the copy
+/// installed in `~/.local/share/rusty-teams` updates, and so does an AppImage in a
+/// writable folder; a binary run from a build folder or a package location is left
+/// alone. On macOS only a writable, non-Homebrew, non-translocated `.app` bundle
+/// updates itself by replacing the whole `.app`.
 pub fn self_update_allowed() -> bool {
     if !crate::release_signature::required() {
         return false;
     }
     #[cfg(target_os = "linux")]
     {
-        std::env::current_exe().is_ok_and(|executable| {
-            crate::linux_desktop::Layout::current()
-                .is_some_and(|layout| crate::linux_desktop::is_installed(&executable, &layout))
-        })
+        appimage_update_allowed()
+            || std::env::current_exe().is_ok_and(|executable| {
+                crate::linux_desktop::Layout::current()
+                    .is_some_and(|layout| crate::linux_desktop::is_installed(&executable, &layout))
+            })
     }
     #[cfg(target_os = "macos")]
     {
@@ -872,5 +927,61 @@ mod tests {
             "old"
         );
         assert!(paths.version_file.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_appimage_of_the_bundled_binary_in_a_writable_folder_is_the_update_target() {
+        let mounted = Path::new("/tmp/.mountX/usr/bin/teams");
+        let app_dir = Path::new("/tmp/.mountX");
+        let image = Some(Path::new("/home/user/Apps/Rusty Teams NJ.AppImage"));
+        assert_eq!(
+            appimage_update_target(Some(mounted), Some(app_dir), image, |_| true),
+            image.map(Path::to_path_buf)
+        );
+        assert_eq!(
+            appimage_update_target(Some(mounted), Some(app_dir), image, |_| false),
+            None
+        );
+        assert_eq!(
+            appimage_update_target(
+                Some(Path::new("/usr/bin/teams")),
+                Some(app_dir),
+                image,
+                |_| true
+            ),
+            None
+        );
+        assert_eq!(
+            appimage_update_target(
+                Some(mounted),
+                Some(app_dir),
+                Some(Path::new("relative.AppImage")),
+                |_| true
+            ),
+            None
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_appimage_update_keeps_its_name_and_stages_beside_it() {
+        let image = Path::new("/home/user/Apps/rusty-teams-1.0.5-linux-x86_64.AppImage");
+        let paths = UpdatePaths::for_appimage(image);
+        assert_eq!(paths.exe, image);
+        assert_eq!(
+            paths.old_exe,
+            Path::new("/home/user/Apps/rusty-teams-1.0.5-linux-x86_64.AppImage.old")
+        );
+        assert_eq!(
+            paths.update_exe,
+            Path::new(
+                "/home/user/Apps/.rusty-teams-nj-update/rusty-teams-1.0.5-linux-x86_64.AppImage"
+            )
+        );
+        assert_eq!(
+            paths.version_file,
+            Path::new("/home/user/Apps/.rusty-teams-nj-update/version.txt")
+        );
     }
 }
