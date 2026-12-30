@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use store::{
@@ -146,6 +146,20 @@ fn show_conversations_toggle(
     let dm_toggleable = dm_enabled && dm_has_items && !searching && !show_done;
     let meetings_toggleable = meetings_enabled && meetings_has_items && !searching;
     channels_toggleable || dm_toggleable || meetings_toggleable
+}
+
+/// The bordered box Teams Channels, Direct Messages and Meetings share.
+fn conversations_box() -> Stateful<Div> {
+    v_flex()
+        .id("unified-conversations-box")
+        .debug_selector(|| "inbox/conversations-group".into())
+        .mx(px(4.))
+        .mb(px(4.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme::border())
+        .gap(px(1.))
 }
 
 fn save_section_order(store: &store::Store, order: &[InboxSection]) {
@@ -493,6 +507,49 @@ impl SidebarView {
         }
     }
 
+    /// The section a drop at window y lands on: the last rendered heading at or above it,
+    /// so dropping anywhere in a section's items counts as dropping on that section.
+    fn section_at_pointer(&self, y: Pixels) -> Option<InboxSection> {
+        let mut target = None;
+        for section in &self.inbox.unified_section_order {
+            if self
+                .inbox
+                .section_hit_bounds
+                .get(section)
+                .is_some_and(|bounds| bounds.top() <= y)
+            {
+                target = Some(*section);
+            }
+        }
+        target.or_else(|| {
+            self.inbox
+                .unified_section_order
+                .iter()
+                .find(|section| self.inbox.section_hit_bounds.contains_key(section))
+                .copied()
+        })
+    }
+
+    fn track_section_drop(
+        &mut self,
+        event: &DragMoveEvent<DraggedInboxSection>,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.section_at_pointer(event.event.position.y);
+        if self.inbox.section_drop_target != target {
+            self.inbox.section_drop_target = target;
+            cx.notify();
+        }
+    }
+
+    fn drop_section_at(&mut self, from: InboxSection, y: Pixels, cx: &mut Context<Self>) {
+        self.inbox.section_drop_target = None;
+        match self.section_at_pointer(y) {
+            Some(to) => self.reorder_inbox_section(from, to, cx),
+            None => cx.notify(),
+        }
+    }
+
     fn inbox_section_heading(
         &self,
         section: InboxSection,
@@ -594,23 +651,29 @@ impl SidebarView {
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rust)
+                    .when(
+                        self.inbox.section_drop_target == Some(section) && cx.has_active_drag(),
+                        |el| el.bg(theme::drop_background()),
+                    )
                     .child(section.title())
                     .when(section == InboxSection::TeamsChannels, |el| {
                         el.child(div().flex_1())
                     })
                     .children(channels_menu)
+                    .on_prepaint({
+                        let sidebar = drop_sidebar.clone();
+                        move |bounds, _, cx| {
+                            sidebar.update(cx, |this, _| {
+                                this.inbox.section_hit_bounds.insert(section, bounds);
+                            });
+                        }
+                    })
                     .on_drag(dragged, |dragged, _, _, cx| {
                         let title = dragged.title.to_owned();
                         cx.new(|_| super::super::DragGhost { title })
                     })
                     .drag_over::<DraggedInboxSection>(|style, _, _, _| {
                         style.bg(theme::drop_background())
-                    })
-                    .on_drop(move |dragged: &DraggedInboxSection, _, cx| {
-                        let from = dragged.section;
-                        drop_sidebar.update(cx, |this, cx| {
-                            this.reorder_inbox_section(from, section, cx);
-                        });
                     })
                     .context_menu(move |popup, _, _| {
                         let mut popup = popup;
@@ -922,7 +985,22 @@ impl SidebarView {
         let show_groups_bucket = show_groups_bucket && (shown || !groups.is_empty());
 
         let sidebar_entity = cx.entity().clone();
-        let mut list = v_flex().w_full().py(px(4.)).gap(px(1.));
+        let mut list = v_flex()
+            .id("unified-inbox-list")
+            .w_full()
+            .py(px(4.))
+            .gap(px(1.))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedInboxSection>, _, cx| {
+                    this.track_section_drop(event, cx);
+                }),
+            )
+            .on_drop(
+                cx.listener(|this, dragged: &DraggedInboxSection, window, cx| {
+                    let y = window.mouse_position().y;
+                    this.drop_section_at(dragged.section, y, cx);
+                }),
+            );
         let filter_non_default = searching
             || only_unread
             || show_done
@@ -952,16 +1030,9 @@ impl SidebarView {
         let cobalt = rgb(0x2563eb);
         let section_order = self.inbox.unified_section_order.clone();
         let mut rendered_any = false;
-        let mut conv_rendered_any = false;
-        let mut conv_list = v_flex()
-            .debug_selector(|| "inbox/conversations-group".into())
-            .mx(px(4.))
-            .mb(px(4.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme::border())
-            .gap(px(1.));
+        let mut parked_rendered_any = false;
+        let mut in_conv = false;
+        let mut conv_list = conversations_box();
 
         for section in &section_order {
             let skip_conv = match *section {
@@ -977,9 +1048,22 @@ impl SidebarView {
                 *section,
                 InboxSection::TeamsChannels | InboxSection::DirectMessages | InboxSection::Meetings
             );
-            if is_conv {
+            // Teams Channels, Direct Messages and Meetings render inside the bordered
+            // conversations box; flush that segment into the main list when the order
+            // leaves it, so any interleaving of sections renders where it was dropped.
+            if is_conv && !in_conv {
                 std::mem::swap(&mut list, &mut conv_list);
-                std::mem::swap(&mut rendered_any, &mut conv_rendered_any);
+                std::mem::swap(&mut rendered_any, &mut parked_rendered_any);
+                in_conv = true;
+            } else if !is_conv && in_conv {
+                let segment_rendered = rendered_any;
+                std::mem::swap(&mut list, &mut conv_list);
+                std::mem::swap(&mut rendered_any, &mut parked_rendered_any);
+                rendered_any = segment_rendered || rendered_any;
+                parked_rendered_any = false;
+                list = list.child(conv_list);
+                conv_list = conversations_box();
+                in_conv = false;
             }
             match *section {
                 InboxSection::Favorites => {
@@ -1656,8 +1740,7 @@ impl SidebarView {
                         ));
                         rendered_any = true;
 
-                        let expanded = only_meetings
-                            || searching
+                        let expanded = searching
                             || (any_unread_filter && meetings.iter().any(|c| c.unread))
                             || !self.inbox.collapsed_unified.contains("meetings");
                         let now = Utc::now();
@@ -2074,10 +2157,14 @@ impl SidebarView {
                     }
                 }
             }
-            if is_conv {
-                std::mem::swap(&mut list, &mut conv_list);
-                std::mem::swap(&mut rendered_any, &mut conv_rendered_any);
-            }
+        }
+
+        if in_conv {
+            let segment_rendered = rendered_any;
+            std::mem::swap(&mut list, &mut conv_list);
+            std::mem::swap(&mut rendered_any, &mut parked_rendered_any);
+            rendered_any = segment_rendered || rendered_any;
+            list = list.child(conv_list);
         }
 
         if show_toggle {
@@ -2111,10 +2198,6 @@ impl SidebarView {
                     ),
             );
         }
-        if conv_rendered_any {
-            list = list.child(conv_list);
-        }
-
         let scroll_area = div()
             .id("unified-sidebar-scroll")
             .flex_1()
