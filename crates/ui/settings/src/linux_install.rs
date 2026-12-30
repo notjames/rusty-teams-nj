@@ -231,9 +231,24 @@ pub fn set_asks_on_start(ask: bool, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The release to update from, when this process is the installed copy.
-pub fn updatable_release() -> Option<&'static str> {
-    crate::updater::self_update_allowed().then(app_base::version::running_release)
+/// The release to update from and the asset to download, when this process is the
+/// installed copy or an AppImage it may replace.
+pub fn updatable_install() -> Option<(&'static str, &'static str)> {
+    #[cfg(target_os = "linux")]
+    {
+        if app_base::updater::appimage_update_allowed() {
+            return Some((
+                app_base::version::running_release(),
+                app_base::release_feed::APPIMAGE_ASSET_SUFFIX,
+            ));
+        }
+    }
+    app_base::updater::self_update_allowed().then(|| {
+        (
+            app_base::version::running_release(),
+            app_base::release_feed::PLATFORM_ASSET_SUFFIX,
+        )
+    })
 }
 
 /// Starts the installed copy and quits; the new process waits for this one to let go

@@ -106,8 +106,8 @@ pub fn is_installed(executable: &Path, layout: &Layout) -> bool {
 
 /// Installed by a deb/rpm (under `/usr` or `/opt`), a Flatpak (under `/app`), Nix (under
 /// `/nix/store`) or started from an AppImage, whose runtime sets `APPIMAGE`. Those bring their
-/// own menu entry and updates, so the app does not offer to install itself (and, outside the
-/// install folder, never updates itself).
+/// own menu entry and updates, so the app does not offer to install itself. Outside the
+/// install folder only a writable AppImage updates itself; the rest never do.
 pub fn is_packaged(executable: &Path, appimage: Option<&std::ffi::OsStr>) -> bool {
     appimage.is_some_and(|path| !path.is_empty())
         || executable.starts_with("/usr")
