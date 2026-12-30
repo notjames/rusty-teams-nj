@@ -1041,11 +1041,12 @@ fn pipewire_dmabuf_stream_live_negotiation_and_fallback() {
 
     // Scenario 4: Runtime VPP modifier failure -> blacklist + renegotiation to MemFd.
     if dmabuf_ffi::is_vaapi_dmabuf_encoder_active() {
+        // 128x128 is the smallest H.264 frame AMD encoders take; below it InitEncode fails first.
         let producer = RunningProducer::start(
             &pw,
             ProducerConfig {
                 width: 128,
-                height: 96,
+                height: 128,
                 dmabuf_buffers: (4, 2, 8),
                 memfd_buffers: (4, 2, 8),
                 scalar_data_type: false,
@@ -1091,7 +1092,7 @@ fn pipewire_dmabuf_stream_live_negotiation_and_fallback() {
                 if !triggered_vpp_fail && buf.buffer_type() == VideoFrameBufferType::Native {
                     // Encoding this MTL_RC_CCS buffer fails VPP -> fires NotifyVppFailure() ->
                     // blacklists modifier -> renegotiates in-place to MemFd!
-                    let res = dmabuf_ffi::vaapi_h264_encode_buffer_once(128, 96, &buf);
+                    let res = dmabuf_ffi::vaapi_h264_encode_buffer_once(128, 128, &buf);
                     assert_eq!(res, 1, "expected WEBRTC_VIDEO_CODEC_NO_OUTPUT (1)");
                     triggered_vpp_fail = true;
                 } else if triggered_vpp_fail && buf.buffer_type() == VideoFrameBufferType::I420 {
@@ -1152,6 +1153,7 @@ fn linear_vpp_and_to_i420_failure_drops_single_frame_without_software_fallback()
     if !dmabuf_ffi::is_vaapi_dmabuf_encoder_active() {
         return;
     }
+    // 128x128 is the smallest H.264 frame AMD encoders take; below it InitEncode fails first.
     // 1-byte memfd with LINEAR modifier: fails DRM_PRIME_2 import AND fails LINEAR mmap
     // bounds check in ToI420(). Encoder must still drop the single frame (NO_OUTPUT = 1)
     // rather than returning ENCODER_FAILURE (-1) and triggering permanent SW fallback.
@@ -1167,13 +1169,13 @@ fn linear_vpp_and_to_i420_failure_drops_single_frame_without_software_fallback()
     let notified_cb = notified.clone();
     let buf = dmabuf_ffi::new_linux_dmabuf_buffer(
         128,
-        96,
+        128,
         0,
         0,
         128,
-        96,
         128,
-        96,
+        128,
+        128,
         DRM_FORMAT_XRGB8888,
         DRM_FORMAT_MOD_LINEAR,
         &[dmabuf_ffi::LinuxDmaBufPlane {
@@ -1192,7 +1194,7 @@ fn linear_vpp_and_to_i420_failure_drops_single_frame_without_software_fallback()
     );
     unsafe { libc::close(fd) };
     assert!(!buf.is_null());
-    let ret = dmabuf_ffi::vaapi_h264_encode_buffer_once(128, 96, &buf);
+    let ret = dmabuf_ffi::vaapi_h264_encode_buffer_once(128, 128, &buf);
     assert_eq!(
         ret, 1,
         "LINEAR VPP + ToI420 failure must return WEBRTC_VIDEO_CODEC_NO_OUTPUT (1), got {ret}"
