@@ -25,6 +25,8 @@ mod linux_tray;
 mod macos_audio_device;
 #[cfg(target_os = "macos")]
 mod macos_badge;
+#[cfg(target_os = "macos")]
+mod macos_overlay;
 #[cfg(not(windows))]
 mod stub;
 #[cfg(target_os = "linux")]

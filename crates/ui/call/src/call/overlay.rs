@@ -201,7 +201,7 @@ fn overlay_options(role: Role, rect: ScreenRect, scale: f32) -> WindowOptions {
             px(rect.height() as f32 / scale),
         ),
     );
-    WindowOptions {
+    let mut options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
         focus: false,
@@ -218,7 +218,28 @@ fn overlay_options(role: Role, rect: ScreenRect, scale: f32) -> WindowOptions {
             Role::Bar | Role::Mini | Role::Gallery => WindowBackgroundAppearance::Transparent,
         },
         ..Default::default()
+    };
+    #[cfg(target_os = "linux")]
+    if let Role::Border(side) = role
+        && std::env::var_os("WAYLAND_DISPLAY").is_some()
+    {
+        use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+        let anchor = match side {
+            0 => Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            1 => Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            2 => Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
+            _ => Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM,
+        };
+        options.kind = WindowKind::LayerShell(LayerShellOptions {
+            namespace: "rusty-teams-share-border".to_owned(),
+            layer: Layer::Overlay,
+            anchor,
+            exclusive_zone: Some(px(-1.)),
+            keyboard_interactivity: KeyboardInteractivity::None,
+            ..Default::default()
+        });
     }
+    options
 }
 
 impl CallWindows {
@@ -1000,7 +1021,26 @@ impl CallWindows {
             return;
         }
         let controller = cx.entity();
-        let options = overlay_options(role, rect, scale);
+        #[allow(unused_mut)]
+        let mut options = overlay_options(role, rect, scale);
+        #[cfg(target_os = "linux")]
+        if matches!(role, Role::Border(_))
+            && let Some(target) = self
+                .share
+                .as_ref()
+                .and_then(|s| s.geometry)
+                .map(|g| g.target)
+        {
+            options.display_id = cx
+                .displays()
+                .into_iter()
+                .find(|d| {
+                    let b = d.bounds();
+                    (f32::from(b.origin.x) - target.left as f32).abs() < 2.
+                        && (f32::from(b.origin.y) - target.top as f32).abs() < 2.
+                })
+                .map(|d| d.id());
+        }
         // open_window draws right away, and the views read this entity while rendering.
         cx.defer(move |cx| {
             let view_controller = controller.clone();
