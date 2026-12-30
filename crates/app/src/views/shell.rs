@@ -2218,8 +2218,10 @@ impl Render for AppShell {
         let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
         let manage_team_open =
             !calendar_tab && !calls_tab && self.state.read(cx).manage_team.is_some();
-        let join_team_open = self.sidebar.read(cx).tab() == SidebarTab::Channels
-            && !search_open
+        let join_team_open = matches!(
+            self.sidebar.read(cx).tab(),
+            SidebarTab::Chats | SidebarTab::Channels
+        ) && !search_open
             && self.state.read(cx).join_teams.is_some();
         let team_page_open = manage_team_open || join_team_open;
         let calendar_covered = !calendar_open || self.covers_calendar(window, cx);
