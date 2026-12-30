@@ -145,11 +145,11 @@
 
           postInstall =
             lib.optionalString isLinux ''
-              install -Dm644 packaging/linux/rusty-teams.desktop $out/share/applications/rusty-teams.desktop
+              install -Dm644 packaging/linux/rusty-teams-nj.desktop $out/share/applications/rusty-teams-nj.desktop
               mkdir -p $out/share/icons $out/share/metainfo
               cp -R packaging/linux/hicolor $out/share/icons/
               sed -e "s/@VERSION@/$version/g" -e "s/@DATE@/${buildDate}/g" \
-                packaging/linux/rusty-teams.metainfo.xml.in \
+                packaging/linux/rusty-teams-nj.metainfo.xml.in \
                 > $out/share/metainfo/io.github.danieldaeschle.RustyTeams.metainfo.xml
             ''
             + lib.optionalString isDarwin ''

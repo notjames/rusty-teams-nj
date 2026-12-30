@@ -5,7 +5,7 @@
 #   curl -fsSL https://rusty-teams.app/install.sh | sh -s -- --nightly
 #
 # Linux gets the package for its distro (.deb, .rpm or Arch), or the plain binary in
-# ~/.local/share/rusty-teams when there is no such package or no sudo. macOS gets the app in
+# ~/.local/share/rusty-teams-nj when there is no such package or no sudo. macOS gets the app in
 # /Applications. Every download is checked against the release's SHA256SUMS first, and that list
 # against the signature of the release key.
 set -eu
@@ -246,8 +246,8 @@ install_linux_package() {
   arch) as_root pacman -U --noconfirm "$file" ;;
   esac
   say "Installed. Start Rusty Teams from your app menu or run: teams"
-  if [ -f "$(applications_dir)/rusty-teams.desktop" ]; then
-    say "Note: $(applications_dir)/rusty-teams.desktop from an earlier install still starts that copy; remove it to use the package."
+  if [ -f "$(applications_dir)/rusty-teams-nj.desktop" ]; then
+    say "Note: $(applications_dir)/rusty-teams-nj.desktop from an earlier install still starts that copy; remove it to use the package."
   fi
 }
 
@@ -267,16 +267,16 @@ exec_quoted() {
 write_desktop_entry() {
   binary="$1"
   mkdir -p "$(applications_dir)"
-  cat >"$(applications_dir)/rusty-teams.desktop" <<EOF
+  cat >"$(applications_dir)/rusty-teams-nj.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Rusty Teams
+Name=Rusty Teams NJ
 GenericName=Microsoft Teams client
 Comment=A fast, native Microsoft Teams chat client
 Exec=$(exec_quoted "$binary")
 TryExec=$(printf '%s' "$binary" | desktop_string)
-Icon=rusty-teams
-StartupWMClass=rusty-teams
+Icon=rusty-teams-nj
+StartupWMClass=rusty-teams-nj
 StartupNotify=false
 Terminal=false
 Categories=Network;InstantMessaging;Chat;
@@ -307,7 +307,7 @@ install_file() {
 # The plain binary, where the app's own installer and self-update keep it.
 install_linux_binary() {
   tarball="$1"
-  folder="${prefix:-${XDG_DATA_HOME:-$HOME/.local/share}/rusty-teams}"
+  folder="${prefix:-${XDG_DATA_HOME:-$HOME/.local/share}/rusty-teams-nj}"
   mkdir -p "$folder"
   tar --no-same-owner -xzf "$tarball" -C "$work"
   install_file "$work/teams" teams 755

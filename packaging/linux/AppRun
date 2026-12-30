@@ -2,22 +2,22 @@
 # Rusty Teams AppImage entry point (packaging/linux/AppRun; installed by package.sh).
 #
 # On Wayland the compositor resolves a window's dock icon by taking the window's
-# app_id (rusty-teams) and looking up an installed .desktop file. An AppImage
+# app_id (rusty-teams-nj) and looking up an installed .desktop file. An AppImage
 # installs nothing, so every AppImage run would otherwise show the generic
 # "Wayland" icon. Best-effort desktop integration: on first run (and whenever the
 # AppImage's path changes) install the .desktop entry and the hicolor icons into
 # $XDG_DATA_HOME, then launch. Every failure here must leave the launch untouched.
 # Opt out with RUSTY_TEAMS_NO_DESKTOP_INTEGRATION=1.
 #
-# The app's own "install to ~/.local/share/rusty-teams" offer writes the same
-# rusty-teams.desktop; an entry whose Exec is not this AppImage counts as a user
+# The app's own "install to ~/.local/share/rusty-teams-nj" offer writes the same
+# rusty-teams-nj.desktop; an entry whose Exec is not this AppImage counts as a user
 # customization below and keeps its Exec. The app skips that offer when it runs
 # from an AppImage (linux_desktop::is_packaged).
 
 set -u
 
 APPDIR="$(dirname "$(readlink -f "$0")")"
-DESK_ID=rusty-teams
+DESK_ID=rusty-teams-nj
 
 # A damaged snapshot is not evidence that an absent user key was newly added.
 # Treat it like a legacy installation and preserve the existing launcher.
@@ -147,7 +147,7 @@ integrate() {
   # PATH rather than this AppImage, so the check above misses it. AM's author
   # names the only two places it writes one: system-wide for AM, per user for
   # AppMan and rootless installs.
-  for f in /usr/local/share/applications/rusty-teams-AM.desktop "$apps/rusty-teams-AM.desktop"; do
+  for f in /usr/local/share/applications/rusty-teams-nj-AM.desktop "$apps/rusty-teams-nj-AM.desktop"; do
     if [ -f "$f" ]; then
       external=1
       break
@@ -266,7 +266,7 @@ integrate() {
   src_icons="$APPDIR/usr/share/icons/hicolor"
   [ -d "$src_icons" ] || return 0
   # The user picked another app icon in Settings; the app keeps those icons up to date.
-  [ -e "$data/rusty-teams/chosen-app-icon" ] && return 0
+  [ -e "$data/rusty-teams-nj/chosen-app-icon" ] && return 0
   icons="$data/icons/hicolor"
   # Each icon is staged in its own destination directory and published with mv, like
   # the desktop entry above: a direct cp writes the destination in place, so an
