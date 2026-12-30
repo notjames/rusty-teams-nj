@@ -48,7 +48,7 @@ for dirname in 'ordinary folder' 'A "quote" $price `tick` \test'; do
   prefix="$tmp/$dirname"
   MACHINE=x86_64 sh "$tmp/install.sh" --prefix "$prefix" | grep -Fx 'Checksum OK'
   rm -f "$RESULT"
-  gio launch "$XDG_DATA_HOME/applications/rusty-teams.desktop"
+  gio launch "$XDG_DATA_HOME/applications/rusty-teams-nj.desktop"
   for ((i=0; i<100; i++)); do
     [[ -s "$RESULT" ]] && break
     sleep 0.05
@@ -85,7 +85,7 @@ echo "32-bit system refused ok"
 printf '#!/bin/sh\necho "sudo was used" >&2\nexit 1\n' >"$tmp/bin/sudo"
 chmod +x "$tmp/bin/sudo"
 MACHINE=aarch64 sh "$tmp/install.sh" 2>"$tmp/errors" | grep -Fx "Downloading rusty-teams-0.12.0-linux-arm64.tar.gz"
-[[ ! -s "$tmp/errors" && -x "$XDG_DATA_HOME/rusty-teams/teams" ]] || { cat "$tmp/errors" >&2; exit 1; }
+[[ ! -s "$tmp/errors" && -x "$XDG_DATA_HOME/rusty-teams-nj/teams" ]] || { cat "$tmp/errors" >&2; exit 1; }
 echo "plain binary without a package ok"
 
 # The publish of the plain binary must survive interruptions: the install stages

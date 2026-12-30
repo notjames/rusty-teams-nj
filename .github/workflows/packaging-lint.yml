@@ -37,10 +37,10 @@ jobs:
 
       - name: Desktop entry and AppStream metadata
         run: |
-          desktop-file-validate packaging/linux/rusty-teams.desktop
+          desktop-file-validate packaging/linux/rusty-teams-nj.desktop
           metainfo="$RUNNER_TEMP/io.github.danieldaeschle.RustyTeams.metainfo.xml"
           sed -e 's/@VERSION@/0.0.0/' -e "s/@DATE@/$(date -u +%Y-%m-%d)/" \
-            packaging/linux/rusty-teams.metainfo.xml.in >"$metainfo"
+            packaging/linux/rusty-teams-nj.metainfo.xml.in >"$metainfo"
           appstreamcli validate --no-net --explain "$metainfo"
 
       - name: AppRun desktop integration

@@ -117,11 +117,11 @@ mod tests {
     fn launcher_follows_the_desktop_file_and_keeps_accounts_separate() {
         assert_eq!(
             launcher_uri(None, None),
-            "application://rusty-teams.desktop"
+            "application://rusty-teams-nj.desktop"
         );
         assert_eq!(
             launcher_uri(None, Some("work")),
-            "application://rusty-teams-work.desktop"
+            "application://rusty-teams-nj-work.desktop"
         );
         assert_eq!(
             launcher_uri(Some("org.example.Teams"), None),

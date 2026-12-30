@@ -7,7 +7,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_ID=rusty-teams
+APP_ID=rusty-teams-nj
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -280,7 +280,7 @@ rm "$ext"
 # 6. External AppImage integrator: if another .desktop file in $XDG_DATA_HOME/applications
 #    already launches this AppImage (e.g. AppImageLauncher's appimagekit-*.desktop), AppRun removes
 #    its own duplicate .desktop entry while keeping the hicolor icons installed.
-ext_desktop="$XDG_DATA_HOME/applications/appimagekit-rusty-teams.desktop"
+ext_desktop="$XDG_DATA_HOME/applications/appimagekit-rusty-teams-nj.desktop"
 printf '[Desktop Entry]\nType=Application\nName=Rusty Teams\nExec="%s"\nIcon=%s\n' "$(readlink -f "$APPIMAGE")" "$APP_ID" >"$ext_desktop"
 "$APPDIR/AppRun" >/dev/null || fail "launch with external integrator desktop entry exited non-zero"
 [[ ! -e "$DESKTOP" ]] || fail "duplicate desktop entry kept alongside external integrator entry"
@@ -302,7 +302,7 @@ DESKTOPINTEGRATION=AppImageLauncher "$APPDIR/AppRun" >/dev/null || fail "second 
 [[ -f "$DESKTOP" ]] || fail "DESKTOPINTEGRATION removed the desktop entry on a later launch"
 [[ "$before" = "$(stat -c %i "$DESKTOP")" ]] || fail "desktop entry rewritten under DESKTOPINTEGRATION although unchanged"
 # A real integrator entry still wins, including when DESKTOPINTEGRATION is also set.
-ext_desktop="$XDG_DATA_HOME/applications/appimagekit-rusty-teams.desktop"
+ext_desktop="$XDG_DATA_HOME/applications/appimagekit-rusty-teams-nj.desktop"
 printf '[Desktop Entry]\nType=Application\nName=Rusty Teams\nExec="%s"\nIcon=%s\n' "$(readlink -f "$APPIMAGE")" "$APP_ID" >"$ext_desktop"
 DESKTOPINTEGRATION=AppImageLauncher "$APPDIR/AppRun" >/dev/null || fail "launch with integrator entry and DESKTOPINTEGRATION exited non-zero"
 [[ ! -e "$DESKTOP" ]] || fail "duplicate desktop entry kept when an integrator entry exists"
@@ -334,13 +334,13 @@ out="$(APPIMAGE="$odd" "$APPDIR/AppRun" x)" || fail "launch with an odd path exi
 [[ "$out" = "stub: x" ]] || fail "odd path: $out"
 [[ ! -e "$XDG_DATA_HOME" ]] || fail "integrated an AppImage path that needs escaping"
 
-# 12. AM / AppMan: a rusty-teams-AM.desktop launcher in the user's applications
+# 12. AM / AppMan: a rusty-teams-nj-AM.desktop launcher in the user's applications
 #     dir owns the menu entry. AppRun removes its own entry left from an earlier run,
 #     writes no second one and still installs the icons.
 rm -rf "$XDG_DATA_HOME"
 "$APPDIR/AppRun" >/dev/null || fail "launch before AM install exited non-zero"
 [[ -f "$DESKTOP" ]] || fail "no desktop entry before AM install"
-am_desktop="$XDG_DATA_HOME/applications/rusty-teams-AM.desktop"
+am_desktop="$XDG_DATA_HOME/applications/rusty-teams-nj-AM.desktop"
 printf '[Desktop Entry]
 Type=Application
 Name=Rusty Teams
@@ -358,10 +358,10 @@ rm -f "$am_desktop"
 [[ -f "$DESKTOP" ]] || fail "no desktop entry after the AM launcher was removed"
 
 # 14. The app's own install (Settings > General, ADR 0014) writes the same entry with
-#     Exec pointing at ~/.local/share/rusty-teams/teams. AppRun keeps that Exec.
+#     Exec pointing at ~/.local/share/rusty-teams-nj/teams. AppRun keeps that Exec.
 rm -rf "$XDG_DATA_HOME"
 mkdir -p "$XDG_DATA_HOME/applications"
-self_installed="$XDG_DATA_HOME/rusty-teams/teams"
+self_installed="$XDG_DATA_HOME/rusty-teams-nj/teams"
 printf '[Desktop Entry]\nType=Application\nName=Rusty Teams\nExec="%s"\nTryExec=%s\nIcon=%s\nStartupWMClass=%s\n' \
   "$self_installed" "$self_installed" "$APP_ID" "$APP_ID" >"$DESKTOP"
 "$APPDIR/AppRun" >/dev/null || fail "launch beside a self-installed copy exited non-zero"
