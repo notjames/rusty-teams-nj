@@ -32,7 +32,7 @@ pub(super) fn save(key_id: &str, key: &str) -> Result<(), String> {
 mod vault {
     use store::{KeyringError, keyring_entry, keyring_lock};
 
-    const SERVICE: &str = "rusty-teams.ai-provider";
+    const SERVICE: &str = "rusty-teams-nj.ai-provider";
 
     pub fn load(key_id: &str) -> Option<String> {
         let _turn = keyring_lock();

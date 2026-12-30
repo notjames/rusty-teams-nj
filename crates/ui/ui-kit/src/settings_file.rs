@@ -73,8 +73,11 @@ pub fn settings_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(SETTINGS_FILE_ENV).filter(|path| !path.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    directories::BaseDirs::new()
-        .map(|base| base.config_dir().join("rusty-teams").join("settings.toml"))
+    directories::BaseDirs::new().map(|base| {
+        base.config_dir()
+            .join("rusty-teams-nj")
+            .join("settings.toml")
+    })
 }
 
 /// Folders to watch for live edits to `settings.toml` (parent directories, including symlink target parents).
