@@ -1740,8 +1740,7 @@ impl SidebarView {
                         ));
                         rendered_any = true;
 
-                        let expanded = only_meetings
-                            || searching
+                        let expanded = searching
                             || (any_unread_filter && meetings.iter().any(|c| c.unread))
                             || !self.inbox.collapsed_unified.contains("meetings");
                         let now = Utc::now();
