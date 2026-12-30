@@ -1796,6 +1796,8 @@ async fn one_to_one_rejected_takeover_keeps_receiving_remote_share() {
         local_router.clone(),
         local_hub.clone(),
         local_counters.clone(),
+        crate::timeline::Timeline::new(false),
+        crate::video_receive::ScreenRecovery::default(),
     );
 
     let mut remote_pictures = Pictures {
@@ -2040,6 +2042,8 @@ async fn one_to_one_rejected_takeover_keeps_receiving_remote_share() {
         remote_router,
         remote_hub,
         remote_counters.clone(),
+        crate::timeline::Timeline::new(false),
+        crate::video_receive::ScreenRecovery::default(),
     );
     let delivered = timeout(Duration::from_secs(10), async {
         let mut tick = interval(Duration::from_millis(50));
