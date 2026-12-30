@@ -1187,7 +1187,7 @@ mod tests {
     #[test]
     fn leftover_profiles_stay_out_of_the_count_only_marker() {
         let data_dir = PathBuf::from("/home/joe/.local/share/RustyTeams");
-        let profile = PathBuf::from("/home/joe/snap/firefox/common/rusty-teams-firefox");
+        let profile = PathBuf::from("/home/joe/snap/firefox/common/rusty-teams-nj-firefox");
         let cache = data_dir.join("cache.sqlite3");
         let (account, leftover) = split_leftover(vec![cache.clone(), profile.clone()], &data_dir);
         assert_eq!(account, [cache]);
@@ -1311,10 +1311,10 @@ mod tests {
         .collect();
         let mut expected = Vec::new();
         for name in [
-            "rusty-teams-chrome",
-            "rusty-teams-firefox",
-            "rusty-teams-chrome-personal",
-            "rusty-teams-firefox-personal",
+            "rusty-teams-nj-chrome",
+            "rusty-teams-nj-firefox",
+            "rusty-teams-nj-chrome-personal",
+            "rusty-teams-nj-firefox-personal",
         ] {
             expected.extend([
                 format!("/data/{name}"),
@@ -1336,9 +1336,9 @@ mod tests {
             &folders,
         );
         for profile in [
-            "/home/joe/.var/app/org.chromium.Chromium/data/rusty-teams-chrome",
-            "/home/joe/.var/app/org.mozilla.firefox/data/rusty-teams-firefox",
-            "/home/joe/.var/app/org.mozilla.firefox/data/rusty-teams-firefox-personal",
+            "/home/joe/.var/app/org.chromium.Chromium/data/rusty-teams-nj-chrome",
+            "/home/joe/.var/app/org.mozilla.firefox/data/rusty-teams-nj-firefox",
+            "/home/joe/.var/app/org.mozilla.firefox/data/rusty-teams-nj-firefox-personal",
         ] {
             assert!(
                 paths.contains(&std::path::PathBuf::from(profile)),
@@ -1364,8 +1364,8 @@ mod tests {
             &folders,
         );
         for profile in [
-            "/home/joe/snap/firefox/common/rusty-teams-firefox",
-            "/home/joe/snap/firefox/common/rusty-teams-firefox-personal",
+            "/home/joe/snap/firefox/common/rusty-teams-nj-firefox",
+            "/home/joe/snap/firefox/common/rusty-teams-nj-firefox-personal",
         ] {
             assert!(
                 paths.contains(&std::path::PathBuf::from(profile)),
@@ -1422,8 +1422,8 @@ mod tests {
             std::path::Path::new("/data"),
             &[],
         );
-        assert!(paths.contains(&PathBuf::from("/data/rusty-teams-chrome")));
-        assert!(paths.contains(&PathBuf::from("/data/rusty-teams-firefox")));
+        assert!(paths.contains(&PathBuf::from("/data/rusty-teams-nj-chrome")));
+        assert!(paths.contains(&PathBuf::from("/data/rusty-teams-nj-firefox")));
         assert!(
             !paths
                 .iter()

@@ -12,8 +12,10 @@ use crate::config::{
     MACOS_FIREFOX_APP_PATHS, Platform, application_roots, flatpak_browser, flatpak_export_dirs,
 };
 
-const CHOICE_FILE: &str = "rusty-teams-sign-in-browser";
-const USER_AGENT_FILE: &str = "rusty-teams-sign-in-user-agent";
+const CHOICE_FILE: &str = "rusty-teams-nj-sign-in-browser";
+const USER_AGENT_FILE: &str = "rusty-teams-nj-sign-in-user-agent";
+const UPSTREAM_CHOICE_FILE: &str = "rusty-teams-sign-in-browser";
+const UPSTREAM_USER_AGENT_FILE: &str = "rusty-teams-sign-in-user-agent";
 pub const MAX_USER_AGENT_LEN: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +53,25 @@ fn choice_path() -> Option<PathBuf> {
 
 fn user_agent_path() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|dirs| dirs.data_dir().join(USER_AGENT_FILE))
+}
+
+/// Copies upstream's browser choice and User-Agent, for the start that also copies its data
+/// folder. A choice already made here stays.
+pub fn seed_choice_from_upstream() -> std::io::Result<()> {
+    directories::BaseDirs::new().map_or(Ok(()), |dirs| seed_choice_in(dirs.data_dir()))
+}
+
+fn seed_choice_in(folder: &Path) -> std::io::Result<()> {
+    for (upstream, own) in [
+        (UPSTREAM_CHOICE_FILE, CHOICE_FILE),
+        (UPSTREAM_USER_AGENT_FILE, USER_AGENT_FILE),
+    ] {
+        let (from, to) = (folder.join(upstream), folder.join(own));
+        if from.is_file() && !to.exists() {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 /// Trims a custom User-Agent string and validates that it contains only printable ASCII
@@ -1071,6 +1092,23 @@ mod tests {
         assert_eq!(validate_user_agent(&exact), Ok(Some(exact)));
         let too_long = "a".repeat(MAX_USER_AGENT_LEN + 1);
         assert_eq!(validate_user_agent(&too_long), Err(UserAgentError::TooLong));
+    }
+
+    #[test]
+    fn upstream_choice_is_copied_unless_one_was_made_here() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path();
+        seed_choice_in(folder).unwrap();
+        assert!(!folder.join(CHOICE_FILE).exists());
+
+        std::fs::write(folder.join(UPSTREAM_CHOICE_FILE), "/usr/bin/firefox").unwrap();
+        std::fs::write(folder.join(UPSTREAM_USER_AGENT_FILE), "Upstream/1.0").unwrap();
+        std::fs::write(folder.join(USER_AGENT_FILE), "Own/1.0").unwrap();
+        seed_choice_in(folder).unwrap();
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+        assert_eq!(read(CHOICE_FILE), "/usr/bin/firefox");
+        assert_eq!(read(USER_AGENT_FILE), "Own/1.0");
+        assert_eq!(read(UPSTREAM_CHOICE_FILE), "/usr/bin/firefox");
     }
 
     #[test]

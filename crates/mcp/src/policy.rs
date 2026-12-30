@@ -1,7 +1,7 @@
 use crate::hub::ReviewedChange;
 use std::collections::BTreeSet;
 
-pub const DEFAULT_PORT: u16 = 40615;
+pub use store::account::MCP_PORT as DEFAULT_PORT;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Access {
