@@ -164,6 +164,7 @@ pub enum ComposerEvent {
     ClosePost,
     RestorePost(Option<String>),
     ShowParticipants,
+    LocalOutput { title: String, body: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1929,15 +1930,22 @@ impl Composer {
                 })
                 .collect();
             let store = self.app.read(cx).store.clone();
-            if let Some(notice) =
+            if let Some(outcome) =
                 state::mention_aliases::apply_alias_command(&store, &raw, &people)
             {
                 self.load_draft(Draft::default(), InputContent::new(""), window, cx);
                 self.mention_inputs.clear();
                 self.clear_stored_draft(cx);
                 self.close_popup();
-                self.app
-                    .update(cx, |state, cx| state.raise_notice(notice, None, cx));
+                match outcome {
+                    state::mention_aliases::AliasCommandOutcome::Notice(notice) => {
+                        self.app
+                            .update(cx, |state, cx| state.raise_notice(notice, None, cx));
+                    }
+                    state::mention_aliases::AliasCommandOutcome::Ephemeral { title, body } => {
+                        cx.emit(ComposerEvent::LocalOutput { title, body });
+                    }
+                }
                 cx.notify();
                 return;
             }
