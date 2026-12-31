@@ -29,6 +29,7 @@ use crate::renewal_wait::RenewalWait;
 pub type Engine = SyncEngine<Graph>;
 
 const FORWARD_HEAL_PAUSE: Duration = Duration::from_secs(2);
+const CLEANUP_QUIET: Duration = Duration::from_secs(120);
 /// Between two chats whose list line is looked up after a sync.
 const LINE_FILL_PAUSE: Duration = Duration::from_millis(500);
 const CONNECT_RETRY: Duration = Duration::from_secs(8);
@@ -129,8 +130,11 @@ pub enum BackendEvent {
     BrowserSignIn(BrowserSignInState),
     /// The host of the page the managed sign-in window shows, while it is open.
     SignInHost(Option<String>),
+    /// The managed browser does not answer and is restarted, or it answers again.
+    BrowserRestart(Option<crate::connection_banner::BrowserRestart>),
     /// Microsoft ended the login while the tokens already there still work, or it works again.
     LoginEnded(bool),
+    Workplace(crate::workplace_link::Workplace),
     Engine(Arc<Engine>),
     // Registration stays at home; conversation metadata belongs to this org.
     Calls(Arc<CallLauncher>, Arc<Session>),
@@ -209,7 +213,9 @@ impl BackendEvent {
             BackendEvent::Connection(_) => "Connection".into(),
             BackendEvent::BrowserSignIn(_) => "BrowserSignIn".into(),
             BackendEvent::SignInHost(_) => "SignInHost".into(),
+            BackendEvent::BrowserRestart(_) => "BrowserRestart".into(),
             BackendEvent::LoginEnded(ended) => format!("LoginEnded({ended})"),
+            BackendEvent::Workplace(_) => "Workplace".into(),
             BackendEvent::Engine(_) => "Engine".into(),
             BackendEvent::Calls(..) => "Calls".into(),
             BackendEvent::CallPresence(_) => "CallPresence".into(),
@@ -291,7 +297,9 @@ impl EventSender {
 pub fn classify_session_error(error: &session::Error) -> ConnectionState {
     match error {
         other if other.other_account() => ConnectionState::OtherAccount,
-        session::Error::NoBrowser { .. } => ConnectionState::NoBrowser,
+        session::Error::NoBrowser { .. } | session::Error::BrowserStuck => {
+            ConnectionState::NoBrowser
+        }
         session::Error::NoAppTab => ConnectionState::NoAppTab,
         session::Error::LoginRequired(detail) if session::is_consumer_token_refused(detail) => {
             ConnectionState::UnsupportedAccount
@@ -473,14 +481,15 @@ fn may_forget_sign_in(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|last| now.saturating_duration_since(last) >= FORGET_SIGN_IN_GAP)
 }
 
-/// Windows has no sign-in window that the app opens: the hidden WebView shows itself once Teams
-/// goes to the Microsoft page. With a dead login Teams stays on its cached chats and never goes.
+/// The hidden page inside the app shows itself once Teams goes to the Microsoft page. With a dead
+/// login Teams stays on its cached chats and never goes.
 async fn send_teams_to_sign_in(
     log: &SessionDiagnostics,
     session: &Session,
     last: &mut Option<Instant>,
 ) {
-    if !cfg!(windows) || !may_forget_sign_in(*last, Instant::now()) {
+    let shows_itself = cfg!(windows) || session.shows_sign_in_itself();
+    if !shows_itself || !may_forget_sign_in(*last, Instant::now()) {
         return;
     }
     match session.forget_dead_sign_in().await {
@@ -528,6 +537,18 @@ pub(crate) fn image_directory(account: &Account) -> Option<std::path::PathBuf> {
     account
         .data_local_dir()
         .map(|folder| folder.join(IMAGE_DIRECTORY))
+}
+
+/// Rebuilds the database once, and saving anything waits for it: only while nobody is there.
+pub(crate) fn clear_deleted_text(store: Arc<Store>, log: SessionDiagnostics) {
+    if !app_base::user_activity::untouched_for(CLEANUP_QUIET) {
+        return;
+    }
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = store.finish_deleted_text_cleanup() {
+            log.record(format!("old deleted messages are cleared later: {error}"));
+        }
+    });
 }
 
 fn shorten(text: &str) -> String {
@@ -877,6 +898,7 @@ impl OrgBackend {
             store,
             engine,
         } = self;
+        let at_work = activity.clone();
         // Owned here, so stopping a guest org stops all of its loops.
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(forward_core_events(engine.clone(), events.clone()));
@@ -928,6 +950,13 @@ impl OrgBackend {
         // A guest has no calendar in the org it visits: the home org keeps the Outlook calendar.
         if guest_tenant.is_none() {
             tasks.spawn(login_watch(home.session.clone(), events.clone()));
+            tasks.spawn(crate::workplace_link::run(
+                session.clone(),
+                engine.clone(),
+                store.clone(),
+                at_work,
+                events.clone(),
+            ));
             tasks.spawn(calendar_loop(
                 home.account.clone(),
                 home.session.clone(),
@@ -1226,6 +1255,7 @@ async fn refresh_loop(
                     let engine = engine.clone();
                     tokio::spawn(async move { engine.heal_all_forwards(FORWARD_HEAL_PAUSE).await });
                 }
+                clear_deleted_text(engine.store().clone(), events.log().clone());
                 // Returns at once while a run is going or when no listed line is unknown and no
                 // listed departure waits for its check. Stops
                 // when the app no longer listens (sign-out, org switch), like the other loops here.

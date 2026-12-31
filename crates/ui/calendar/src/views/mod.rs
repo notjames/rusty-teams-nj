@@ -12,8 +12,9 @@ pub mod meeting_options_dialog;
 pub mod meeting_proposal_card;
 pub mod people_group_dialogs;
 pub mod person_color_dialog;
-mod propose_time_dialog;
+pub mod propose_time_dialog;
 pub mod rsvp_menu;
+mod spoken_event;
 
 pub(crate) use app_people::views::{meeting_print, new_chat, new_meeting_dialog};
 pub(crate) use app_ui_kit::{image_memory, scroll_edge, widgets};

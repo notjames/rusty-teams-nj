@@ -320,6 +320,7 @@ dependencies = [
  "gpui-pre-reqwest-client",
  "image",
  "log",
+ "mcp",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -481,8 +482,10 @@ dependencies = [
  "app-widgets",
  "calling",
  "chrono",
+ "futures-util",
  "gpui-kit",
  "image",
+ "serde_json",
  "store",
 ]
 
@@ -534,9 +537,11 @@ dependencies = [
  "agents",
  "app-agents-state",
  "app-base",
+ "app-cards",
  "app-people",
  "app-state",
  "app-ui-kit",
+ "app-viewers",
  "app-widgets",
  "arboard",
  "chatsvc",
@@ -755,6 +760,7 @@ dependencies = [
  "log",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "percent-encoding",
  "regex",
  "reqwest 0.13.5",
  "rusqlite",
@@ -1697,7 +1703,9 @@ dependencies = [
  "chatsvc",
  "chrono",
  "cpal",
+ "cxx",
  "deep_filter",
+ "dispatch2",
  "flate2",
  "futures-util",
  "image",
@@ -1710,6 +1718,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-audio",
  "objc2-core-audio-types",
+ "objc2-core-bluetooth",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "ort",
@@ -7022,6 +7031,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-bluetooth"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79b30b9eacc37434a61377866f68b27acef9fa5496f25cc9ca8b2549032e0394"
+dependencies = [
+ "bitflags 2.13.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-data"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7291,6 +7313,20 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-location",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-web-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2e5aaab980c433cf470df9d7af96a7b46a9d892d521a2cbbb2f8a4c16751e7f"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -11681,9 +11717,17 @@ dependencies = [
 name = "webview"
 version = "1.0.5"
 dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "serde_json",
  "session",
+ "sha2 0.10.9",
  "tokio",
+ "url",
  "webview2-com",
  "windows 0.62.2",
  "windows-core 0.62.2",

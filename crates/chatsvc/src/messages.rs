@@ -65,6 +65,11 @@ impl ConversationRef {
     }
 }
 
+/// A channel, not a chat: Teams ids a channel `@thread.tacv2` (older ones `@thread.skype`).
+fn is_channel_id(id: &str) -> bool {
+    id.ends_with("@thread.tacv2") || id.ends_with("@thread.skype")
+}
+
 pub(crate) fn encode(value: &str) -> String {
     utf8_percent_encode(value, ENCODE_COMPONENT).to_string()
 }
@@ -335,7 +340,17 @@ impl<T: MessageTransport> Messages<T> {
             self.base_url,
             encode(&conversation.conversation_id())
         );
-        let body = message_body(client_message_id, html, display_name, properties, None);
+        let mut body = message_body(client_message_id, html, display_name, properties, None);
+        // Teams web names the root of a thread in the body as well as in the address. That was
+        // captured in channels only; a reply in a chat thread is sent as it was before.
+        if let ConversationRef::ChannelReply {
+            channel_id,
+            root_id,
+        } = conversation
+            && is_channel_id(channel_id)
+        {
+            body["replyChainId"] = json!(root_id);
+        }
         let answer = self
             .transport
             .send(Request::with_body(Method::Post, &url, body))
@@ -442,7 +457,7 @@ pub(crate) fn edit_body(message_id: &str, html: &str, mut properties: Map<String
 
 /// What a client writes into a message. The service makes the others itself, such as the
 /// reactions and the language.
-const KEPT_ON_EDIT: [&str; 11] = [
+const KEPT_ON_EDIT: [&str; 12] = [
     "importance",
     "subject",
     "title",
@@ -454,6 +469,7 @@ const KEPT_ON_EDIT: [&str; 11] = [
     "isSharedInMain",
     "additionalMessageContext",
     "forwardTemplateId",
+    "replyPermission",
 ];
 /// Where a forwarded message comes from. Several have a number behind the name.
 const FORWARD_CONTEXT: &str = "originalMessageContext";
@@ -577,6 +593,17 @@ fn links_in(links: &Value, html: &str) -> Value {
     }
 }
 
+/// The media objects of the video clips in `html`, as Teams web lists them.
+pub(crate) fn clip_references(html: &str) -> Vec<&str> {
+    html.split("<video ")
+        .skip(1)
+        .filter_map(|clip| {
+            let (object, _) = clip.split_once("/views/video\"")?;
+            Some(object.rsplit_once("/objects/")?.1)
+        })
+        .collect()
+}
+
 pub(crate) fn message_body(
     client_message_id: &str,
     html: &str,
@@ -590,7 +617,7 @@ pub(crate) fn message_body(
         "messagetype": "RichText/Html",
         "contenttype": "text",
         "imdisplayname": display_name,
-        "amsreferences": [],
+        "amsreferences": clip_references(html),
         "properties": properties,
     });
     if let Some(id) = message_id {

@@ -1,4 +1,5 @@
 use percent_encoding::percent_decode_str;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use session::Request;
 
@@ -13,6 +14,7 @@ const WIKI_DEFINITION_ID: &str = "com.microsoft.teamspace.tab.wiki";
 const TAB_URL_KEYS: [&str; 3] = ["websiteUrl", "componentUrl", "url"];
 const OWNER_ROLE: i64 = 2;
 const GUEST_ROLE: i64 = 3;
+const PUBLIC_TEAM: i64 = 3;
 const PRIVATE_CHANNEL: i64 = 1;
 const OWNERS_POST: i64 = 2;
 const MODERATORS_POST: i64 = 1;
@@ -56,8 +58,37 @@ pub enum ChannelLock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ChannelAccess {
     pub can_leave: bool,
+    pub change_tabs: bool,
     pub post_lock: Option<ChannelLock>,
     pub reply_lock: Option<ChannelLock>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TeamRole {
+    #[default]
+    Member,
+    Owner,
+    Guest,
+}
+
+/// What Teams' list of all teams shows about one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TeamAbout {
+    pub description: String,
+    /// None when the answer does not tell.
+    pub private: Option<bool>,
+    pub people: u32,
+    pub role: TeamRole,
+    pub archived: bool,
+    /// The team has a mailbox, so its channels can have an email address.
+    pub mailbox: bool,
+    /// May say who can send email to the channels.
+    pub change_email: bool,
+    /// The shared channels under the team that the user owns.
+    pub owned_shared_channels: Vec<String>,
+    /// The channels where the user answers posts whose replies are limited.
+    pub moderated_channels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -65,6 +96,7 @@ pub struct TeamRights {
     pub owner: bool,
     pub add_channel: bool,
     pub add_private_channel: bool,
+    pub add_shared_channel: bool,
     pub edit_channel: bool,
     pub delete_channel: bool,
     pub leave: bool,
@@ -100,6 +132,7 @@ pub struct TeamLayout {
     pub hidden: bool,
     pub copy_blocked: bool,
     pub rights: TeamRights,
+    pub about: TeamAbout,
     pub channels: Vec<ChannelLayout>,
 }
 
@@ -305,7 +338,8 @@ pub fn parse_team_rights(team: &Value) -> TeamRights {
     if flag(team, "channelOnlyMember") == Some(true) {
         return TeamRights::default();
     }
-    let owner = team.get("memberRole").and_then(Value::as_i64) == Some(OWNER_ROLE);
+    let role = team.get("memberRole").and_then(Value::as_i64);
+    let (owner, guest) = (role == Some(OWNER_ROLE), role == Some(GUEST_ROLE));
     // A dynamic team takes its members from a rule, nobody can leave it.
     let dynamic = flag(team, "dynamicMembership") == Some(true);
     if flag(team, "isArchived") == Some(true) {
@@ -320,6 +354,9 @@ pub fn parse_team_rights(team: &Value) -> TeamRights {
         owner,
         add_channel: allowed("createTopic"),
         add_private_channel: allowed("isPrivateChannelCreationEnabled"),
+        add_shared_channel: !guest
+            && allowed("createTopic")
+            && allowed("isSharedChannelCreationEnabled"),
         edit_channel: allowed("updateTopic"),
         delete_channel: allowed("deleteTopic"),
         leave: !dynamic,
@@ -327,21 +364,40 @@ pub fn parse_team_rights(team: &Value) -> TeamRights {
     }
 }
 
+/// Whether it is a shared channel, and whether it is a private one.
+fn has_own_members(channel: &Value) -> (bool, bool) {
+    let shared = flag(channel, "isShared") == Some(true);
+    let private = channel["channelType"].as_i64() == Some(PRIVATE_CHANNEL);
+    (shared, !shared && private)
+}
+
+fn owns(team: &Value, channel: &Value) -> bool {
+    let (shared, private) = has_own_members(channel);
+    let members = if shared || private { channel } else { team };
+    members["memberRole"].as_i64() == Some(OWNER_ROLE)
+}
+
+fn moderates(team: &Value, channel: &Value) -> bool {
+    owns(team, channel) || flag(channel, "isModerator") == Some(true)
+}
+
 /// As Teams web reads the same answer: `memberRole`, `isModerator`, `isUserMuted`, `isArchived`,
 /// `channelSettings` and, for General, `teamSettings.generalChannelPosting`.
 fn parse_access(team: &Value, channel: &Value, general: bool) -> ChannelAccess {
     let number = |value: &Value, key: &str| value.get(key).and_then(Value::as_i64);
-    let shared = flag(channel, "isShared") == Some(true);
-    let private = !shared && number(channel, "channelType") == Some(PRIVATE_CHANNEL);
+    let (shared, private) = has_own_members(channel);
     let owns_channel = number(channel, "memberRole") == Some(OWNER_ROLE);
-    let owns = if shared || private {
-        owns_channel
-    } else {
-        number(team, "memberRole") == Some(OWNER_ROLE)
-    };
-    let moderator = owns || flag(channel, "isModerator") == Some(true);
+    let owns = owns(team, channel);
+    let moderator = moderates(team, channel);
     let guest =
         number(channel, "memberRole").or_else(|| number(team, "memberRole")) == Some(GUEST_ROLE);
+    let allows_tabs = if shared || private {
+        channel.pointer("/memberSettings/createTab")
+    } else {
+        team.pointer("/teamSettings/createTab")
+    };
+    let archived =
+        flag(team, "isArchived") == Some(true) || flag(channel, "isArchived") == Some(true);
     let settings = channel.get("channelSettings").unwrap_or(&Value::Null);
     let posts_moderated = if general {
         let posting = (team.get("teamSettings"))
@@ -370,8 +426,47 @@ fn parse_access(team: &Value, channel: &Value, general: bool) -> ChannelAccess {
     ChannelAccess {
         can_leave: private
             || (shared && (owns_channel || flag(channel, "explicitlyAdded") == Some(true))),
+        change_tabs: !archived
+            && (owns || (!guest && allows_tabs.and_then(Value::as_bool) == Some(true))),
         post_lock: lock.or(posts_moderated.then_some(ChannelLock::Moderated)),
         reply_lock: lock.or(replies_moderated.then_some(ChannelLock::Moderated)),
+    }
+}
+
+fn parse_about(team: &Value) -> TeamAbout {
+    let count = |key: &str| {
+        let count = team["membershipSummary"][key].as_u64().unwrap_or(0);
+        u32::try_from(count).unwrap_or(u32::MAX)
+    };
+    let everybody = ["adminRoleCount", "userRoleCount", "guestRoleCount"]
+        .into_iter()
+        .fold(0, |sum: u32, key| sum.saturating_add(count(key)));
+    let channel_only = flag(team, "channelOnlyMember") == Some(true);
+    TeamAbout {
+        description: text(team, "description").unwrap_or_default(),
+        private: team["accessType"]
+            .as_i64()
+            .filter(|access| *access > 0)
+            .map(|access| access != PUBLIC_TEAM),
+        people: everybody.saturating_sub(count("botCount")),
+        role: match team["memberRole"].as_i64() {
+            Some(OWNER_ROLE) if !channel_only => TeamRole::Owner,
+            Some(GUEST_ROLE) => TeamRole::Guest,
+            _ => TeamRole::Member,
+        },
+        archived: flag(team, "isArchived") == Some(true),
+        mailbox: text(team, "smtpAddress").is_some_and(|address| !address.is_empty()),
+        change_email: team["memberRole"].as_i64() == Some(OWNER_ROLE)
+            || team["teamSettings"]["updateConnectors"] == true,
+        owned_shared_channels: (team["channels"].as_array().into_iter().flatten())
+            .filter(|channel| flag(channel, "isShared") == Some(true))
+            .filter(|channel| channel["memberRole"].as_i64() == Some(OWNER_ROLE))
+            .filter_map(|channel| text(channel, "id"))
+            .collect(),
+        moderated_channels: (team["channels"].as_array().into_iter().flatten())
+            .filter(|channel| moderates(team, channel))
+            .filter_map(|channel| text(channel, "id"))
+            .collect(),
     }
 }
 
@@ -437,6 +532,7 @@ fn parse_team(team: &Value) -> Option<TeamLayout> {
         hidden: flag(team, "isFavorite") == Some(false),
         copy_blocked: crate::copy_restriction::copy_blocked(team),
         rights: parse_team_rights(team),
+        about: parse_about(team),
         channels,
     })
 }
@@ -459,7 +555,13 @@ mod tests {
         let locked = access(member.clone(), moderated.clone());
         assert_eq!(locked.post_lock, Some(ChannelLock::Moderated));
         assert_eq!(locked.reply_lock, Some(ChannelLock::Moderated));
-        assert_eq!(access(owner, moderated), ChannelAccess::default());
+        assert_eq!(
+            access(owner, moderated),
+            ChannelAccess {
+                change_tabs: true,
+                ..ChannelAccess::default()
+            }
+        );
         let no_guests = json!({
             "memberRole": 3,
             "channelSettings": {"channelPostPermissions": 2, "channelReplyPermissions": 0},
@@ -489,6 +591,30 @@ mod tests {
         let general = parse_access(&general, &json!({}), true);
         assert_eq!(general.post_lock, Some(ChannelLock::Moderated));
         assert_eq!(general.reply_lock, None);
+    }
+
+    #[test]
+    fn tabs_are_changed_by_owners_and_where_the_settings_allow_it() {
+        let changes =
+            |team: Value, channel: Value| parse_access(&team, &channel, false).change_tabs;
+        let open = json!({"createTab": true});
+        let standard = json!({"channelType": 0});
+        let private = json!({"channelType": 1, "memberRole": 1});
+        let open_private = json!({"channelType": 1, "memberRole": 1, "memberSettings": open});
+        let member = json!({"memberRole": 1, "teamSettings": open});
+        assert!(changes(member.clone(), standard.clone()));
+        assert!(!changes(json!({"memberRole": 1}), standard.clone()));
+        assert!(changes(json!({"memberRole": 2}), standard.clone()));
+        assert!(!changes(
+            json!({"memberRole": 3, "teamSettings": open}),
+            standard
+        ));
+        assert!(!changes(member.clone(), private));
+        assert!(changes(json!({"memberRole": 1}), open_private));
+        assert!(!changes(
+            member,
+            json!({"channelType": 0, "isArchived": true})
+        ));
     }
 
     #[test]
@@ -607,14 +733,18 @@ mod tests {
     #[test]
     fn members_get_the_rights_the_team_settings_grant() {
         let settings = json!({"createTopic": true, "isPrivateChannelCreationEnabled": false,
-            "updateTopic": true, "deleteTopic": false, "createIntegration": true});
+            "isSharedChannelCreationEnabled": true, "updateTopic": true, "deleteTopic": false,
+            "createIntegration": true});
         let member = json!({"memberRole": 1, "teamSettings": settings});
+        let guest = json!({"memberRole": 3, "teamSettings": settings});
+        assert!(!parse_team_rights(&guest).add_shared_channel);
         assert_eq!(
             parse_team_rights(&member),
             TeamRights {
                 owner: false,
                 add_channel: true,
                 add_private_channel: false,
+                add_shared_channel: true,
                 edit_channel: true,
                 delete_channel: false,
                 leave: true,
@@ -811,6 +941,44 @@ mod tests {
             [("19:a".to_owned(), true), ("19:b".to_owned(), false)]
         );
         assert!(parse_copy_blocks(&json!({"teams": []})).is_empty());
+    }
+
+    #[test]
+    fn a_team_tells_who_is_in_it_and_who_can_join() {
+        let about = parse_about(&json!({
+            "description": "Rides",
+            "smtpAddress": "rides@contoso.com",
+            "accessType": 3,
+            "memberRole": 2,
+            "membershipSummary": {
+                "adminRoleCount": 2, "userRoleCount": 10, "guestRoleCount": 1, "botCount": 3
+            },
+            "channels": [
+                {"id": "19:general", "memberRole": 2},
+                {"id": "19:theirs", "isShared": true, "memberRole": 1},
+                {"id": "19:mine", "isShared": true, "memberRole": 2},
+            ],
+        }));
+        let expected = TeamAbout {
+            description: "Rides".into(),
+            private: Some(false),
+            people: 10,
+            role: TeamRole::Owner,
+            archived: false,
+            mailbox: true,
+            change_email: true,
+            owned_shared_channels: vec!["19:mine".into()],
+            moderated_channels: vec!["19:general".into(), "19:mine".into()],
+        };
+        assert_eq!(about, expected);
+        let private = parse_about(&json!({"accessType": 1, "memberRole": 3, "isArchived": true}));
+        assert_eq!(private.private, Some(true));
+        assert_eq!(private.role, TeamRole::Guest);
+        assert!(private.archived);
+        assert!(!private.mailbox && !private.change_email);
+        let member = json!({"memberRole": 1, "teamSettings": {"updateConnectors": true}});
+        assert!(parse_about(&member).change_email);
+        assert_eq!(parse_about(&json!({})), TeamAbout::default());
     }
 
     #[test]

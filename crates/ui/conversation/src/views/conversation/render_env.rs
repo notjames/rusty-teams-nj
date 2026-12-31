@@ -7,6 +7,7 @@ use gpui_kit::*;
 use mcp::{MessageAction, ReactionProposal};
 use teams_core::{AnnouncementBanner, FileCard, ImageRef, LinkPreview};
 
+use super::channel_lock::WriteLock;
 use super::forward_select::SelectionSnapshot;
 use super::{ConversationView, HoverSlot, PENDING_KEY_PREFIX};
 use crate::agent_api::agent_label;
@@ -15,6 +16,7 @@ use crate::app_state::AppState;
 use crate::data::{account_card_images, public_card_images};
 use crate::forward_selection::block_reason;
 use crate::message_actions::SharedRecap;
+use crate::notice::truncated;
 use crate::rows::{Delivery, MessageRow, PostRow, ReactionChip, RecordingCard};
 use crate::scheduled_rows::SCHEDULED_KEY_PREFIX;
 use crate::sidebar_model::ChannelKind;
@@ -24,6 +26,7 @@ use crate::views::attachments::{FileActions, ImageActions};
 use crate::views::call_card::CallActions;
 use crate::views::call_notice::{RecapActions, RecapShare};
 use crate::views::composer::Composer;
+use crate::views::email_post::offers_original;
 use crate::views::jump_highlight::JumpHighlight;
 use crate::views::message_appear::Appear;
 use crate::views::message_context_menu::message_context_menu;
@@ -33,9 +36,12 @@ use crate::views::message_row::{
 use crate::views::post_card::{PostAction, PostActions};
 use crate::views::post_fold::{PostFold, PostFolds};
 use crate::views::reaction_proposal_pill::ReactionPill;
+use crate::views::spoken::own_words;
 use crate::views::toolbar_placement::{PostMessageBounds, TimelineBounds};
 use crate::views::translation_line::{LineAction, TranslationActions};
 use crate::views::voice_note::voice_note_card;
+
+const MESSAGE_NAME_CHARS: usize = 60;
 
 /// The thread a post of a Threads feed opens: its own, and for a reply that is also a post of the
 /// channel the one of its root.
@@ -206,6 +212,7 @@ impl RenderEnv {
             agent: agent_label(proposal.agent.as_deref()),
             label,
             new_text,
+            message: truncated(&own_words(message), MESSAGE_NAME_CHARS),
             accept: Rc::new(move |window, cx| {
                 accept_view
                     .update(cx, |this, cx| {
@@ -389,6 +396,9 @@ impl RenderEnv {
                             .ok();
                     }));
                 }
+                if this.answer_lock(message, cx).is_some() {
+                    menu.reply = None;
+                }
                 let (closing, outside) = (view.clone(), view.clone());
                 Some((menu, open, closing, outside))
             })
@@ -439,9 +449,24 @@ impl RenderEnv {
                         &message.files,
                         view.clone(),
                         state.web_pages.clone(),
+                        cx,
                     )
                 }
             });
+        let original = (message.email.as_ref())
+            .filter(|_| is_real && offers_original(message))
+            .and_then(|email| email.original(message.subject.as_deref()));
+        let email = original.zip(view.upgrade()).map(|(original, entity)| {
+            let state = self.app.read(cx);
+            entity.read(cx).file_actions(
+                &state.downloads,
+                &message.key,
+                &[original],
+                view.clone(),
+                None,
+                cx,
+            )
+        });
         let open_image = (is_real
             && !message.deleted
             && (!message.images.is_empty() || !message.adaptive_cards.is_empty()))
@@ -529,6 +554,7 @@ impl RenderEnv {
             reaction_controls,
             add_reaction: add_reaction.filter(|_| !selecting),
             files: files.filter(|_| !selecting),
+            email: email.filter(|_| !selecting),
             open_image: open_image.filter(|_| !selecting),
             voice,
             highlight: self
@@ -771,7 +797,10 @@ impl RenderEnv {
             .as_ref()
             .filter(|(open_root, _)| *open_root == root_key)
             .map(|(_, composer)| self.inline_reply_editor(composer));
-        let reply_lock = self.reply_lock(cx);
+        let post_lock = (self.view.upgrade())
+            .and_then(|view| view.read(cx).post_lock(&post.root, cx))
+            .map(WriteLock::text);
+        let reply_lock = self.reply_lock(cx).or(post_lock);
         let mut root = self.message_actions(&post.root, window, cx);
         root.new_post = post.is_new;
         let mut replies: Vec<RowActions> = post
@@ -783,6 +812,14 @@ impl RenderEnv {
             for actions in std::iter::once(&mut root).chain(replies.iter_mut()) {
                 if actions.reply.is_some() {
                     actions.reply = Some(self.reply_in_thread(root_key.clone(), window));
+                }
+            }
+        }
+        if reply_lock.is_some() {
+            for actions in std::iter::once(&mut root).chain(replies.iter_mut()) {
+                actions.reply = None;
+                if let Some(menu) = actions.menu.as_mut() {
+                    menu.reply = None;
                 }
             }
         }

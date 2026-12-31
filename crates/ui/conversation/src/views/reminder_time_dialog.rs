@@ -1,5 +1,6 @@
 //! "Custom" of the Remind me menu: any day and time.
 
+use app_ui_kit::spoken::read_news;
 use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeZone as _, Utc};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -48,22 +49,21 @@ impl Render for ReminderTimeForm {
                 h_flex()
                     .gap(px(8.))
                     .child(
-                        div()
-                            .w(px(DATE_FIELD_WIDTH))
-                            .child(DatePicker::new(&self.date).cleanable(false)),
+                        div().w(px(DATE_FIELD_WIDTH)).child(
+                            DatePicker::new(&self.date)
+                                .accessibility_label(tr("calls.meeting.date"))
+                                .cleanable(false),
+                        ),
                     )
-                    .child(
-                        div()
-                            .w(px(TIME_FIELD_WIDTH))
-                            .child(TimeField::new(&self.time)),
-                    ),
+                    .child(div().w(px(TIME_FIELD_WIDTH)).child(
+                        TimeField::new(&self.time).accessibility_label(tr("calls.meeting.time")),
+                    )),
             )
             .when_some(self.error.clone(), |form, error| {
                 form.child(
-                    div()
+                    read_news("reminder-problem", error)
                         .text_size(theme::text_small())
-                        .text_color(theme::red_soft())
-                        .child(error),
+                        .text_color(theme::red_soft()),
                 )
             })
     }

@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{ConversationView, HoverSlot, ViewMode};
 use crate::backend::Engine;
 use crate::notice::{short_error, truncated};
-use crate::rows::MessageRow;
+use crate::rows::{Delivery, MessageRow, ScheduledState};
 use crate::runtime;
 use crate::scheduled_rows::{
     draft_id_of, draft_key, scheduled_feed_rows, scheduled_outgoing, scheduled_rows,
@@ -257,7 +257,9 @@ impl ConversationView {
         let images = outgoing.extras().images;
         let to_edit = outgoing.files_to_edit();
         let mentions = outgoing.mentions;
+        let cards = outgoing.cards;
         let replies = outgoing.replies;
+        let limit_replies = outgoing.limit_replies;
         let files: Vec<teams_core::FileReference> = (outgoing.files.into_iter())
             .map(|file| file.reference)
             .collect();
@@ -292,6 +294,8 @@ impl ConversationView {
                         quoted_ids: &quoted_ids,
                         files: &files,
                         images: &images,
+                        cards: &cards,
+                        limit_replies,
                     },
                     send_at,
                 )
@@ -393,6 +397,7 @@ impl ConversationView {
             excerpt,
             scheduled: Some(draft.send_at),
             post: false,
+            kept: Default::default(),
         });
         self.show_main_composer(cx);
         self.composer
@@ -532,17 +537,29 @@ impl ConversationView {
                     }
                     Ok(Ok(Changed::Deleted)) => this.apply_scheduled_change(&draft, &action, cx),
                     _ => {
-                        this.scheduled_failure = Some(ScheduledFailure {
-                            draft_id: draft.id.clone(),
-                            action,
-                        });
-                        this.rebuild(false, cx);
+                        this.fail_scheduled_change(draft.id.clone(), action, cx);
                     }
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Said unless another chat was opened since then.
+    pub(super) fn fail_scheduled_change(
+        &mut self,
+        draft_id: String,
+        action: ScheduledAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.scheduled_failure = Some(ScheduledFailure { draft_id, action });
+        self.rebuild(false, cx);
+        let failed = Delivery::Scheduled(ScheduledState::ChangeFailed);
+        let rows = self.scheduled_rows(None, cx);
+        if rows.iter().any(|row| row.delivery == failed) {
+            self.say(crate::i18n::tr("message_row.scheduled_change_failed"), cx);
+        }
     }
 
     fn apply_scheduled_change(

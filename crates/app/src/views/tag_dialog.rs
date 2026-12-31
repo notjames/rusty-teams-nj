@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use app_ui_kit::spoken::read_news;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
@@ -267,6 +268,7 @@ impl TagForm {
                 .child(
                     Checkbox::new(SharedString::from(format!("tag-check-{user_id}")))
                         .checked(picked)
+                        .accessibility_label(member.name.clone())
                         .on_click(cx.listener(move |form, _, _, cx| {
                             // Not the row as well.
                             cx.stop_propagation();
@@ -294,11 +296,10 @@ impl TagForm {
     }
 }
 
-fn hint(text: String) -> Div {
-    div()
+fn hint(text: String) -> Stateful<Div> {
+    read_news("tag-hint", text)
         .text_size(theme::text_small())
         .text_color(theme::text_muted())
-        .child(text)
 }
 
 impl Render for TagForm {

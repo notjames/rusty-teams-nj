@@ -82,6 +82,8 @@ pub enum PopupMenuItem {
         label: SharedString,
         disabled: bool,
         menu: Entity<PopupMenu>,
+        /// What a click or Enter on the row itself does. The submenu still opens beside it.
+        handler: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     },
 }
 
@@ -130,6 +132,7 @@ impl PopupMenuItem {
             label: label.into(),
             disabled: false,
             menu,
+            handler: None,
         }
     }
 
@@ -227,6 +230,9 @@ impl PopupMenuItem {
                 *h = Some(Rc::new(handler));
             }
             PopupMenuItem::ElementItem { handler: h, .. } => {
+                *h = Some(Rc::new(handler));
+            }
+            PopupMenuItem::Submenu { handler: h, .. } => {
                 *h = Some(Rc::new(handler));
             }
             _ => {}
@@ -1016,6 +1022,7 @@ impl PopupMenu {
                         handler, action, ..
                     }) => {
                         if let Some(handler) = handler {
+                            self.give_focus_back(window, cx);
                             handler(&ClickEvent::default(), window, cx);
                         } else if let Some(action) = action.as_ref() {
                             self.dispatch_confirm_action(action, window, cx);
@@ -1035,6 +1042,9 @@ impl PopupMenu {
                         );
                         let keep_open = *keep_open && handler.is_some();
                         if let Some(handler) = handler {
+                            if !keep_open {
+                                self.give_focus_back(window, cx);
+                            }
                             handler(&ClickEvent::default(), window, cx);
                         } else if let Some(action) = action.as_ref() {
                             self.dispatch_confirm_action(action, window, cx);
@@ -1046,10 +1056,26 @@ impl PopupMenu {
                             self.dismiss(&Cancel, window, cx)
                         }
                     }
+                    Some(PopupMenuItem::Submenu {
+                        handler: Some(handler),
+                        ..
+                    }) => {
+                        self.give_focus_back(window, cx);
+                        handler(&ClickEvent::default(), window, cx);
+                        self.dismiss(&Cancel, window, cx)
+                    }
                     _ => {}
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Before an entry runs, so that a dialog it opens can return the focus there later.
+    fn give_focus_back(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.previous_focus_handle.as_ref();
+        if let Some(handle) = handle.or(self.action_context.as_ref()) {
+            window.focus(handle, cx);
         }
     }
 
@@ -1114,6 +1140,22 @@ impl PopupMenu {
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
+        if gpui::mirrored() {
+            self.select_forward(window, cx);
+        } else {
+            self.select_back(window, cx);
+        }
+    }
+
+    fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
+        if gpui::mirrored() {
+            self.select_back(window, cx);
+        } else {
+            self.select_forward(window, cx);
+        }
+    }
+
+    fn select_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handled = if matches!(self.submenu_anchor.0, Anchor::TopLeft | Anchor::BottomLeft) {
             self._unselect_submenu(window, cx)
         } else {
@@ -1134,7 +1176,7 @@ impl PopupMenu {
         }
     }
 
-    fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handled = if matches!(self.submenu_anchor.0, Anchor::TopLeft | Anchor::BottomLeft) {
             self._select_submenu(window, cx)
         } else {
@@ -1255,13 +1297,7 @@ impl PopupMenu {
         let focus_moved_away =
             window.focused(cx).is_some() && !self.focus_handle.contains_focused(window, cx);
         if !focus_moved_away {
-            if let Some(handle) = self
-                .previous_focus_handle
-                .as_ref()
-                .or(self.action_context.as_ref())
-            {
-                window.focus(handle, cx);
-            }
+            self.give_focus_back(window, cx);
         }
 
         let Some(parent_menu) = self.parent_menu.clone() else {
@@ -1390,11 +1426,15 @@ impl PopupMenu {
             .map(|submenu| submenu.read(cx).bounds.size.width)
             .filter(|width| *width > px(0.));
         let window_width = window.viewport_size().width;
+        // Left and right as in an interface laid out from the left: `anchored` turns them around.
+        let start = if gpui::mirrored() {
+            window_width - bounds.right()
+        } else {
+            bounds.left()
+        };
         let opens_left = match submenu_width {
-            Some(width) => {
-                bounds.right() + width > window_width && bounds.left() >= width - px(16.)
-            }
-            None => self.max_width() + bounds.origin.x > window_width,
+            Some(width) => start + bounds.size.width + width > window_width && start >= width - px(16.),
+            None => self.max_width() + start > window_width,
         };
         let (anchor, left) = if opens_left {
             (Anchor::TopRight, -px(16.))
@@ -1619,9 +1659,15 @@ impl PopupMenu {
                 label,
                 menu,
                 disabled,
+                handler,
             } => this
                 .selected(selected)
                 .disabled(*disabled)
+                .when(handler.is_some() && !*disabled, |this| {
+                    this.on_click(
+                        cx.listener(move |this, _, window, cx| this.on_click(ix, window, cx)),
+                    )
+                })
                 .on_fold_request(
                     self.is_in_submenu(ix, window, cx),
                     cx.listener(move |this, enter, window, cx| {

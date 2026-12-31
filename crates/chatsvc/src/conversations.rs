@@ -1,3 +1,4 @@
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use session::{Method, Request, Session};
 
@@ -16,6 +17,7 @@ const ALERTS_OFF: &str = "false";
 const CLEAR_HISTORY_PROPERTY: &str = "clearHistoryTime";
 const RETENTION_PROPERTY: &str = "retentionHorizonV2";
 const HIDDEN_TIME_PROPERTY: &str = "unpinnedTime";
+const SUGGESTION_QUIET_PROPERTY: &str = "chatScheduleSuggestionSuppressUntil";
 const HISTORY_HIDDEN_TIME_PROPERTY: &str = "historyHiddenTime";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -29,6 +31,12 @@ pub struct ConversationState {
     /// The retention policy of the organization removed everything up to this time.
     pub retained_from_ms: Option<i64>,
     pub notification_settings: Option<String>,
+    /// Whether the chat itself says that it is muted or not. Without it a meeting chat follows the
+    /// account settings.
+    pub alerts_chosen: bool,
+    /// The answer to the invitation of a meeting chat, such as "Accepted".
+    pub meeting_answer: Option<String>,
+    pub creator: Option<String>,
 }
 
 impl ConversationState {
@@ -186,6 +194,17 @@ impl<T: MessageTransport> Conversations<T> {
         .await
     }
 
+    /// No suggestion to send at the start of the other person's working hours until then.
+    pub async fn quiet_send_suggestion(
+        &self,
+        conversation_id: &str,
+        until: DateTime<Utc>,
+    ) -> Result<()> {
+        let until = until.to_rfc3339_opts(SecondsFormat::Millis, true);
+        self.put_property(conversation_id, SUGGESTION_QUIET_PROPERTY, json!(until))
+            .await
+    }
+
     async fn put_property(&self, conversation_id: &str, name: &str, value: Value) -> Result<()> {
         let url = format!(
             "{}/{}/properties?name={name}",
@@ -231,6 +250,11 @@ pub fn clear_history_request(
         ),
         json!({ CLEAR_HISTORY_PROPERTY: cleared_until_ms }),
     )
+}
+
+pub fn send_suggestion_quiet_until(conversation: &Value) -> Option<DateTime<Utc>> {
+    let until = conversation["properties"][SUGGESTION_QUIET_PROPERTY].as_str()?;
+    until.parse().ok()
 }
 
 fn history_cleared_ms(conversation: &Value) -> Option<i64> {
@@ -285,6 +309,13 @@ fn hidden_flag(conversation: &Value) -> Option<bool> {
     }
 }
 
+/// `properties.meetingInfo` is JSON in a string.
+fn meeting_answer(conversation: &Value) -> Option<String> {
+    let info = conversation["properties"]["meetingInfo"].as_str()?;
+    let info: Value = serde_json::from_str(info).ok()?;
+    info["rsvpStatus"].as_str().map(str::to_owned)
+}
+
 fn states_in_page(body: &Value) -> Result<Vec<ConversationState>> {
     let conversations = body
         .get("conversations")
@@ -294,7 +325,8 @@ fn states_in_page(body: &Value) -> Result<Vec<ConversationState>> {
         .iter()
         .filter_map(|conversation| {
             let id = conversation["id"].as_str()?;
-            let muted = conversation["properties"]["alerts"].as_str() == Some(ALERTS_OFF);
+            let alerts = conversation["properties"]["alerts"].as_str();
+            let muted = alerts == Some(ALERTS_OFF);
             Some(ConversationState {
                 id: id.to_owned(),
                 muted,
@@ -307,6 +339,11 @@ fn states_in_page(body: &Value) -> Result<Vec<ConversationState>> {
                 history_cleared_ms: history_cleared_ms(conversation),
                 hidden_at_ms: hidden_at_ms(conversation),
                 retained_from_ms: millis_of(&conversation["threadProperties"][RETENTION_PROPERTY]),
+                alerts_chosen: alerts.is_some_and(|alerts| !alerts.is_empty()),
+                meeting_answer: meeting_answer(conversation),
+                creator: conversation["threadProperties"]["creator"]
+                    .as_str()
+                    .map(str::to_owned),
             })
         })
         .collect())
@@ -345,15 +382,34 @@ mod tests {
         }
     }
 
-    fn state(id: &str, muted: bool) -> ConversationState {
+    fn state(id: &str, alerts: Option<bool>) -> ConversationState {
         ConversationState {
             id: id.to_owned(),
-            muted,
+            muted: alerts == Some(false),
+            alerts_chosen: alerts.is_some(),
             ..Default::default()
         }
     }
 
     const BASE: &str = "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations";
+
+    #[test]
+    fn a_meeting_chat_says_how_i_answered() {
+        let page = json!({"conversations": [
+            {
+                "id": "19:meeting_a@thread.v2",
+                "properties": {"meetingInfo": "{\"rsvpStatus\":\"Accepted\"}"},
+                "threadProperties": {"creator": "8:orgid:ann"},
+            },
+            {"id": "19:meeting_b@thread.v2", "properties": {"alerts": "true", "meetingInfo": "{"}},
+        ]});
+        let states = states_in_page(&page).unwrap();
+        assert_eq!(states[0].meeting_answer.as_deref(), Some("Accepted"));
+        assert_eq!(states[0].creator.as_deref(), Some("8:orgid:ann"));
+        assert!(!states[0].alerts_chosen);
+        assert_eq!(states[1].meeting_answer, None);
+        assert!(states[1].alerts_chosen);
+    }
 
     #[test]
     fn thread_url_escapes_the_thread_id() {
@@ -383,10 +439,10 @@ mod tests {
         assert_eq!(
             states,
             vec![
-                state("19:a", true),
-                state("19:b", false),
-                state("19:c", false),
-                state("19:d", false),
+                state("19:a", Some(false)),
+                state("19:b", Some(true)),
+                state("19:c", None),
+                state("19:d", None),
             ]
         );
         let requests = transport.requests.lock().unwrap();
@@ -423,9 +479,9 @@ mod tests {
         assert_eq!(
             states,
             vec![
-                state("19:a", false),
-                state("19:old", true),
-                state("19:oldest", false),
+                state("19:a", Some(true)),
+                state("19:old", Some(false)),
+                state("19:oldest", None),
             ]
         );
         let requests = transport.requests.lock().unwrap();
@@ -450,7 +506,7 @@ mod tests {
             .recent_conversation_states()
             .await
             .unwrap();
-        assert_eq!(states, vec![state("19:a", false)]);
+        assert_eq!(states, vec![state("19:a", Some(true))]);
         assert_eq!(transport.requests.lock().unwrap().len(), 1);
     }
 

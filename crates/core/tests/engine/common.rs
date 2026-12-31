@@ -197,6 +197,7 @@ pub(crate) struct Fake {
     pub(crate) apps_slow_chat: Mutex<Option<String>>,
     pub(crate) invokes: Mutex<Vec<chatsvc::InvokeRequest>>,
     pub(crate) invoke_answer: Mutex<Option<chatsvc::InvokeResponse>>,
+    pub(crate) extension_answer: Mutex<Option<teams_core::ExtensionAnswer>>,
     pub(crate) muted_states: Mutex<Vec<(String, bool)>>,
     pub(crate) hidden_states: Mutex<Vec<(String, bool)>>,
     /// Chats hidden at a time (chatsvc `hiddenTime`), without the hidden flag.
@@ -219,6 +220,8 @@ pub(crate) struct Fake {
     pub(crate) link_page_calls: Mutex<Vec<String>>,
     pub(crate) link_page_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub(crate) emotion_page_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// The page of the chat service that starts at this message.
+    pub(crate) emotion_pages: Mutex<HashMap<String, serde_json::Value>>,
     pub(crate) links_put: Mutex<Vec<(String, String)>>,
     pub(crate) link_info_calls: Mutex<usize>,
     pub(crate) translate_calls: Mutex<Vec<String>>,
@@ -944,6 +947,19 @@ impl Remote for Handle {
         })
     }
 
+    async fn upload_ams_clip(
+        &self,
+        conversation_id: &str,
+        clip: &chatsvc::ams::ClipUpload,
+    ) -> Result<chatsvc::ams::AmsImage> {
+        self.record(format!("ams clip {conversation_id} {}", clip.video.len()));
+        Ok(chatsvc::ams::AmsImage {
+            object_id: "0-ams".to_owned(),
+            url: "https://de-prod.asyncgw.teams.microsoft.com/v1/objects/0-ams/views/video"
+                .to_owned(),
+        })
+    }
+
     async fn set_message_cards(
         &self,
         conversation: &chatsvc::ConversationRef,
@@ -970,6 +986,11 @@ impl Remote for Handle {
             "https://de-prod.asyncgw.teams.microsoft.com/v1/objects/0-picture/views/avatar_fullsize"
                 .to_owned(),
         )
+    }
+
+    async fn remove_chat_picture(&self, chat_id: &str) -> Result<()> {
+        self.record(format!("remove chat picture {chat_id}"));
+        Ok(())
     }
 
     async fn remove_chat_member(&self, chat_id: &str, user_id: &str) -> Result<()> {
@@ -1003,10 +1024,7 @@ impl Remote for Handle {
                 muted,
                 hidden: None,
                 read: chatsvc::ReadHorizon::default(),
-                notification_settings: None,
-                history_cleared_ms: None,
-                hidden_at_ms: None,
-                retained_from_ms: None,
+                ..chatsvc::ConversationState::default()
             })
             .collect();
         states.extend(
@@ -1017,10 +1035,7 @@ impl Remote for Handle {
                     muted: false,
                     hidden: Some(hidden),
                     read: chatsvc::ReadHorizon::default(),
-                    notification_settings: None,
-                    history_cleared_ms: None,
-                    hidden_at_ms: None,
-                    retained_from_ms: None,
+                    ..chatsvc::ConversationState::default()
                 }),
         );
         let cleared = self.cleared_histories.lock().unwrap().clone();
@@ -1061,10 +1076,7 @@ impl Remote for Handle {
                     muted: false,
                     hidden: None,
                     read,
-                    notification_settings: None,
-                    history_cleared_ms: None,
-                    hidden_at_ms: None,
-                    retained_from_ms: None,
+                    ..chatsvc::ConversationState::default()
                 }),
         );
         if !*self.notes_placeholder.lock().unwrap()
@@ -1491,6 +1503,27 @@ impl Remote for Handle {
         Ok(None)
     }
 
+    async fn add_channel_tab(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        tab: &teams_core::NewTab,
+    ) -> Result<Option<String>> {
+        self.record(format!("add tab {team_id} {channel_id} {}", tab.name));
+        Ok(Some("tab-new".to_owned()))
+    }
+
+    async fn rename_channel_tab(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        tab_id: &str,
+        name: &str,
+    ) -> Result<()> {
+        self.record(format!("rename tab {team_id} {channel_id} {tab_id} {name}"));
+        Ok(())
+    }
+
     async fn pin_message(&self, chat_id: &str, message_id: &str) -> Result<()> {
         self.record(format!("pin {chat_id} {message_id}"));
         Ok(())
@@ -1554,6 +1587,11 @@ impl Remote for Handle {
 
     async fn remove_activity(&self, message_id: &str) -> Result<()> {
         self.record(format!("activity removed {message_id}"));
+        Ok(())
+    }
+
+    async fn delete_call_log(&self, message_ids: &[String]) -> Result<()> {
+        self.record(format!("call deleted {}", message_ids.join(" ")));
         Ok(())
     }
 
@@ -1703,6 +1741,15 @@ impl Remote for Handle {
         })
     }
 
+    async fn ask_extension(
+        &self,
+        invoke: chatsvc::InvokeRequest,
+    ) -> Result<teams_core::ExtensionAnswer> {
+        self.invokes.lock().unwrap().push(invoke);
+        let answer = self.extension_answer.lock().unwrap().clone();
+        Ok(answer.unwrap_or(teams_core::ExtensionAnswer::Nothing))
+    }
+
     async fn invoke_card(&self, invoke: chatsvc::InvokeRequest) -> Result<chatsvc::InvokeResponse> {
         self.invokes.lock().unwrap().push(invoke);
         Ok(self
@@ -1762,9 +1809,12 @@ impl Remote for Handle {
     async fn message_emotions(
         &self,
         _conversation: &chatsvc::ConversationRef,
-        _newest_message_id: &str,
+        newest_message_id: &str,
         _page_size: usize,
     ) -> Result<Vec<chatsvc::MessageEmotions>> {
+        if let Some(page) = self.emotion_pages.lock().unwrap().get(newest_message_id) {
+            return Ok(chatsvc::parse_message_emotions(page));
+        }
         let gate = self.emotion_page_gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             self.record("message_emotions".to_owned());

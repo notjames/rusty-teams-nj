@@ -5,12 +5,14 @@ use crate::CLIENT_VERSION;
 use crate::error::{Error, Result};
 use crate::messages::ensure_success;
 use crate::messaging_policy::{
-    StorylinePolicy, messaging_policy_body, parse_allow_paste_internet_image,
-    parse_allow_priority_messages, parse_storyline_policy, storyline_policy_body,
+    MessagingPolicy, StorylinePolicy, account_policy_body, messaging_policy_body,
+    parse_allow_paste_internet_image, parse_messaging_policy, parse_storyline_policy,
+    storyline_policy_body,
 };
 use crate::pins::{CsaTransport, DEFAULT_REGION, SessionTransport};
 use crate::recording_policy::{RecordingPolicy, parse_recording_policy, recording_policy_body};
 use crate::translate::language_code;
+use crate::workplace::{self, WorkplacePolicy};
 
 const SKYPE_SCOPE: &str = "user_impersonation";
 const CLIENT_TYPE: &str = "TeamsV2Web";
@@ -217,15 +219,28 @@ impl<T: CsaTransport> LanguageSettingsClient<T> {
         Ok(parse_recording_policy(&answer.body))
     }
 
-    pub async fn read_allow_priority_messages(&self) -> Result<bool> {
-        Ok(parse_allow_priority_messages(
-            &self.read_messaging_policy().await?,
-        ))
+    pub async fn read_workplace_policy(&self) -> Result<WorkplacePolicy> {
+        let url = format!("{}/useraggregatesettings", self.base_url);
+        let answer = self
+            .transport
+            .send(with_headers(Request::with_body(
+                Method::Post,
+                url,
+                workplace::policy_body(),
+            )))
+            .await?;
+        ensure_success(&answer)?;
+        Ok(workplace::parse_policy(&answer.body))
+    }
+
+    pub async fn messaging_policy(&self) -> Result<MessagingPolicy> {
+        let answer = self.read_messaging_policy(account_policy_body()).await?;
+        Ok(parse_messaging_policy(&answer))
     }
 
     pub async fn read_allow_paste_internet_image(&self) -> Result<bool> {
         Ok(parse_allow_paste_internet_image(
-            &self.read_messaging_policy().await?,
+            &self.read_messaging_policy(messaging_policy_body()).await?,
         ))
     }
 
@@ -243,15 +258,11 @@ impl<T: CsaTransport> LanguageSettingsClient<T> {
         Ok(parse_storyline_policy(&answer.body))
     }
 
-    async fn read_messaging_policy(&self) -> Result<Value> {
+    async fn read_messaging_policy(&self, body: Value) -> Result<Value> {
         let url = format!("{}/useraggregatesettings", self.base_url);
         let answer = self
             .transport
-            .send(with_headers(Request::with_body(
-                Method::Post,
-                url,
-                messaging_policy_body(),
-            )))
+            .send(with_headers(Request::with_body(Method::Post, url, body)))
             .await?;
         ensure_success(&answer)?;
         Ok(answer.body)
@@ -496,16 +507,16 @@ mod tests {
             requests: Mutex::new(Vec::new()),
         };
         let allowed = LanguageSettingsClient::with_transport(&transport, "emea")
-            .read_allow_priority_messages()
+            .messaging_policy()
             .await
             .unwrap();
-        assert!(!allowed);
+        assert!(!allowed.allow_priority_messages);
         let requests = transport.requests.lock().unwrap();
         assert_eq!(
             requests[0].url,
             "https://teams.cloud.microsoft/api/mt/emea/beta/users/useraggregatesettings"
         );
-        assert_eq!(requests[0].body, Some(json!({"messagingPolicy": true})));
+        assert_eq!(requests[0].body, Some(account_policy_body()));
     }
 
     #[tokio::test]

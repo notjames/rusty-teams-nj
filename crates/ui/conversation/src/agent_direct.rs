@@ -655,6 +655,8 @@ fn send_batch(
                 link_preview: None,
                 importance: Default::default(),
                 share_in_main: false,
+                limit_replies: false,
+                cards: Vec::new(),
             };
             let msg_delivery = Delivery {
                 id: new_outbox_id(),
@@ -862,7 +864,7 @@ fn apply_change(
         && !state.update(cx, |state, _| {
             state
                 .restorable_deletes
-                .begin(&conversation_id, &message_id)
+                .begin(&state.store, &conversation_id, &message_id)
         })
     {
         agent_api::release_reaction_execution(&reaction.id, cx);
@@ -914,9 +916,12 @@ fn apply_change(
             if is_delete {
                 state
                     .update(cx, |state, _| {
-                        state
-                            .restorable_deletes
-                            .finish(&conversation_id, &message_id, done);
+                        state.restorable_deletes.finish(
+                            &state.store,
+                            &conversation_id,
+                            &message_id,
+                            done,
+                        );
                     })
                     .ok();
             }
@@ -959,6 +964,8 @@ fn direct_edit(
         link_preview: None,
         importance: Default::default(),
         share_in_main: false,
+        limit_replies: false,
+        cards: Vec::new(),
     }
     .html();
     (html, mentions)

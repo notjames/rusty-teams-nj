@@ -114,9 +114,10 @@ impl AppState {
                 mobile_phone: None,
                 manager: None,
                 direct_reports: Vec::new(),
-                time_zone: None,
+                calendar: Default::default(),
                 availability: None,
                 status_message: None,
+                status_mentions: Vec::new(),
                 out_of_office: None,
                 work_location: None,
             }));
@@ -163,9 +164,10 @@ impl AppState {
                                         mobile_phone: None,
                                         manager: None,
                                         direct_reports: Vec::new(),
-                                        time_zone: None,
+                                        calendar: Default::default(),
                                         availability: None,
                                         status_message: None,
+                                        status_mentions: Vec::new(),
                                         out_of_office: None,
                                         work_location: None,
                                     }

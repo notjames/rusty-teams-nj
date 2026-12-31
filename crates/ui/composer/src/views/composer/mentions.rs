@@ -12,11 +12,10 @@ use super::POPUP_ROW_HEIGHT;
 use super::POPUP_WIDTH;
 use super::slash::{HEADER_HEIGHT, label};
 
-use super::super::add_people_dialog::{open_add_people, open_add_person};
+use super::super::add_people_dialog::open_add_people;
 use super::super::avatar::{bot_avatar, person_avatar, square_avatar};
 use super::super::new_chat::Pick;
 use super::super::share_contact_dialog::open_share_contact;
-use super::super::suggestions::{SuggestionList, Suggestions as _};
 use super::super::widgets::symbol;
 use crate::card_state::BotIdentity;
 use crate::data::Directory;
@@ -25,6 +24,7 @@ use crate::runtime;
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::title_bar::TITLE_BAR_HEIGHT;
 use app_ui_kit::spoken::{SpokenControl as _, joined};
+use app_ui_kit::suggestions::{SuggestionList, Suggestions as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, input::InlineToken, v_flex};
 use std::ops::Range;
@@ -96,21 +96,12 @@ fn candidate_subtitle(candidate: &MentionCandidate) -> String {
     match candidate {
         MentionCandidate::Person(person) => {
             // Teams shows the address; it tells people with the same name apart.
-            let detail = [&person.mail, &person.job_title]
+            [&person.mail, &person.job_title]
                 .into_iter()
                 .flatten()
                 .find(|text| !text.trim().is_empty())
                 .cloned()
-                .unwrap_or_default();
-            if !candidate.is_not_in_chat() {
-                return detail;
-            }
-            let mark = tr("composer.mention.not_in_chat");
-            if detail.is_empty() {
-                mark
-            } else {
-                format!("{mark} · {detail}")
-            }
+                .unwrap_or_default()
         }
         MentionCandidate::Channel { .. } => tr("composer.mention.channel"),
         MentionCandidate::Team { .. } => tr("composer.mention.team"),
@@ -883,28 +874,6 @@ impl Composer {
             cx.notify();
             return;
         };
-        if let MentionCandidate::Person(person) = candidate
-            && candidate.is_not_in_chat()
-        {
-            // As in Teams, a group offers to add them; the typed text stays.
-            if popup.add_someone
-                && let Some(chat_id) = self.conversation_id.clone()
-            {
-                self.input
-                    .update(cx, |state, cx| state.unmark_text(window, cx));
-                open_add_person(&self.app, &chat_id, person.clone(), window, cx);
-            } else {
-                let name = format!("{} ", person.display_name);
-                self.input.update(cx, |state, cx| {
-                    state.unmark_text(window, cx);
-                    state.set_selected_range(popup.range, cx);
-                    state.replace(name, window, cx);
-                });
-                self.close_popup();
-            }
-            cx.notify();
-            return;
-        }
         if let MentionCandidate::Tag { tag_id, .. } = candidate
             && let Some(alias_name) = tag_id.strip_prefix(ALIAS_TAG_PREFIX)
         {
@@ -1206,7 +1175,7 @@ mod tests {
 
     #[test]
     fn a_highlighted_everyone_stays_only_while_nobody_new_is_listed() {
-        let ryan = || person("Ryan", PersonSource::NotInChat);
+        let ryan = || person("Ryan", PersonSource::Directory);
         let ada = || person("Ada", PersonSource::Member);
         for (before, after, kept) in [
             (vec![everyone()], vec![everyone()], Some(0)),
@@ -1242,7 +1211,7 @@ mod tests {
     #[test]
     fn enter_picks_everyone_only_when_its_name_is_typed_and_nobody_else_is_listed() {
         let member = || person("Eva", PersonSource::Member);
-        let outsider = || person("Evan", PersonSource::NotInChat);
+        let outsider = || person("Evan", PersonSource::Directory);
         for (rows, query, picked) in [
             (vec![], "ev", None),
             (vec![everyone()], "", None),
@@ -1252,7 +1221,7 @@ mod tests {
             (vec![everyone()], "ry", None),
             (vec![everyone()], "one", None),
             (
-                vec![person("Ryan", PersonSource::NotInChat), everyone()],
+                vec![person("Ryan", PersonSource::Directory), everyone()],
                 "ry",
                 Some(0),
             ),

@@ -60,7 +60,7 @@ impl Render for AltTextForm {
                     .text_color(theme::text_soft())
                     .child(tr("composer.alt.question")),
             )
-            .child(Textarea::new(&self.text))
+            .child(Textarea::new(&self.text).aria_label(tr("composer.alt.question")))
             .child(
                 div()
                     .text_right()

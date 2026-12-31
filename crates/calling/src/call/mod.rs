@@ -84,7 +84,7 @@ use crate::captions::{
     parse_caption_message, parse_language_detections,
 };
 use crate::control::{CallCommand, CallControl, CallUpdate, Progress};
-use crate::data_channel::Depacketizer;
+use crate::data_channel::{Depacketizer, packetize};
 use crate::device_watch::{self, Debounce};
 use crate::devices::{self, AppliedDevice, AudioDevice, DeviceChoice, Flow, Reselect};
 use crate::diagnostics::{CallDiagnostics, StatsSample};
@@ -99,6 +99,7 @@ use crate::hold::{
     is_audio_inactive, is_hold, keep_audio_running, keep_media_running, offer_modalities,
     offer_sends_video, reject_line, rewrite_directions, stop_sending_on,
 };
+use crate::interpretation::{GroupRequest, Interpretation};
 use crate::meeting_options::{self, OptionWrite};
 use crate::meeting_timer::{self, TimerStatusOutcome};
 use crate::mic_processing::MicSettings;
@@ -110,18 +111,19 @@ use crate::notices::{
     CAPTION_LANGUAGE_FAILED_NOTICE, CAPTIONS_JOIN_FAILED_NOTICE, CAPTIONS_START_FAILED_NOTICE,
     CHANGE_ROLE_FAILED_NOTICE, CHANGE_RUNNING_NOTICE, CONFIRM_RECORDING_FAILED_NOTICE,
     CONSENT_FIRST_NOTICE, DENY_FAILED_NOTICE, ECHO_TEST_FAILED_NOTICE, HOLD_CHANGE_FAILED_NOTICE,
-    HOLD_FAILED_NOTICE, INVITE_PERSON_FAILED_NOTICE, LOWER_ALL_HANDS_FAILED_NOTICE,
-    LOWER_HAND_FAILED_NOTICE, LOWER_THAT_HAND_FAILED_NOTICE, MEETING_LOCK_FAILED_NOTICE,
-    MEETING_TIMER_FAILED_NOTICE, MIC_SETTING_FAILED_NOTICE, MUTE_ALL_FAILED_NOTICE,
-    MUTE_PARTICIPANT_FAILED_NOTICE, MUTED_BY_SOMEONE_NOTICE, NOT_CONNECTED_FOR_VIDEO,
-    ON_HOLD_NOTICE, RAISE_HAND_FAILED_NOTICE, REACTION_FAILED_NOTICE, RECORDING_JOIN_FAILED_NOTICE,
-    RECORDING_NOT_STARTED_NOTICE, RECORDING_START_FAILED_NOTICE, RECORDING_STOP_FAILED_NOTICE,
-    REMOVE_PARTICIPANT_FAILED_NOTICE, RESUME_FAILED_NOTICE, SHARE_QUEUED_NOTICE,
-    SHARE_REFUSED_NOTICE, SHARE_STOPPED_GROUP_CALL_NOTICE, SHARING_START_NOTICE,
-    SPEAKING_WHILE_MUTED_NOTICE, SPOTLIGHT_FAILED_NOTICE, STOP_SPOTLIGHT_FAILED_NOTICE,
-    TRANSFER_CALL_FAILED_NOTICE, TRANSFER_FAILED_NOTICE, TRANSFER_NOT_ALLOWED_NOTICE,
-    TRANSFERRING_NOTICE, VIDEO_FAILED_NOTICE, WHITEBOARD_OPEN_FAILED_NOTICE,
-    WHITEBOARDS_MEETINGS_ONLY_NOTICE, notice_with_detail,
+    HOLD_FAILED_NOTICE, INVITE_PERSON_FAILED_NOTICE, LISTEN_TO_FAILED_NOTICE,
+    LOWER_ALL_HANDS_FAILED_NOTICE, LOWER_HAND_FAILED_NOTICE, LOWER_THAT_HAND_FAILED_NOTICE,
+    MEETING_LOCK_FAILED_NOTICE, MEETING_TIMER_FAILED_NOTICE, MIC_SETTING_FAILED_NOTICE,
+    MUTE_ALL_FAILED_NOTICE, MUTE_PARTICIPANT_FAILED_NOTICE, MUTED_BY_SOMEONE_NOTICE,
+    NOT_CONNECTED_FOR_VIDEO, ON_HOLD_NOTICE, RAISE_HAND_FAILED_NOTICE, REACTION_FAILED_NOTICE,
+    RECORDING_JOIN_FAILED_NOTICE, RECORDING_NOT_STARTED_NOTICE, RECORDING_START_FAILED_NOTICE,
+    RECORDING_STOP_FAILED_NOTICE, REMOVE_PARTICIPANT_FAILED_NOTICE, RESUME_FAILED_NOTICE,
+    SHARE_QUEUED_NOTICE, SHARE_REFUSED_NOTICE, SHARE_STOPPED_GROUP_CALL_NOTICE,
+    SHARING_START_NOTICE, SPEAKING_WHILE_MUTED_NOTICE, SPOTLIGHT_FAILED_NOTICE,
+    STOP_SPOTLIGHT_FAILED_NOTICE, STOP_TOGETHER_FOR_ALL_FAILED_NOTICE,
+    TOGETHER_FOR_ALL_FAILED_NOTICE, TRANSFER_CALL_FAILED_NOTICE, TRANSFER_FAILED_NOTICE,
+    TRANSFER_NOT_ALLOWED_NOTICE, TRANSFERRING_NOTICE, VIDEO_FAILED_NOTICE,
+    WHITEBOARD_OPEN_FAILED_NOTICE, WHITEBOARDS_MEETINGS_ONLY_NOTICE, notice_with_detail,
 };
 use crate::organizer::{Invitee, MeetingCapability, Modality, StateStep, Target, modality_steps};
 use crate::outcome::{embedded_end, failed_participant_count, outcome_summary};
@@ -148,6 +150,9 @@ use crate::signaling::{
 use crate::software_audio::{SoftwareAudio, SoftwareAudioPlan};
 use crate::state::{CallSignal, CallState};
 use crate::timeline::{Timeline, TimelineEntry};
+use crate::together::{
+    TOGETHER_BOT_MRI, TOGETHER_DATA_ID, TogetherNews, parse_together_message, select_scene_message,
+};
 use crate::transfer::{Replacement, TransferEvent, TransferTarget};
 use crate::trouter_events::{
     CallEnd, CallEvent, CallbackLinks, ProgressStatus, callback_tag, classify, decode_body,
@@ -1642,6 +1647,7 @@ mod tests {
                 id: 1,
                 kind: crate::screen::ShareKind::Screen,
                 title: "Synthetic screen".into(),
+                camera: None,
             })
             .unwrap();
 
@@ -1794,6 +1800,7 @@ mod tests {
                 id: 2,
                 kind: crate::screen::ShareKind::Screen,
                 title: "Synthetic local screen".into(),
+                camera: None,
             })
             .unwrap();
         let local_share_mid = local_video.share_mid().unwrap();
@@ -1930,7 +1937,17 @@ mod tests {
         );
         video.arm_portal_for_test();
         assert!(video.sharing());
-        assert!(software_wanted(MicSettings::default(), true, &video, None).is_none());
+        let sound = |video: &LocalVideo| {
+            software_wanted(MicSettings::default(), true, video, None)
+                .is_some_and(|plan| plan.computer_sound)
+        };
+        assert!(!sound(&video));
+        video.start_portal_share_for_test();
+        assert!(sound(&video));
+        video.freeze_share(true);
+        assert!(!sound(&video), "a paused share is silent");
+        video.freeze_share(false);
+        assert!(sound(&video));
         video.stop_share();
     }
 

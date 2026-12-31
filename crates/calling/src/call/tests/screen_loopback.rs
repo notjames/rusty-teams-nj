@@ -702,6 +702,7 @@ async fn one_to_one_share_takeover_back_delivers_real_frames() {
         id: 1,
         kind: ShareKind::Screen,
         title: "Test screen".into(),
+        camera: None,
     };
 
     // Phase 1: Local starts sharing screen on a new 1:1 share line.
@@ -1527,6 +1528,7 @@ async fn one_to_one_takeover_on_remote_created_share_line_delivers_frames() {
         id: 1,
         kind: ShareKind::Screen,
         title: "Test screen".into(),
+        camera: None,
     };
     local_video.start_share(&screen_source).unwrap();
     let (browser_offer, signaled) = build_same_peer_offer(
@@ -1840,6 +1842,7 @@ async fn one_to_one_rejected_takeover_keeps_receiving_remote_share() {
         id: 1,
         kind: ShareKind::Screen,
         title: "Test screen".into(),
+        camera: None,
     };
     local_video.start_share(&screen_source).unwrap();
     let (browser_offer, signaled) = build_same_peer_offer(
@@ -2948,6 +2951,7 @@ async fn incoming_one_to_one_start_share_negotiates_cleanly_with_real_ice_in_all
             id: 1,
             kind: ShareKind::Screen,
             title: "Test screen".into(),
+            camera: None,
         };
         local_video.start_share(&screen_source).unwrap();
         let (browser_offer, signaled) = build_same_peer_offer(

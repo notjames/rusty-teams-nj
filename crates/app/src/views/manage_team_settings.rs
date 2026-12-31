@@ -1,12 +1,16 @@
 //! What the owners of a team allow its members and guests, as the settings of a team in Teams.
 
+use app_ui_kit::copied::CopyButton;
+use app_ui_kit::spoken::{counted, read_heading, read_text};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use state::manage_team::MembersLoad;
 use state::manage_team_settings::{JoinCodeLoad, SettingsLoad, TeamSettingKey};
+use state::manage_team_tags::{TagSetting, TagsLoad};
 use teams_core::{GiphyRating, JoinCodeRequest, TeamPermission, TeamSettingChange, TeamSettings};
 
 use super::group_picture::{PictureOf, open_group_picture_dialog};
@@ -18,6 +22,8 @@ use crate::theme;
 
 const CONTENT_WIDTH: f32 = 640.;
 const INDENT: f32 = 24.;
+/// `automaticTagsTeamSizeLimit` of Teams web.
+const AUTOMATIC_TAGS_TEAM_SIZE: usize = 100;
 
 const FOR_MEMBERS: [(TeamPermission, &str); 10] = [
     (TeamPermission::CreateChannels, "team_page.create_channels"),
@@ -45,6 +51,7 @@ struct Controls<'a> {
     app: &'a Entity<AppState>,
     team: &'a ManageTeam,
     settings: &'a TeamSettings,
+    changing_tag_settings: bool,
 }
 
 impl Controls<'_> {
@@ -93,6 +100,39 @@ impl Controls<'_> {
         .when(!allowed, |control| control.child(hint(needs)))
     }
 
+    fn tags(&self, setting: TagSetting, label: &str, allowed: bool) -> Div {
+        let selector = format!("manage-team/{label}");
+        let (app, id) = (self.app.clone(), SharedString::from(selector.clone()));
+        let shown = self.team.tag_settings();
+        let free = !self.team.archived && !self.changing_tag_settings;
+        let control = Checkbox::new(id)
+            .label(tr(label))
+            .checked(shown.is_some_and(|settings| setting.read(settings)))
+            .disabled(shown.is_none() || !allowed || !free)
+            .on_click(move |on, _, cx| {
+                app.update(cx, |state, cx| state.change_tag_setting(setting, *on, cx));
+            });
+        v_flex()
+            .items_start()
+            .child(div().debug_selector(move || selector).child(control))
+    }
+
+    fn members_manage_tags(&self) -> Div {
+        let control = self.tags(TagSetting::MembersManage, "team_page.manage_tags", true);
+        match self.team.tags {
+            TagsLoad::Off => control.child(hint("team_page.tags_off")),
+            TagsLoad::Failed => control.child(hint("team_page.tags_failed")),
+            _ => control,
+        }
+    }
+
+    fn automatic_tags(&self) -> Option<Div> {
+        self.team.tag_settings()?.enable_automatic_tags?;
+        let small = !matches!(&self.team.members,
+            MembersLoad::Loaded(members) if members.len() > AUTOMATIC_TAGS_TEAM_SIZE);
+        Some(self.tags(TagSetting::Automatic, "team_page.automatic_tags", small))
+    }
+
     fn rating(&self) -> Div {
         let app = self.app.clone();
         let shown = self.settings.giphy_rating;
@@ -102,7 +142,7 @@ impl Controls<'_> {
             .pl(px(INDENT))
             .gap(px(6.))
             .items_start()
-            .child(muted(tr("team_page.giphy_rating")))
+            .child(muted("team_page.giphy_rating"))
             .child(
                 Button::new("team-giphy-rating")
                     .debug_selector(|| "manage-team/giphy-rating".into())
@@ -137,31 +177,37 @@ fn rating_label(rating: GiphyRating) -> String {
     })
 }
 
-fn muted(text: String) -> Div {
-    div()
+fn muted(text: &str) -> Stateful<Div> {
+    read_text(SharedString::from(text.to_owned()), tr(text))
         .text_size(theme::text_label())
         .text_color(theme::text_muted())
-        .child(text)
 }
 
-fn hint(text: &str) -> Div {
-    muted(tr(text)).pl(px(INDENT)).pt(px(2.))
+fn hint(text: &str) -> Stateful<Div> {
+    muted(text).pl(px(INDENT)).pt(px(2.))
 }
 
-fn heading(text: &str) -> Div {
-    div()
+fn heading(text: &str) -> Stateful<Div> {
+    read_heading(SharedString::from(text.to_owned()), tr(text))
         .text_size(theme::text_body())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text())
-        .child(tr(text))
 }
 
 fn section(title: &str, about: &str) -> Div {
     let head = v_flex()
         .gap(px(2.))
         .child(heading(title))
-        .child(muted(tr(about)));
+        .child(muted(about));
     v_flex().w_full().gap(px(10.)).child(head)
+}
+
+fn copy_code_button(copy: CopyButton) -> Button {
+    Button::new("code-copy")
+        .outline()
+        .label(copy.label(tr("common.copy")))
+        .accessibility_label(counted(&tr("team_page.team_code"), tr("common.copy")))
+        .on_click(move |_, _, cx| copy.copy(cx))
 }
 
 fn join_code(app: &Entity<AppState>, team: &ManageTeam) -> Div {
@@ -170,6 +216,7 @@ fn join_code(app: &Entity<AppState>, team: &ManageTeam) -> Div {
         Button::new(id)
             .debug_selector(move || format!("manage-team/{id}"))
             .label(tr(label))
+            .accessibility_label(counted(&tr("team_page.team_code"), tr(label)))
             .disabled(team.archived)
             .on_click(move |_, _, cx| {
                 app.update(cx, |state, cx| state.change_join_code(request, cx));
@@ -177,58 +224,51 @@ fn join_code(app: &Entity<AppState>, team: &ManageTeam) -> Div {
     };
     let buttons = || h_flex().flex_wrap().gap(px(8.));
     let part = section("team_page.team_code", "team_page.team_code_about");
-    let part = match &team.settings.code {
-        JoinCodeLoad::Loading => part.child(muted(tr("team_page.loading_settings"))),
-        JoinCodeLoad::Failed => part.child(muted(tr("state.team.change_failed"))),
-        JoinCodeLoad::Loaded(None) => {
-            part.child(buttons().child(
+    let part =
+        match &team.settings.code {
+            JoinCodeLoad::Loading => part.child(muted("team_page.loading_settings")),
+            JoinCodeLoad::Failed => part.child(muted("state.team.change_failed")),
+            JoinCodeLoad::Loaded(None) => part.child(buttons().child(
                 action("code-new", "team_page.generate_code", JoinCodeRequest::New).outline(),
-            ))
-        }
-        JoinCodeLoad::Loaded(Some(code)) => {
-            let copied = code.clone();
-            part.child(
-                div()
-                    .debug_selector(|| "manage-team/code".into())
-                    .text_size(theme::text_heading())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
-                    .child(code.clone()),
-            )
-            .child(
-                buttons()
-                    .child(
-                        Button::new("code-copy")
-                            .outline()
-                            .label(tr("common.copy"))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                            }),
-                    )
-                    .child(
-                        action("code-reset", "team_page.reset_code", JoinCodeRequest::New)
-                            .outline()
-                            .tooltip(tr("team_page.reset_code_about")),
-                    )
-                    .child(
-                        action(
-                            "code-remove",
-                            "team_page.remove_code",
-                            JoinCodeRequest::Remove,
+            )),
+            JoinCodeLoad::Loaded(Some(code)) => {
+                let copy = CopyButton::new("code-copy", code.clone());
+                part.child(
+                    read_text("team-code", code.clone())
+                        .debug_selector(|| "manage-team/code".into())
+                        .text_size(theme::text_heading())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text()),
+                )
+                .child(
+                    buttons()
+                        .children(copy.news())
+                        .child(copy_code_button(copy))
+                        .child(
+                            action("code-reset", "team_page.reset_code", JoinCodeRequest::New)
+                                .outline()
+                                .tooltip(tr("team_page.reset_code_about")),
                         )
-                        .outline()
-                        .tooltip(tr("team_page.remove_code_about")),
-                    ),
-            )
-        }
-    };
-    part.child(muted(tr("team_page.team_code_guests")))
+                        .child(
+                            action(
+                                "code-remove",
+                                "team_page.remove_code",
+                                JoinCodeRequest::Remove,
+                            )
+                            .outline()
+                            .tooltip(tr("team_page.remove_code_about")),
+                        ),
+                )
+            }
+        };
+    part.child(muted("team_page.team_code_guests"))
 }
 
 pub(super) fn settings_body(
     app: &Entity<AppState>,
     team: &ManageTeam,
     picture_in_flight: bool,
+    changing_tag_settings: bool,
 ) -> AnyElement {
     let settings = match &team.settings.load {
         SettingsLoad::Loading => {
@@ -243,6 +283,7 @@ pub(super) fn settings_body(
         app,
         team,
         settings,
+        changing_tag_settings,
     };
     let members = FOR_MEMBERS.iter().map(|(permission, label)| {
         let control = controls.members(*permission, label);
@@ -287,7 +328,8 @@ pub(super) fn settings_body(
                 "team_page.permissions_about",
             )
             .child(heading("team_page.members_can"))
-            .children(members),
+            .children(members)
+            .child(controls.members_manage_tags()),
         )
         .child(
             section("team_page.guest_permissions", "team_page.guests_about")
@@ -307,7 +349,8 @@ pub(super) fn settings_body(
                 .child(controls.members(TeamPermission::MentionTeam, "team_page.mention_team"))
                 .child(
                     controls.members(TeamPermission::MentionChannels, "team_page.mention_channel"),
-                ),
+                )
+                .children(controls.automatic_tags()),
         )
         .child(join_code(app, team))
         .child(

@@ -4,18 +4,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chatsvc::{ConversationState, MentionActivity};
 use chrono::{DateTime, Duration, Utc};
-use store::{ChannelReadState, ChatRecord, Store};
+use store::{ChannelReadState, ChatRecord, ChatWriting, MeetingAnswer, MutedState, Store};
 use tokio::sync::broadcast;
 
 use crate::bot_partners::BotPartners;
 use crate::channel_mentions::channel_mentions;
 use crate::chat_paging::ChatPaging;
 use crate::confirmed_reads::ConfirmedReads;
-use crate::engine::{SidebarSummary, SyncEngine};
+use crate::engine::{SidebarSummary, SyncEngine, cached_user_id};
 use crate::error::{Error, Result};
 use crate::events::CoreEvent;
 use crate::hidden_chats::{LocallyHidden, resolve_hidden};
 use crate::mapping::{channel_record, team_record};
+use crate::notes_chat::is_notes_chat;
 use crate::remote::{ChatsPage, Remote};
 
 const META_CHATS_FULL_AT: &str = "chats_full_refreshed_at";
@@ -27,6 +28,28 @@ const META_NEW_CHANNEL_AT: &str = "teams_new_channel_refreshed_at";
 const NEW_CHANNEL_REFRESH_GAP: Duration = Duration::minutes(1);
 const META_CHATS_NEXT_LINK: &str = "chats_next_link";
 const META_CHATS_EXHAUSTED: &str = "chats_exhausted";
+
+/// `alerts` is the state whose muted flag counts: the listed one, or a newer one from here.
+fn muted_state(
+    listed: &ConversationState,
+    alerts: &ConversationState,
+    my_user_id: &str,
+) -> MutedState {
+    let mine = listed.creator.as_deref().is_some_and(|creator| {
+        !my_user_id.is_empty() && chatsvc::emotions::user_id_from_mri(creator) == my_user_id
+    });
+    let answer = match listed.meeting_answer.as_deref() {
+        _ if mine || (alerts.alerts_chosen && !alerts.muted) => MeetingAnswer::Unmuted,
+        Some("Accepted") => MeetingAnswer::Accepted,
+        Some("Declined" | "Follow") => MeetingAnswer::NotComing,
+        _ => MeetingAnswer::Open,
+    };
+    MutedState {
+        chat_id: listed.id.clone(),
+        muted: alerts.muted,
+        meeting_answer: listed.id.starts_with("19:meeting_").then_some(answer),
+    }
+}
 
 #[derive(Default)]
 struct ChatRefresh {
@@ -181,6 +204,7 @@ impl<R: Remote> SyncEngine<R> {
             HashSet::new()
         };
         let mut kept_ids = HashSet::new();
+        let mut listed_ids = HashSet::new();
         let mut complete = false;
         let mut continuation = None;
         let asked = self.receipts.member_changes.ask();
@@ -217,6 +241,8 @@ impl<R: Remote> SyncEngine<R> {
             self.store_external_people().await?;
             self.fill_kept_previews(&records)?;
             self.store.remove_chats(&hidden)?;
+            self.forget_left_chats(&page.items)?;
+            listed_ids.extend(page.items.iter().map(|chat| chat.id.clone()));
             if states.is_some() {
                 self.apply_known_mutes(&records)?;
             }
@@ -275,6 +301,11 @@ impl<R: Remote> SyncEngine<R> {
                 // Only what was there before: a chat started during the read is on no page of it.
                 let gone: Vec<String> = stored_before.difference(&kept_ids).cloned().collect();
                 self.store.remove_chats(&gone)?;
+                // A hidden chat is gone from the list only. No page has the notes chat.
+                let unlisted: Vec<String> = (gone.into_iter())
+                    .filter(|chat_id| !listed_ids.contains(chat_id) && !is_notes_chat(chat_id))
+                    .collect();
+                self.forget_unopened(unlisted)?;
             }
             self.store.set_meta_time(META_CHATS_FULL_AT, Utc::now())?;
             self.remember_chat_continuation(continuation.filter(|_| !complete))?;
@@ -501,12 +532,10 @@ impl<R: Remote> SyncEngine<R> {
         };
         // A chat muted here during the read is newer than its answer. Held until the store has it.
         let known = self.chat_states.lock().unwrap();
-        let muted: Vec<(String, bool)> = states
+        let me = cached_user_id(&self.store).unwrap_or_default();
+        let muted: Vec<MutedState> = states
             .into_iter()
-            .map(|state| {
-                let muted = known.get(&state.id).map_or(state.muted, |now| now.muted);
-                (state.id, muted)
-            })
+            .map(|state| muted_state(&state, known.get(&state.id).unwrap_or(&state), &me))
             .collect();
         if let Err(error) = self.store.apply_muted_states(&muted) {
             self.report(format!("cannot refresh muted chats: {error}"));
@@ -859,16 +888,35 @@ impl<R: Remote> SyncEngine<R> {
         self.store.upsert_chats(&records)?;
         self.fill_kept_previews(&records)?;
         self.store.remove_chats(&hidden)?;
+        self.forget_left_chats(&page.items)?;
         self.apply_known_mutes(&records)
+    }
+
+    /// Left in another client, or removed by somebody. Teams still lists such a chat and its
+    /// history up to then, which loads again when the chat is opened.
+    fn forget_left_chats(&self, listed: &[graph::Chat]) -> Result<()> {
+        let left = (listed.iter())
+            .filter(|chat| chat.writing.as_deref() == Some(ChatWriting::NotMember.key()))
+            .map(|chat| chat.id.clone())
+            .collect();
+        self.forget_unopened(left)
+    }
+
+    /// A chat opened since the start keeps its messages until the next one: it may be on screen.
+    fn forget_unopened(&self, mut chat_ids: Vec<String>) -> Result<()> {
+        chat_ids.retain(|chat_id| !self.opened_since_start(chat_id));
+        self.store.forget_histories(&chat_ids)?;
+        Ok(())
     }
 
     fn apply_known_mutes(&self, records: &[ChatRecord]) -> Result<()> {
         // Held until the store has it: a chat muted in between would be reset.
         let states = self.chat_states.lock().unwrap();
-        let muted: Vec<(String, bool)> = records
+        let me = cached_user_id(&self.store).unwrap_or_default();
+        let muted: Vec<MutedState> = records
             .iter()
             .filter_map(|record| states.get(&record.id))
-            .map(|state| (state.id.clone(), state.muted))
+            .map(|state| muted_state(state, state, &me))
             .collect();
         self.store.apply_muted_states(&muted)?;
         Ok(())
@@ -1428,5 +1476,56 @@ impl Drop for ChatPagingLoadGuard<'_> {
                 .cancel();
             let _ = self.events.send(CoreEvent::SidebarChanged);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(answer: Option<&str>) -> ConversationState {
+        ConversationState {
+            id: "19:meeting_a@thread.v2".into(),
+            meeting_answer: answer.map(str::to_owned),
+            creator: Some("8:orgid:ann".into()),
+            ..ConversationState::default()
+        }
+    }
+
+    #[test]
+    fn a_meeting_chat_follows_the_answer_to_the_invitation() {
+        let answer = |state: &ConversationState, me: &str| {
+            muted_state(state, state, me).meeting_answer.unwrap()
+        };
+        for (text, expected) in [
+            (Some("Accepted"), MeetingAnswer::Accepted),
+            (Some("Tentative"), MeetingAnswer::Open),
+            (Some("Declined"), MeetingAnswer::NotComing),
+            (Some("Follow"), MeetingAnswer::NotComing),
+            (None, MeetingAnswer::Open),
+        ] {
+            assert_eq!(answer(&listed(text), "me"), expected, "{text:?}");
+            assert_eq!(answer(&listed(text), "ann"), MeetingAnswer::Unmuted);
+        }
+    }
+
+    #[test]
+    fn unmuting_the_chat_wins_over_the_answer() {
+        let declined = listed(Some("Declined"));
+        let mut unmuted = declined.clone();
+        unmuted.alerts_chosen = true;
+        let state = muted_state(&declined, &unmuted, "me");
+        assert_eq!(state.meeting_answer, Some(MeetingAnswer::Unmuted));
+        unmuted.muted = true;
+        let state = muted_state(&declined, &unmuted, "me");
+        assert_eq!(state.meeting_answer, Some(MeetingAnswer::NotComing));
+        assert!(state.muted);
+    }
+
+    #[test]
+    fn only_a_meeting_chat_has_an_answer() {
+        let mut group = listed(Some("Accepted"));
+        group.id = "19:a@thread.v2".into();
+        assert_eq!(muted_state(&group, &group, "me").meeting_answer, None);
     }
 }

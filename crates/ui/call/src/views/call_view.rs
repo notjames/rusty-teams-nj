@@ -19,7 +19,7 @@ use gpui_kit::*;
 use super::avatar::person_avatar;
 use super::call_banner::{
     banner_buttons, banner_text, call_banner, language_banner, lower_hand_banner,
-    meeting_end_banner, speaker_banner, spotlight_banner,
+    meeting_end_banner, role_banner, speaker_banner, spotlight_banner,
 };
 use super::call_breakout::breakout_button;
 use super::call_control_fold::{
@@ -53,6 +53,8 @@ use super::call_view_menu::{menu_switch, switch_item, view_button};
 use super::camera_menu::{CameraMenu, MENU_WIDTH};
 use super::confirm_meeting_action::{MeetingAction, confirm_meeting_action};
 use super::hand_badge::{RaisedHand, hand_badge, hand_outline};
+use super::interpretation::interpretation_banner;
+use super::share_camera::{self, share_camera_page};
 use super::share_panel::share_panel;
 use super::shortcuts::{PUSH_TO_TALK_LABEL, keys_for_label};
 use super::title_bar::TITLE_BAR_HEIGHT;
@@ -105,7 +107,7 @@ const AVATAR_NAME_GAP: f32 = 12.;
 const NAME_LINE: f32 = 23.;
 const CAPTION_LINE: f32 = 22.;
 /// A longer title leaves the buttons their place in the same line.
-const SHARING_TITLE_MAX_WIDTH: f32 = 800.;
+const SHARING_TITLE_MAX_WIDTH: f32 = 660.;
 pub const SHARING_BANNER_TAG: &str = "shell/islands/main/call-banners/sharing";
 pub const SHARING_STOP_TAG: &str = "shell/islands/main/call-banners/sharing/stop";
 pub const CHAT_PANEL_TAG: &str = "shell/islands/main/call-chat-panel";
@@ -1004,12 +1006,16 @@ fn portal_share_items(app: &Entity<AppState>) -> Vec<PopupMenuItem> {
         PopupMenuItem::new(tr(label))
             .on_click(move |_, window, cx| start_share(&app, ShareStart::Portal(kind), window, cx))
     };
+    let camera_app = app.clone();
+    let from_camera = PopupMenuItem::new(tr("calls.share.camera"))
+        .on_click(move |_, _, cx| share_camera::open_page(&camera_app, cx));
     share_switch_items(app)
         .into_iter()
         .chain([
             PopupMenuItem::separator(),
             start("calls.chrome.share_entire_screen", ShareKind::Screen),
             start("calls.chrome.share_window", ShareKind::Window),
+            from_camera,
         ])
         .collect()
 }
@@ -1082,18 +1088,32 @@ fn share_button(
         .into_any_element()
 }
 
+pub(super) fn pause_label(paused: bool) -> String {
+    if paused {
+        tr("calls.chrome.resume_sharing")
+    } else {
+        tr("calls.chrome.pause_sharing")
+    }
+}
+
 fn sharing_banner(app: &Entity<AppState>, model: &CallModel, sound: bool) -> Option<AnyElement> {
     let label = model.local_share_source.as_ref()?.label();
-    let sharing = tr_args(
-        "calls.chrome.sharing_label",
-        &HashMap::from([("label".to_owned(), label.to_string())]),
-    );
+    let paused = model.share_paused;
+    let sharing = if paused {
+        tr("calls.chrome.sharing_paused")
+    } else {
+        tr_args(
+            "calls.chrome.sharing_label",
+            &HashMap::from([("label".to_owned(), label.to_string())]),
+        )
+    };
     let sound_label = if sound {
         tr("calls.chrome.computer_sound_on")
     } else {
         tr("calls.chrome.computer_sound_off")
     };
     let sound_app = app.clone();
+    let pause_app = app.clone();
     let app = app.clone();
     Some(
         call_banner("call-sharing-banner", theme::accent(), theme::on_accent())
@@ -1134,6 +1154,26 @@ fn sharing_banner(app: &Entity<AppState>, model: &CallModel, sound: bool) -> Opt
                             .on_press(move |_, _, cx| {
                                 sound_app
                                     .update(cx, |state, cx| state.set_call_share_sound(!sound, cx))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("call-sharing-pause")
+                            .max_w_full()
+                            .min_h(px(26.))
+                            .py(px(2.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(theme::on_accent().opacity(0.2))
+                            .cursor_pointer()
+                            .hover(|button| button.opacity(0.9))
+                            .button_named(pause_label(paused))
+                            .child(div().min_w_0().text_center().child(pause_label(paused)))
+                            .on_press(move |_, _, cx| {
+                                pause_app
+                                    .update(cx, |state, cx| state.pause_call_share(!paused, cx))
                             }),
                     )
                     .child(
@@ -1681,6 +1721,10 @@ fn folded_controls(
         has_return_main(model) && toolbar_width - TITLE_RESERVE - fixed - return_room < 0.;
     let kept = if return_folded { 0. } else { return_room };
     let mut items = in_more_menu(folded_for_width(toolbar_width, fixed + kept, &present));
+    let padding = HEADER_START_PADDING + HEADER_END_PADDING + 2. * HEADER_GAP;
+    if shows_pop_out(call) && toolbar_width < fixed + padding {
+        items.push(Foldable::PopOut);
+    }
     if return_folded {
         items.push(Foldable::ReturnMain);
     }
@@ -1800,7 +1844,10 @@ pub fn render_call_view(
     let stage_and_more = h_flex()
         .gap(px(TOOL_GAP))
         .items_center()
-        .when(shows_pop_out(call), |row| row.child(pop_out_tool(app)))
+        .when(
+            shows_pop_out(call) && !folded.folds(Foldable::PopOut),
+            |row| row.child(pop_out_tool(app)),
+        )
         .when(!folded.folds(Foldable::View), |row| {
             row.child(view_button(app, fullscreen))
         })
@@ -1862,9 +1909,11 @@ pub fn render_call_view(
         .children(health_banner(app, model))
         .children(meeting_end_banner(app, model))
         .children(language_banner(app, model))
+        .children(interpretation_banner(app, model))
         .children(speaker_banner(app, state))
         .children(lower_hand_banner(app, model))
         .children(spotlight_banner(model))
+        .children(role_banner(model))
         .when(
             model.camera_on && state.call_backgrounds.selection_missing(),
             |banners| {
@@ -1913,7 +1962,7 @@ pub fn render_call_view(
         })
         .children(stage_banners)
         .child(region)
-        .children(captions_overlay(model, now))
+        .children(captions_overlay(model, state.filters_profanity(), now))
         .children(captions_hint_chip(model))
         .children(push_to_talk_chip(call));
     let panels: Vec<AnyElement> = chat
@@ -1933,7 +1982,7 @@ pub fn render_call_view(
                 .map(IntoElement::into_any_element),
         )
         .chain(people_panel(app, state, call, people_search))
-        .chain(meeting_info_panel(app, call, now))
+        .chain(meeting_info_panel(app, call))
         .collect();
     // The row below the toolbar is as wide as the call.
     let row_width = call_width;
@@ -1953,9 +2002,10 @@ pub fn render_call_view(
     // In full screen the toolbar hides when idle. The side panels sit
     // below it, so hiding it would move their messages and composer:
     // with a panel open it stays. The banners come and go with it, so it
-    // also shows to say that everybody sees you big.
+    // also shows to say that everybody sees you big or that your role changed.
     let chrome_visible = !panels.is_empty()
         || model.spotlight_alert.shown().is_some()
+        || model.role_alert.shown().is_some()
         || call
             .fullscreen
             .is_none_or(|fullscreen| fullscreen.chrome_visible(now));
@@ -1974,8 +2024,8 @@ pub fn render_call_view(
             let row = event.bounds;
             let width = side_panel_width(
                 dragged_side_panel_width(
-                    f32::from(row.right()),
-                    f32::from(event.event.position.x),
+                    f32::from(row.size.width),
+                    f32::from(row.from_start(event.event.position.x)),
                     count,
                     ISLAND_GAP,
                 ),
@@ -2019,6 +2069,7 @@ pub fn render_call_view(
         // Dialogs cover the whole call, the toolbar included.
         .children(state.transfer_picker.clone())
         .children(share_panel(app, call, call_width))
+        .children(share_camera_page(app, call))
         .children(options_dialog(app, call))
         .children(consent_overlay(app, model))
         .children(alone_overlay(app, call));
@@ -2445,7 +2496,7 @@ mod tests {
         }
     }
 
-    /// The words are longest in other languages, and a muted person has a badge at the right.
+    /// The words are longest in other languages, and a muted person has a badge at the far end.
     #[gpui_kit::test]
     fn the_badges_end_before_the_mute_badge_in_every_language(cx: &mut TestAppContext) {
         use gpui_kit::px;
@@ -2458,11 +2509,13 @@ mod tests {
                 tile.marked = true;
                 let cx = drawn(tile, cx);
                 let badges = cx.debug_bounds(TILE_BADGES).unwrap();
-                let mute_badge = px(width - super::MUTE_BADGE_INSET - super::MUTE_BADGE_SIZE);
-                assert!(
-                    badges.right() < mute_badge,
-                    "{locale}, {width} px: {badges:?}"
-                );
+                let mute_badge = px(super::MUTE_BADGE_INSET + super::MUTE_BADGE_SIZE);
+                let room = if gpui_kit::mirrored() {
+                    badges.left()
+                } else {
+                    px(width) - badges.right()
+                };
+                assert!(room > mute_badge, "{locale}, {width} px: {badges:?}");
             }
         }
         app_base::ui_locale::apply_locale("en");

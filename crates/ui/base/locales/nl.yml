@@ -107,6 +107,7 @@ settings:
     theme: THEMA
     appearance_and_sound: UITERLIJK EN GELUID
     sound: GELUID
+    email: "E-MAIL"
   calendar:
     section_google: GOOGLE
     section_caldav: CALDAV
@@ -208,6 +209,7 @@ settings:
     sign_in_browser: Browser voor de Teams-sessie
     sign_in_browser_detail: Teams draait in een eigen profiel van deze browser, verborgen na het aanmelden. Automatisch gebruikt je standaardbrowser als die op Chromium of Firefox is gebaseerd. Wijzigen start de app opnieuw.
     sign_in_browser_automatic: Automatisch
+    sign_in_browser_in_app: "In de app (WebKit)"
     sign_in_user_agent: "User-Agent"
     sign_in_user_agent_detail: "Optionele aangepaste User-Agent voor de sessiebrowser. Laat leeg om de standaard te gebruiken. Wijzigen herstart de app."
     sign_in_user_agent_placeholder: "Standaard (automatisch)"
@@ -252,16 +254,18 @@ settings:
     position_detail: Hoek van het hoofdscherm
     test: Testmelding
     test_detail: Toont een melding met de instellingen hierboven
-    system_notifications: Systeemmeldingen gebruiken voor berichten
+    system_notifications: Systeemmeldingen gebruiken
     system_notifications_detail: Sta meldingen toe in de systeeminstellingen en stuur hieronder een test.
     unread_badge: Aantal ongelezen berichten op het pictogram tonen
     send_test: Testmelding verzenden
     notification_sound: Meldingsgeluid
     urgent_sound: Urgent geluid
     chat_messages: "Chatberichtmeldingen"
-    meeting_chats: "Meldingen voor vergaderchat"
+    accepted_meetings: "Chatmeldingen voor vergaderingen die ik heb geaccepteerd"
+    open_meetings: "Chatmeldingen voor vergaderingen die zijn gemarkeerd als voorlopig of geen antwoord"
     event_invites: "Nieuwe uitnodigingen, updates en annuleringen die naar mij zijn verzonden"
     event_forwards: "Wanneer mensen vergaderingen doorsturen die ik heb bijgewoond"
+    missed_activity_emails: "E-mailberichten over gemiste activiteiten"
     likes_reactions: Vind-ik-leuks en reacties
     teams_channels: Teams en kanalen
     show_preview: "Voorbeeld van bericht weergeven"
@@ -312,6 +316,16 @@ settings:
     markdown_detail: Gebruik Markdown om de structuur en het uiterlijk van berichten te bepalen. De opmaak geldt zodra je het bericht verzendt. Als dit aan staat, is het menu met opmaakopties niet zichtbaar.
   calls:
     ringtones: Beltonen
+    second_call: "Wanneer je in gesprek bent en een andere oproep ontvangt"
+    second_call_busy: "Een ingesprektoon afspelen"
+    second_call_ring: "Laat nieuwe oproepen overgaan"
+    second_call_redirect: "Omleiden alsof oproep onbeantwoord is"
+  account:
+    emails_immediately: "Zo snel mogelijk"
+    emails_10_minutes: "Elke 10 minuten"
+    emails_hourly: "Elk uur"
+    emails_8_hours: "Elke 8 uur"
+    emails_daily: "Dagelijks"
 rail:
   chat_short: Chat
   calendar_short: Agenda
@@ -441,6 +455,7 @@ install:
   update_available_body: "Rusty Teams %{version} is beschikbaar. Jij hebt %{current}."
   update_now: Bijwerken
   update_downloading: "%{version} downloaden... %{percent}%"
+  update_started: "%{version} downloaden..."
   hide: Verbergen
   update_ready_title: Update gereed
   update_ready_body: "%{version} is gedownload. Start Rusty Teams opnieuw om de update te voltooien."
@@ -487,6 +502,7 @@ calls:
     echo_test_failed: Het testgesprek kon niet worden gestart
     captions_join_failed: De ondertitelservice kon niet deelnemen
     caption_language_failed: De gesproken taal kon niet worden gewijzigd
+    second_call_save_failed: "Je instellingen konden niet worden opgeslagen. Probeer het opnieuw."
     camera_start: "Camera kon niet starten: %{detail}"
     camera_restart: "Camera kon niet opnieuw starten: %{detail}"
     sharing_start: "Delen kon niet starten: %{detail}"
@@ -530,6 +546,7 @@ calls:
   page:
     title: Gesprekken
     history: Geschiedenis
+    filter_history: "Filteren op naam of nummer"
     speed_dial: Snelkiezen
     speed_dial_empty: "Voeg personen toe aan snelkeuze voor snelle toegang."
     speed_dial_add: "Toevoegen aan snelkeuze"
@@ -540,6 +557,9 @@ calls:
     call_options: Gespreksopties
     meet_now: Nu vergaderen
     stop_sharing: Stoppen met delen
+    pause_sharing: "Delen pauzeren"
+    resume_sharing: "Delen hervatten"
+    sharing_paused: "Delen is onderbroken"
     raise_hand: Hand opsteken
     lower_hand: "Hand laten zakken"
     end_meeting_for_all: Vergadering voor iedereen beëindigen
@@ -599,7 +619,9 @@ calls:
     soft_focus: Zachte focus
     background: Achtergrond
     background_none: Geen
-    background_blur: Vervagen
+    background_standard_blur: "Standaardvervaging"
+    background_portrait_blur: "Portretvervaging"
+    green_screen_settings: "Groen scherm instellingen"
     add_image: Afbeelding toevoegen...
   prejoin:
     camera_off: Je camera staat uit
@@ -624,6 +646,7 @@ calls:
     title_placeholder: Een titel toevoegen
     people: Personen
     date: Datum
+    time: Tijd
     start: Begin
     end: Einde
     details: Details
@@ -717,6 +740,7 @@ calendar:
     open_in_google: Openen in Google Agenda
     email_guests: E-mail naar genodigden
     canceled_prefix: "Geannuleerd: "
+    remove_event: "Gebeurtenis verwijderen"
     no_title: (Geen titel)
   view:
     title: Agenda
@@ -732,6 +756,8 @@ calendar:
     previous_day: Naar de vorige dag
     previous_week: Naar de vorige week
     previous_month: Naar de vorige maand
+    collapse_all_day: "Sectie Gebeurtenissen van een hele dag samenvouwen"
+    expand_all_day: "Sectie Gebeurtenissen van een hele dag uitvouwen"
     next_day: Naar de volgende dag
     next_week: Naar de volgende week
     next_month: Naar de volgende maand
@@ -889,6 +915,10 @@ auth:
     back_to_org: "Terug naar %{name}"
     personal_account_unsupported: "Je bent aangemeld met een persoonlijk Microsoft-account. De app zoekt de bijbehorende Teams Free-sessie. Je kunt je ook aanmelden met een werk- of schoolaccount."
     live_unavailable: Live-updates niet beschikbaar
+    browser_lost: "De verbinding met %{name} is mislukt"
+    next_try_seconds: "Nieuwe poging over %{count} s"
+    next_try_minutes: "Nieuwe poging over %{count} min"
+    trying_again: "Er wordt opnieuw geprobeerd"
     last_synced: "Laatst gesynchroniseerd %{time}"
     sign_in_page: "Aanmeldpagina: %{host}"
 shell:
@@ -963,6 +993,7 @@ sidebar:
   notify_banner_activity: Banner en activiteit
   notify_activity_only: Alleen activiteit
   notify_off: Uit
+  notify_title: "Instellingen voor kanaalmeldingen"
   include_thread_replies: "Antwoorden op threads opnemen"
   filter:
     placeholder: Filteren op persoon of chatnaam
@@ -1199,6 +1230,8 @@ members:
   remove_agent_detail: "De app van de agent wordt uit deze chat verwijderd."
   view_in_call: "Deelnemers weergeven"
 errors:
+  session:
+    browser_stuck: "de verbinding met de sessiebrowser is mislukt"
   core:
     no_agent_entitlement: "deze agent heeft geen app in de chat om te verwijderen"
 
@@ -1288,6 +1321,7 @@ team_page:
   change_connectors: "Connectors maken, bijwerken en verwijderen"
   delete_messages: "Hun berichten verwijderen"
   edit_messages: "Hun berichten bewerken"
+  manage_tags: "Tags maken, bewerken en verwijderen"
   guest_permissions: "Gastmachtigingen"
   guests_about: "Kanaal maken inschakelen"
   guests_create_channels: "Gasten toestaan om kanalen te maken en bij te werken"
@@ -1298,6 +1332,7 @@ team_page:
   mentions_about: "Selecteren wie @team- en @kanaal-vermeldingen kan gebruiken"
   mention_team: "Leden de mogelijkheid geven om @team of @[teamnaam] te gebruiken (hiermee wordt een melding verzonden naar iedereen in het team)"
   mention_channel: "Geef leden de optie om kanalen te vermelden met @channel of @[kanaalnaam]. Alle leden van het kanaal worden op de hoogte gesteld."
+  automatic_tags: "Automatisch tags toepassen vanuit andere apps"
   team_code: "Teamcode"
   team_code_about: "Deel deze code zodat mensen rechtstreeks lid kunnen worden van het team. U ontvangt geen lidmaatschapsaanvragen"
   team_code_guests: "Opmerking: gasten kunnen niet deelnemen met een teamcode"
@@ -1334,3 +1369,183 @@ workflows_dialog:
   all: "Alle sjablonen"
   none: "Er zijn geen voorgestelde werkstromen"
   manage: "Werkstromen beheren"
+chat_tabs:
+  add: "Tabblad toevoegen"
+  add_website: "Website toevoegen"
+  invalid_link: "Dat is geen geldige URL."
+  link: "Websitekoppeling toevoegen"
+  name: "Tabbladnaam"
+  name_taken: "Er bestaat al een tabblad met die naam. Probeer een andere naam."
+  opens_in_browser: "Deze site wordt toegevoegd als tabblad en wordt geopend in een browservenster."
+  remove: "Verwijderen"
+  remove_body: "Het tabblad %{name} wordt definitief verwijderd."
+  remove_question: "Wilt u dit tabblad verwijderen?"
+  remove_yes: "Ja, tabblad verwijderen"
+  rename: "Naam wijzigen"
+  title: "Websitetitel toevoegen (optioneel)"
+contacts:
+  title: "Contacten"
+  all: "Alle contacten"
+  add_contact: "Contactpersoon toevoegen"
+  add_to_contacts: "Toevoegen aan contacten"
+  view: "Contactpersonen weergeven"
+  find: "Contactpersoon zoeken"
+  loading: "Contactpersonen laden"
+  name: "Naam"
+  contact_info: "Contactgegevens"
+  company: "Bedrijf"
+  office: "Kantoorlocatie"
+  sort_by: "Sorteren op"
+  recently_added: "Onlangs toegevoegd"
+  sort_order: "Sorteervolgorde"
+  a_to_z: "A tot Z"
+  z_to_a: "Z tot A"
+  old_to_new: "Oud naar nieuw"
+  new_to_old: "Nieuw naar oud"
+  empty: "U hebt nog geen contactpersonen toegevoegd"
+  no_match: "Er is niemand gevonden die overeenkomt met uw zoekopdracht"
+  try_again: "Gebruik een ander trefwoord"
+  load_failed: "Er is iets misgegaan. De pagina kan niet worden weergegeven"
+  refresh: "Vernieuwen"
+  new_contact: "Nieuw contact"
+  edit_contact: "Contactpersoon bewerken"
+  edit: "Bewerken"
+  delete_title: "Contactpersoon verwijderen"
+  delete_text: "Wilt u de contactpersoon %{name} verwijderen?"
+  first_name: "Voornaam"
+  last_name: "Achternaam"
+  email: "E-mail"
+  other_email: "Ander e-mailadres"
+  mobile_phone: "Mobiel"
+  business_phone: "Zakelijk"
+  home_phone: "Thuis"
+  job_title: "Titel"
+  department: "Afdeling"
+  notes: "Notities"
+  invalid_email: "Voer een geldig e-mailadres in"
+  saved: "Contact opgeslagen."
+  save_failed: "Contactpersoon is niet opgeslagen."
+  deleted: "Contactpersoon is verwijderd."
+  delete_failed: "Kan contactpersoon niet verwijderen."
+search_page:
+  did_you_mean: "Bedoelde u %{suggestion}?"
+composer:
+  schedule:
+    suggestion: "Een bericht verzenden wanneer hun werkuren beginnen op %{day} om %{time}?"
+  apps:
+    title: "Apps"
+    back: "Terug"
+    more: "Meer weergeven"
+    no_results: "Geen resultaten gevonden"
+    search: "Apps zoeken"
+    search_in_app: "Zoeken"
+    sign_in: "Aanmelden"
+    sign_in_needed: "Je moet je eerst aanmelden om %{app} te kunnen gebruiken"
+  clip:
+    camera: "Camera"
+    windows: "Vensters"
+    screens: "Schermen"
+    uploading: "Uploaden..."
+    source: "Bron"
+    microphone: "Microfoon"
+    play: "Afspelen"
+    pause: "Onderbreken"
+    add: "Toevoegen"
+    in_call: "Het maken van een opname is niet beschikbaar tijdens vergaderingen en gesprekken"
+    retake: "Opnieuw opnemen"
+    stop: "Opname stoppen"
+    start: "Opname starten"
+    title: "Een videoclip opnemen"
+    name: "Videoclip"
+    trim: "Clip bijsnijden"
+    not_added: "De videoclip is niet toegevoegd: %{detail}"
+    pick: "Kies in het venster van je systeem wat je wilt opnemen."
+    silent: "De microfoon gaf geen geluid, dus de clip is stil."
+all_teams:
+  title: "Uw teams en kanalen"
+  search: "Teams zoeken"
+  all: "Alle"
+  owned: "Teams waar u eigenaar van bent"
+  channels_hidden: "Teams met verborgen kanalen"
+  channels_shown: "Teams met weergegeven kanalen"
+  archived: "Gearchiveerde Teams"
+  more_filters: "Meer filters"
+  sort: "Sorteren: %{sort}"
+  a_to_z: "A-Z"
+  z_to_a: "Z-A"
+  team_type: "Type team"
+  membership_type: "Type lidmaatschap"
+  visibility_type: "Zichtbaarheidstype"
+  displaying: "%{count} teams weergeven"
+  no_results: "Geen resultaten gevonden."
+  private: "Privé"
+  public: "Openbaar"
+  people: "%{count} personen"
+  channels: "%{count} kanalen"
+  owner: "Eigenaar"
+  member: "Lid"
+  guest: "Gast"
+  archived_team: "Gearchiveerd"
+  all_channels_hidden: "Alle kanalen zijn verborgen"
+email_post:
+  to: "Aan: %{names}"
+  to_one_more: "Aan: %{names} en 1 ander"
+  to_more: "Aan: %{names} en %{count} anderen"
+  view_original: "Oorspronkelijke e-mail bekijken"
+channel_email:
+  copy_link_and_email: "Link kopiëren en e-mailen"
+  get: "E-mailadressen ophalen"
+  remove: "E-mailadres verwijderen"
+  advanced: "Geavanceerde instellingen"
+  anyone: "Iedereen kan e-mails verzenden naar dit adres"
+  team_members: "Alleen leden van dit team"
+  channel_members: "Alleen leden van dit kanaal"
+  domains: "Alleen e-mails verzonden vanaf deze domeinen:"
+  domains_example: "bijv. microsoft.com, gmail.com"
+  bad_domain: "Voer (een) geldige domein(en) in."
+  too_many_domains: "Je kunt maximaal %{count} domeinen invoeren."
+  remove_title: "Weet u zeker dat u het e-mailadres van dit kanaal wilt verwijderen?"
+  removed: "E-mailadres van kanaal verwijderd"
+  copied: "E-mailadres van kanaal gekopieerd naar klembord"
+  not_ready: "We zijn nog steeds uw team aan het samenstellen."
+  try_later: "Probeer het later opnieuw."
+  forbidden: "U hebt geen toegang."
+  forbidden_help: "Neem contact op met uw beheerder of ondersteuning voor toegang tot de e-mail van het kanaal."
+  ask_educator_title: "Kanaal-e-mail moet worden ingesteld"
+  ask_educator: "Dit kanaal heeft nog geen e-mailadres. Neem contact op met je docent om dit in te stellen."
+  failed: "Kan het e-mailadres van dit kanaal niet ophalen."
+  offline: "Zorg ervoor dat u bent verbonden met internet en probeer het e-mailadres opnieuw op te halen voor het kanaal."
+channel_archive:
+  archive: "Kanaal archiveren"
+  restore: "Kanaal herstellen"
+  title: "Kanaal %{channel} archiveren?"
+  text: "Hierdoor worden alle gesprekken in het kanaal geblokkeerd. U kunt het kanaal op elk gewenst moment herstellen."
+  archived: "Kanaal is gearchiveerd"
+  restored: "Kanaal is hersteld"
+  archive_failed: "Uw kanaal kan niet worden gearchiveerd omdat er iets is misgegaan. Probeer het later opnieuw"
+  restore_failed: "Uw kanaal kan niet worden hersteld omdat er iets is misgegaan. Probeer het later opnieuw"
+channel_share:
+  menu: "Kanaal delen"
+  people: "Met personen"
+  team: "Met team"
+  own_team: "Met een eigen team"
+  title: "Kanaal %{channel} delen"
+  share: "Delen"
+  added: "%{name} is toegevoegd aan het kanaal."
+  several_added: "Toegevoegd aan dit kanaal"
+  not_added: "Kan %{failed} van %{total} leden niet toevoegen aan het %{channel} kanaal."
+  invite_title: "Deel het kanaal %{channel}. Begin met het verzenden van een uitnodiging naar een teameigenaar."
+  owner_hint: "Deze persoon accepteert de uitnodiging namens het team."
+  invite: "Uitnodiging verzenden"
+  invited: "Uitnodigingen zijn verzonden"
+  failed: "De uitnodiging is niet verzonden. Probeer het later opnieuw te verzenden."
+  other_org: "Dit kanaal kan niet worden gedeeld met personen uit deze organisatie. Probeer contact op te nemen met de beheerder."
+  external_policy: "Vanwege het beheerbeleid kunt u geen externe personen toevoegen aan het kanaal."
+  too_many_invites: "%{name} kan geen nieuwe uitnodigingen ontvangen."
+  guest: "Extern geverifieerde gebruikers en gastgebruikers zijn niet toegestaan in gedeelde kanalen."
+  pick_team: "Kies een team om toegang te verlenen tot het %{channel}-kanaal"
+  search_team: "Zoeken naar een team"
+  no_results: "Geen resultaten gevonden."
+  team_refused: "Het kanaal kan niet worden gedeeld met dit team"
+  team_added: "Iedereen in het %{team}-team heeft nu toegang tot het kanaal."
+  all_shared: "Het kanaal %{channel} wordt al gedeeld met alle teams waarvan u de eigenaar bent."

@@ -12,6 +12,7 @@ use crate::adaptive_card::card_content_text;
 use crate::announcement::ANNOUNCEMENT_BANNER_TYPE;
 use crate::bot_notes::BOT_NOTES_TYPE;
 use crate::call_event::CallEvent;
+use crate::email_details::EMAIL_DETAILS_TYPE;
 use crate::forwarded::FORWARDED_CONTENT_TYPE;
 use crate::links::EMPTY_LINKS;
 use crate::markdown::plain_text_to_html;
@@ -142,6 +143,7 @@ pub fn chat_record(chat: &Chat, my_user_id: &str) -> ChatRecord {
         threaded: chat.threaded,
         request: chat.request,
         writing: writing(chat, my_user_id),
+        meeting_answer: None,
         read_from_server: true,
         marked_unread: marked_from.is_some(),
         mark_changed_at: bookmark.map(|bookmark| bookmark.changed_at),
@@ -341,6 +343,7 @@ pub(crate) fn attachment_info(attachment: &Attachment) -> AttachmentInfo {
                             | ANNOUNCEMENT_BANNER_TYPE
                             | BOT_NOTES_TYPE
                             | POLICY_MARK_TYPE
+                            | EMAIL_DETAILS_TYPE
                     )
                 )
         }),

@@ -3,7 +3,7 @@ use super::*;
 use super::super::channel_tabs::ChannelPane;
 use super::super::jump_highlight::{JUMP_HIGHLIGHT_PERIOD, JumpHighlight};
 use super::super::new_chat::{NewChatDraft, NewChatEvent, Pick, composer_placeholder};
-use crate::app_state::{Selection, selection_title};
+use crate::app_state::{NewChatStart, Selection, selection_title};
 use crate::chat_settings_actions::shown_receipt;
 use crate::data::{existing_group, existing_one_on_one, is_one_on_one, others};
 use crate::notice::short_error;
@@ -46,6 +46,7 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) {
         let started = Instant::now();
+        self.new_messages.forget_all();
         if self
             .find_panel
             .as_ref()
@@ -101,6 +102,7 @@ impl ConversationView {
             mode,
             pending_reply_jump: None,
             loaded_count: 0,
+            oldest_shown: None,
             has_older: false,
             missing_thread: false,
             more_cached: false,
@@ -127,6 +129,7 @@ impl ConversationView {
         self.opened_offline = state.engine.is_none() && !state.mode.demo;
         self.refresh_agent_runs(cx);
         self.refresh_reaction_pills(cx);
+        self.say_what_agents_ask_after_opening(cx);
         self.sync_generation += 1;
         self.reset_channel_tabs(cx);
         self.reset_recap(cx);
@@ -185,7 +188,7 @@ impl ConversationView {
     /// A chat opened in a window of its own, in Saved or beside a call is read as usual, also when
     /// it was marked as unread before. The main window does this when it selects the chat.
     fn end_unread_mark(&self, cx: &mut Context<Self>) {
-        if !self.pinned || self.pinned_thread.is_some() {
+        if !self.pinned || self.pinned_thread.is_some() || self.recap_only || self.draft_active {
             return;
         }
         if let Some(chat_id) = self.conversation_id() {
@@ -357,9 +360,12 @@ impl ConversationView {
             self.on_draft_changed(window, cx);
             self.rebuild(true, cx);
         }
-        let start = self
-            .app
-            .update(cx, |state, _| std::mem::take(&mut state.new_chat_start));
+        let start = if self.pinned {
+            NewChatStart::default()
+        } else {
+            self.app
+                .update(cx, |state, _| std::mem::take(&mut state.new_chat_start))
+        };
         let plain = start.people.is_empty() && start.text.is_none();
         let earlier_link_text = self.link_text.take_if(|_| !plain);
         self.drop_link_text(earlier_link_text.as_deref(), window, cx);
@@ -421,6 +427,11 @@ impl ConversationView {
         }
         self.keep_unsent_new_chat(cx);
         self.keep_started_new_chat(cx);
+        self.end_draft(window, cx);
+    }
+
+    /// Without the keep steps of `leave_draft`: they are for New chat of the main window.
+    pub(super) fn end_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.draft_active = false;
         self.draft_created = None;
         self.draft_error = None;
@@ -439,6 +450,8 @@ impl ConversationView {
             NewChatEvent::FocusComposer => self
                 .composer
                 .update(cx, |composer, cx| composer.focus(window, cx)),
+            // The window has its own way to close, and the new chat of the main one is another.
+            NewChatEvent::Close if self.pinned => {}
             NewChatEvent::Close => self.app.update(cx, |state, cx| state.close_new_chat(cx)),
         }
     }
@@ -793,6 +806,7 @@ impl ConversationView {
             }
             if reply_id.is_some()
                 && refresh_replies
+                && !self.is_deleted(target_id, cx)
                 && let Some(current) = self.current.as_mut()
             {
                 current.pending_reply_jump = reply_id;
@@ -914,7 +928,17 @@ impl ConversationView {
             self.scroller
                 .update(cx, |scroller, cx| scroller.scroll_to_item(index, cx));
             self.highlight(message_key, cx);
+        } else if self.is_deleted(&message_key, cx) {
+            self.notice = Some(crate::i18n::tr("conversation.notice.message_not_found"));
+            cx.notify();
         }
+    }
+    pub(super) fn is_deleted(&self, message_id: &str, cx: &App) -> bool {
+        self.conversation_id().is_some_and(|conversation_id| {
+            (self.app.read(cx).store)
+                .messages_by_id(&conversation_id, &[message_id.to_owned()])
+                .is_ok_and(|found| found.get(message_id).is_some_and(|record| record.deleted))
+        })
     }
     pub(super) fn highlight(&mut self, key: String, cx: &mut Context<Self>) {
         self.highlight = Some(JumpHighlight::new(
@@ -1029,6 +1053,12 @@ impl ConversationView {
                 let conversation_id = current.selection.conversation_id();
                 app.store.retention_until(conversation_id).ok().flatten()
             }),
+            restorable: (self.current.as_ref())
+                .map(|current| {
+                    let conversation_id = current.selection.conversation_id();
+                    app.restorable_deletes.in_conversation(conversation_id)
+                })
+                .unwrap_or_default(),
         }
     }
     pub(super) fn start_info(&self, cx: &App) -> Option<StartInfo> {
@@ -1207,6 +1237,11 @@ impl ConversationView {
             is_chat: matches!(current.selection, Selection::Chat(_)),
             mode: current.mode.clone(),
             limit,
+            loaded_limit: current.loaded_limit,
+            oldest_shown: current.oldest_shown.filter(|_| {
+                let in_chat = current.mode == ViewMode::Flat && current.detached.is_none();
+                in_chat && !reset && !current.opening
+            }),
             loading_post: thread_root.is_some() && thread_root == self.loading_post
                 || self.pinned_thread.is_some() && syncing_messages,
             thread_root,
@@ -1230,7 +1265,7 @@ impl ConversationView {
     }
     pub(super) fn complete_context(&self, records: &[MessageRecord], cx: &App) -> RowContext {
         let mut context = self.row_context(cx);
-        let unnamed_ids: Vec<String> = records
+        let unnamed_ids: HashSet<String> = records
             .iter()
             .flat_map(teams_core::reactions)
             .filter(|reaction| reaction.user_name.is_none())
@@ -1239,6 +1274,7 @@ impl ConversationView {
             .filter(|user_id| !context.names.contains_key(user_id))
             .collect();
         if !unnamed_ids.is_empty() {
+            let unnamed_ids: Vec<String> = unnamed_ids.into_iter().collect();
             // `context.names` already holds every name the sidebar knows, so only the cache is left.
             for (user_id, name) in stored_names(&self.app.read(cx).store, &unnamed_ids) {
                 context.names.entry(user_id).or_insert(name);
@@ -1273,7 +1309,13 @@ impl ConversationView {
         let first_unread = current.first_unread.clone();
         let new_after = current.new_after;
         let opened_at = current.opened_at;
-        current.loaded_limit = plan.limit;
+        if plan.mode == ViewMode::Flat && plan.window.is_none() {
+            current.loaded_limit = plan.loaded_limit.max(records.len());
+            let oldest = records.first().map(|record| record.created_at);
+            current.oldest_shown = [plan.oldest_shown, oldest].into_iter().flatten().min();
+        } else if plan.thread_root.is_none() {
+            current.loaded_limit = plan.limit;
+        }
         if plan.thread_root.is_none() {
             current.loaded_count = records.len();
         }
@@ -1354,7 +1396,10 @@ impl ConversationView {
                 .collect();
             let hidden_at = records
                 .iter()
-                .find(|record| &record.message_id == unread_id && record.reply_to_id.is_some())
+                .find(|record| {
+                    &record.message_id == unread_id
+                        && (record.reply_to_id.is_some() || record.deleted)
+                })
                 .filter(|_| rows.iter().all(|row| row.key() != unread_id))
                 .map(|record| record.created_at);
             let shown = shown.iter().map(|(key, at, own)| (key.as_str(), *at, *own));
@@ -1962,7 +2007,7 @@ impl ConversationView {
     }
     pub(super) fn mark_read(&mut self, trigger: ReadTrigger, cx: &mut Context<Self>) {
         // Viewing one meeting must not mark the whole channel read.
-        if self.draft_active || self.pinned_thread.is_some() {
+        if self.draft_active || self.pinned_thread.is_some() || self.recap_only {
             return;
         }
         // Somebody new learns nothing before the account accepts the chat.

@@ -8,6 +8,9 @@ pub(crate) const NATIVE_TIMEOUT_PREFIX: &str = "request timed out: ";
 pub enum Error {
     #[error("no browser on {endpoint}: {reason}")]
     NoBrowser { endpoint: String, reason: String },
+    /// The managed browser runs but refuses the app: only its restart helps.
+    #[error("the connection to the session browser failed")]
+    BrowserStuck,
     #[error("no open Teams or Outlook tab in the browser")]
     NoAppTab,
     #[error("Microsoft 365 login required: {0}")]
@@ -132,6 +135,8 @@ pub(crate) const LOADING_DOCUMENT_DENIAL: &str = "Access is denied for this docu
 
 /// The reasons `fetch.js` gives when every refresh token in Teams web has expired.
 const TEAMS_ASKS_TO_SIGN_IN: &str = "Teams web asks to sign in again";
+/// Added when Teams web recorded `InteractionRequired`, and not a renewal that merely failed.
+const MICROSOFT_WANTS_THE_USER: &str = "Microsoft wants the user";
 const ALL_REFRESH_TOKENS_EXPIRED: &str = "all refresh tokens expired";
 /// Teams web has no refresh token at all, it renews its access tokens itself after they ran out.
 const TEAMS_RENEWS_ITSELF: &str = "Teams web renews its tokens itself";
@@ -142,6 +147,11 @@ pub(crate) const SIGN_IN_PENDING: &str = "sign in in the browser window";
 /// [`Error::teams_asks_for_sign_in`] for an error that only kept its text.
 pub fn text_asks_for_sign_in(text: &str) -> bool {
     text.contains("no fresh token for ") && text.contains(TEAMS_ASKS_TO_SIGN_IN)
+}
+
+/// Whether the text of an error says that the hidden renewal of Teams web cannot work any more.
+pub fn text_wants_the_user(text: &str) -> bool {
+    text_asks_for_sign_in(text) && text.contains(MICROSOFT_WANTS_THE_USER)
 }
 
 /// [`Error::sign_in_pending`] for an error that only kept its text.
@@ -286,6 +296,13 @@ mod tests {
         );
         assert!(expired.teams_session_expired());
         assert!(expired.refresh_refused());
+        assert!(!text_wants_the_user(&expired.to_string()));
+        let wants_the_user = error(
+            " (token refresh failed in teams: interaction_required: Teams web asks to sign in again, Microsoft wants the user)",
+        );
+        assert!(wants_the_user.teams_session_expired());
+        assert!(wants_the_user.teams_asks_for_sign_in());
+        assert!(text_wants_the_user(&wants_the_user.to_string()));
         let expired_tokens = error(
             " (token refresh failed in teams: interaction_required: all refresh tokens expired)",
         );

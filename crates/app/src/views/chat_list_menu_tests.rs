@@ -41,7 +41,7 @@ fn press(visual: &mut VisualTestContext, keys: &str) {
 }
 
 /// The main window does this when the focused element goes.
-fn focus_shell(visual: &mut VisualTestContext) {
+pub(super) fn focus_shell(visual: &mut VisualTestContext) {
     visual.update(|window, cx| {
         let root = window.root::<Root>().flatten().expect("a mounted window");
         let shell = root.read(cx).view().clone().downcast::<AppShell>();
@@ -247,10 +247,22 @@ fn new_message_and_new_section_sit_next_to_new_chat(cx: &mut TestAppContext) {
     let (mut visual, app) = shell(cx);
     assert_eq!(
         open_menu(&mut visual, "chat-list-new-items"),
-        ["New message", "New section"]
+        ["New message", "New storyline post", "New section"]
     );
     choose(&mut visual, "New message");
     app.read_with(&visual, |state, _| assert!(state.new_chat));
+}
+
+#[gpui_kit::test]
+fn a_new_storyline_post_is_offered_only_to_those_who_may_write_one(cx: &mut TestAppContext) {
+    let (mut visual, app) = shell(cx);
+    app.update(&mut visual, |state, _| {
+        state.storyline_policy.allow_storyline_post = false;
+    });
+    assert_eq!(
+        open_menu(&mut visual, "chat-list-new-items"),
+        ["New message", "New section"]
+    );
 }
 
 #[gpui_kit::test]
@@ -428,7 +440,7 @@ fn a_document_takes_the_place_of_the_chats_until_it_is_closed(cx: &mut TestAppCo
         });
         collect(visual, None);
         assert!(visual.debug_bounds(PAGE).is_some());
-        assert!(visual.debug_bounds("sidebar").is_none());
+        assert!(visual.debug_bounds("shell/islands/sidebar").is_none());
     };
     open(&mut visual);
     click(&mut visual, "document-close");

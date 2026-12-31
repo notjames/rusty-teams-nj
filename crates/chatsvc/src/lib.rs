@@ -4,6 +4,7 @@ pub mod ams;
 pub mod app_bar;
 mod authz;
 pub mod bot_profiles;
+pub mod busy_on_busy;
 pub mod caldav;
 pub mod calendar;
 pub mod calllog;
@@ -34,15 +35,19 @@ mod json_id;
 pub use authz::forget_skype_tokens;
 pub use join_requests::{JoinRefusal, JoinRequest};
 pub use json_id::id_text;
+pub mod channel_email;
+pub mod channel_sharing;
 pub mod deleted_channels;
 pub mod language_settings;
 pub mod links;
 mod mask;
 pub mod members;
+pub mod message_extensions;
 pub mod message_reminders;
 pub mod messages;
 pub mod messaging_policy;
 pub mod outlook_cloud_settings;
+pub mod outlook_contacts;
 pub mod outlook_people_calendars;
 pub mod personal;
 pub mod pins;
@@ -76,6 +81,7 @@ pub mod user_profiles;
 pub mod window;
 mod workflow_ids;
 pub mod workflows;
+pub mod workplace;
 
 const CLIENT_VERSION: &str = "1415/26091712213";
 
@@ -103,10 +109,14 @@ pub use calendar::{
 };
 pub use calllog::{CallDirection, CallLogEntry, CallOutcome};
 pub use cards::{
-    CardActions, ChatApp, DialogLength, InvokeRequest, InvokeResponse, TaskContent, TaskContinue,
-    TaskResponse, bot_guid, bot_mri,
+    AppTab, CardActions, ChatApp, DialogLength, InvokeRequest, InvokeResponse, TaskContent,
+    TaskContinue, TaskResponse, bot_guid, bot_mri,
+};
+pub use channel_email::{
+    ChannelEmail, ChannelEmailAnswer, ChannelEmailProblem, ChannelEmailSenders,
 };
 pub use channel_notifications::{ChannelNotificationLevel, ChannelNotifications, ChannelSettings};
+pub use channel_sharing::{ChannelShare, ShareProblem, ShareRefusal, SharedChannel};
 pub use channel_visibility::{ChannelKind, ChannelMembership, ChannelTarget, ChannelVisibility};
 pub use chat_listing::{ChatListing, ConversationPage, MessagePage, aggregator_chat};
 pub use chat_notifications::{ChatNotificationMode, ChatNotificationWrite, DesktopNotifications};
@@ -114,9 +124,10 @@ pub use chat_requests::{ChatRequests, is_chat_request};
 pub use chat_settings::{
     ActivityAlert, ChatAccountSettings, ChatSettingChange, ChatSettingsClient,
     ChatSettingsDocument, EnterKeyBehavior, MeetingChatNotifications, MessageDensity,
-    NotificationAccountSettings, NotificationPreset, SignLanguageSettings, UpArrowBehavior,
+    MissedActivityEmails, NotificationAccountSettings, NotificationPreset, SignLanguageSettings,
+    UpArrowBehavior,
 };
-pub use conversations::{ConversationState, Conversations};
+pub use conversations::{ConversationState, Conversations, send_suggestion_quiet_until};
 pub use copy_restriction::copy_blocked;
 pub use deleted_channels::DeletedChannel;
 pub use drafts::{ComposeDraft, DraftList, ScheduledDraft, ScheduledDrafts};
@@ -152,17 +163,18 @@ pub use message_reminders::{MessageReminder, ReminderChange};
 pub use messages::{
     ConversationRef, EditChanges, Messages, client_message_id, new_client_message_id,
 };
-pub use messaging_policy::StorylinePolicy;
+pub use messaging_policy::{MessagingPolicy, StorylinePolicy};
 pub use pins::{
     ChannelAccess, ChannelFeed, ChannelLayout, ChannelLock, ChannelTab, ChatPinbar, FeedFollow,
-    Folder, FolderKind, Folders, ListedChannel, ListedTeam, PinnedChannels, PinnedChats,
-    PinnedMessage, Pins, TeamLayout, TeamRights, ThreadState, entity_tab_link,
+    Folder, FolderKind, Folders, ListedChannel, ListedTeam, NewTab, PinnedChannels, PinnedChats,
+    PinnedMessage, Pins, TabTarget, TeamAbout, TeamLayout, TeamRights, TeamRole, ThreadState,
+    entity_tab_link, entity_tab_link_with_sub_entity, file_site_url, file_tab_viewer,
 };
 pub use post_follow::PostFollowState;
 pub use presence::{
     ActivityReporting, EndpointPresence, ForcedAvailability, ForcedKind, PresenceLookup,
-    PresenceService, PresenceStatus, StatusNote, UserPresence, WorkLocation, WorkLocationKind,
-    WorkLocationSource, error_status, is_endpoint_missing,
+    PresenceService, PresenceStatus, StatusMention, StatusNote, UserPresence, WorkLocation,
+    WorkLocationKind, WorkLocationSource, error_status, is_endpoint_missing, note_parts,
 };
 pub use priority_contacts::list_priority_contacts;
 pub use rc_list::RcList;
@@ -193,9 +205,9 @@ pub use substrate_search::{
     Suggestions,
 };
 pub use team_admin::{
-    ChannelEdit, ChannelPrivacy, CreateTeamOutcome, ExistingChannel, JoinableTeam, JoinedByCode,
-    LeaveTeamOutcome, LinkedFolder, Mailbox, NewChannel, NewTeam, TeamAdmin, TeamChange,
-    TeamCreation, TeamMemberChange, TeamMemberOutcome, TeamPrivacy,
+    ChannelArchiving, ChannelEdit, ChannelPrivacy, CreateTeamOutcome, ExistingChannel,
+    JoinableTeam, JoinedByCode, LeaveTeamOutcome, LinkedFolder, Mailbox, NewChannel, NewTeam,
+    TeamAdmin, TeamChange, TeamCreation, TeamMemberChange, TeamMemberOutcome, TeamPrivacy,
 };
 pub use team_settings::{
     GiphyRating, JoinCodeRequest, TeamPermission, TeamSettingChange, TeamSettings,

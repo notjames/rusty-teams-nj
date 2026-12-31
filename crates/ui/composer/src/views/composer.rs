@@ -21,14 +21,18 @@ use teams_core::{
     UploadedFile, changed_span, map_offset, reverse_edits,
 };
 
+pub mod agent_actions;
 mod alt_text;
+pub mod app_picker;
 mod attach_menu;
+pub mod clip_dialog;
 mod cloud_picker;
 mod code_language;
 mod custom_emoji;
 pub mod delivery;
 mod drafts;
 mod emoji_pictures;
+mod enter_hint;
 mod format_menus;
 pub mod link_access;
 mod menu_press;
@@ -45,12 +49,14 @@ pub use post::{
 };
 mod rule;
 mod schedule;
+pub mod send_suggestion;
 mod slash;
 mod table;
 
 mod history;
 pub(crate) mod mentions;
 mod render;
+pub mod reply_limit;
 mod spelling;
 #[cfg(test)]
 mod tests;
@@ -74,7 +80,7 @@ use crate::active_locale::{ActiveLocale, follow_placeholder};
 use crate::app_state::{AppEvent, AppState};
 use crate::emoji;
 use crate::i18n::tr;
-pub use crate::outgoing::{EditPreview, MAX_REPLIES, Outgoing, ReplyPreview};
+pub use crate::outgoing::{EditPreview, KeptAttachments, MAX_REPLIES, Outgoing, ReplyPreview};
 #[cfg(test)]
 use crate::remote_image::RemoteImage;
 use crate::theme;
@@ -253,6 +259,12 @@ struct HistoryStep {
 
 struct LinkEditor {
     range: Range<usize>,
+    /// The draft text `range` belongs to. The format bar or a loaded picture can change it.
+    draft_text: String,
+    /// What was selected before, for the way back into the message.
+    selection: Range<usize>,
+    /// `None` when the selection has more than one line or pictures a text field cannot hold.
+    text: Option<Entity<InputState>>,
     field: Entity<InputState>,
     refused: bool,
     _edits: Subscription,
@@ -310,6 +322,8 @@ pub struct Composer {
     mouse_selecting: bool,
     link_editor: Option<LinkEditor>,
     composer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The menus of the buttons open below the box.
+    menus_below: Cell<bool>,
     extra_input_width: Rc<Cell<Pixels>>,
     tray: AttachmentTray,
     uploads: HashMap<u64, UploadHandle>,
@@ -338,6 +352,7 @@ pub struct Composer {
     scheduled_files: Vec<(u64, teams_core::UploadedFile)>,
     scheduling_for: Option<String>,
     scheduling_thread: Option<String>,
+    drawn_suggestion: send_suggestion::DrawnSuggestion,
     /// The subject of a post draft just loaded, until the view has put it in its field.
     restored_subject: Option<Option<String>>,
     /// With the pictures in it and the places of those still loading.
@@ -371,7 +386,8 @@ pub struct Composer {
     previous_subject: String,
     announcement: Option<post::AnnouncementDraft>,
     audience: Option<(String, usize)>,
-    /// The channel whose size was asked for, so typing does not ask again.
+    /// The channel whose size was asked for, until the answer, so typing does not ask again. It
+    /// stays after a failure.
     audience_asked: Option<String>,
     active_cell: Option<(String, teams_core::Cell)>,
     table_selection: Option<(String, table::TableLine)>,
@@ -385,7 +401,13 @@ pub struct Composer {
     /// The reply in a thread goes to the chat as well. Like in Teams, for one message.
     share_in_main: bool,
     delivery_menu: bool,
+    /// The new post is for the author and the moderators to answer.
+    limit_replies: bool,
+    reply_limit_menu: bool,
     plus_menu: bool,
+    app_picker: Option<app_picker::AppPicker>,
+    /// What apps made for the message.
+    app_cards: Vec<teams_core::OutgoingCard>,
     /// The menus that were open when the mouse button went down.
     menus_at_press: menu_press::OpenMenus,
     _placeholder: Subscription,
@@ -436,7 +458,8 @@ impl Composer {
             cx.notify();
         });
         let image_observer = cx.observe(&app, |this, _, cx| {
-            if this.link_image_pending(cx) {
+            this.follow_send_suggestion(cx);
+            if this.link_image_pending(cx) || this.missing_pictures(cx).next().is_some() {
                 cx.notify();
             }
         });
@@ -507,6 +530,7 @@ impl Composer {
             mouse_selecting: false,
             link_editor: None,
             composer_bounds: Rc::new(Cell::new(None)),
+            menus_below: Cell::new(false),
             extra_input_width: Rc::new(Cell::new(px(0.))),
             tray: AttachmentTray::default(),
             uploads: HashMap::new(),
@@ -529,6 +553,7 @@ impl Composer {
             scheduled_files: Vec::new(),
             scheduling_for: None,
             scheduling_thread: None,
+            drawn_suggestion: Default::default(),
             restored_subject: None,
             draft_before_edit: None,
             pending_anchors: HashMap::new(),
@@ -565,8 +590,12 @@ impl Composer {
             attach_menu: attach_menu::AttachMenu::default(),
             cloud_picker: None,
             share_in_main: false,
+            limit_replies: false,
             delivery_menu: false,
+            reply_limit_menu: false,
             plus_menu: false,
+            app_picker: None,
+            app_cards: Vec::new(),
             menus_at_press: menu_press::OpenMenus::default(),
             _placeholder: placeholder,
             _subscriptions: [
@@ -605,13 +634,12 @@ impl Composer {
             self.update_slash(cx);
             self.update_link_preview(cx);
             self.schedule_draft_save(cx);
+            self.ask_send_suggestion(cx);
             self.schedule_spellcheck(true, cx);
             cx.emit(ComposerEvent::Edited);
         }
         let value = input.read(cx).value();
-        if submitted_text(event, &value).is_some()
-            || (is_plain_enter(event) && self.has_attachments(cx))
-        {
+        if submitted_text(event, &value).is_some() || (is_plain_enter(event) && self.can_send(cx)) {
             self.submit_current(window, cx);
         }
     }
@@ -1121,7 +1149,9 @@ impl Composer {
     }
 
     fn side_input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.rewrite.input_focused(window, cx) || self.attach_menu.input_focused(window, cx)
+        self.rewrite.input_focused(window, cx)
+            || self.attach_menu.input_focused(window, cx)
+            || (self.app_picker.as_ref()).is_some_and(|picker| picker.input_focused(window, cx))
     }
 
     fn cell_has_focus(&self, window: &Window, cx: &App) -> bool {
@@ -1462,6 +1492,10 @@ impl Composer {
             self.restored_subject = None;
             self.close_rewrite();
             self.close_attach_menu(window, cx);
+            self.app_picker = None;
+            if !carry {
+                self.app_cards.clear();
+            }
             let dropped = if carry {
                 self.tray.keep_images_only()
             } else {
@@ -1568,8 +1602,10 @@ impl Composer {
 
     fn close_edit_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_attach_menu(window, cx);
+        self.close_app_picker(window, cx);
         self.plus_menu = false;
         self.delivery_menu = false;
+        self.reply_limit_menu = false;
     }
 
     fn restore_draft_before_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1712,11 +1748,8 @@ impl Composer {
             link_preview: (self.link.shown())
                 .filter(|_| self.editing.is_none())
                 .cloned(),
-            images: if attachments_apply {
-                self.tray.images_in(&image_ids)
-            } else {
-                Vec::new()
-            },
+            // Where nothing can be added these are the pictures the message has already.
+            images: self.tray.images_in(&image_ids),
             files: if attachments_apply {
                 self.tray.outgoing_files()
             } else {
@@ -1725,6 +1758,8 @@ impl Composer {
             importance: self.sendable_importance(cx),
             banner: self.announcement_banner(cx),
             share_in_main: self.shares_in_main(),
+            limit_replies: self.limits_replies(cx),
+            cards: self.app_cards().to_vec(),
         }
     }
 
@@ -1748,9 +1783,13 @@ impl Composer {
     }
 
     fn can_send(&self, cx: &App) -> bool {
-        let has_text = !self.is_draft_blank(cx);
+        // Files the message keeps need no text beside them.
+        let has_text =
+            !self.is_draft_blank(cx) || (self.editing.as_ref()).is_some_and(|edit| edit.kept.files);
         if !self.can_add_attachments(cx) {
-            return has_text || self.edits_scheduled_files(cx);
+            return has_text
+                || !self.live_image_ids(cx).is_empty()
+                || self.edits_scheduled_files(cx);
         }
         (has_text || self.has_attachments(cx)) && !self.tray.blocks_send()
     }
@@ -1772,6 +1811,7 @@ impl Composer {
 
     fn has_attachments(&self, cx: &App) -> bool {
         self.tray.has_chips()
+            || !self.app_cards().is_empty()
             || self
                 .input
                 .read(cx)
@@ -1782,6 +1822,11 @@ impl Composer {
 
     pub fn is_editing(&self) -> bool {
         self.editing.is_some()
+    }
+
+    /// A scheduled message is on its way to Teams.
+    pub fn is_scheduling(&self) -> bool {
+        self.scheduling.is_some()
     }
 
     pub fn is_editing_message(&self, message_id: &str) -> bool {
@@ -1901,11 +1946,13 @@ impl Composer {
         let Some(outgoing) = self.outgoing(cx) else {
             return;
         };
+        self.put_suggestion_away(self.suggested_send_time(cx), cx);
         self.typing.reset();
         self.load_draft(Draft::default(), InputContent::new(""), window, cx);
         self.mention_inputs.clear();
         if self.editing.is_none() {
             self.tray.clear();
+            self.app_cards.clear();
             self.clear_stored_draft(cx);
         } else {
             self.end_edit_tray(true, cx);
@@ -1976,6 +2023,7 @@ impl Composer {
             }
         };
         self.restore_content(outgoing, image_ids, window, cx);
+        self.load_missing_pictures(cx);
     }
 
     fn restore_content(
@@ -2004,6 +2052,8 @@ impl Composer {
         self.importance = outgoing.importance;
         if outgoing.edit.is_none() {
             self.share_in_main = outgoing.share_in_main;
+            self.limit_replies = outgoing.limit_replies;
+            self.app_cards = outgoing.cards.clone();
             self.restore_announcement(outgoing.banner.as_ref(), window, cx);
             if !self.inline && (outgoing.subject.is_some() || outgoing.banner.is_some()) {
                 self.restored_subject = Some(outgoing.subject.clone());

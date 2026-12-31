@@ -3,7 +3,7 @@ use std::sync::Arc;
 use gpui_kit::{Image, ImageFormat};
 use serde::{Deserialize, Serialize};
 use store::{AttachmentImage, MessageImportance};
-use teams_core::{AnnouncementBanner, Draft, DraftLine, LinkPreview, MentionInput};
+use teams_core::{AnnouncementBanner, Draft, DraftLine, LinkPreview, MentionInput, OutgoingCard};
 
 use crate::outgoing::{InlineImage, Outgoing, OutgoingFile, OutgoingImage, ReplyPreview};
 use crate::remote_image::{RemoteImage, RemoteKind};
@@ -25,6 +25,11 @@ enum StoredObject {
     Inline,
     Gif(StoredRemote),
     Sticker(StoredRemote),
+    Clip {
+        still: StoredRemote,
+        video: String,
+        seconds: u32,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,6 +72,10 @@ struct Payload {
     banner: Option<String>,
     #[serde(default)]
     share_in_main: bool,
+    #[serde(default)]
+    limit_replies: bool,
+    #[serde(default)]
+    cards: Vec<OutgoingCard>,
 }
 
 pub struct StoredOutgoing {
@@ -105,9 +114,15 @@ fn stored_object(image: &OutgoingImage) -> StoredObject {
         width: remote.width,
         height: remote.height,
     };
-    match remote.kind {
+    match &remote.kind {
         RemoteKind::Gif => StoredObject::Gif(stored),
-        RemoteKind::Sticker => StoredObject::Sticker(stored),
+        RemoteKind::Clip { video, seconds } => StoredObject::Clip {
+            still: stored,
+            video: video.clone(),
+            seconds: *seconds,
+        },
+        // An edit is not stored; its picture would stay a link.
+        RemoteKind::Sticker | RemoteKind::Sent(_) => StoredObject::Sticker(stored),
     }
 }
 
@@ -135,6 +150,8 @@ pub fn encode_payload(outgoing: &Outgoing) -> Option<String> {
         importance: outgoing.importance.stored().map(str::to_owned),
         banner: outgoing.banner.as_ref().map(AnnouncementBanner::content),
         share_in_main: outgoing.share_in_main,
+        limit_replies: outgoing.limit_replies,
+        cards: outgoing.cards.clone(),
     })
     .ok()
 }
@@ -175,6 +192,8 @@ pub fn decode(payload: &str, images: &[AttachmentImage]) -> Option<Outgoing> {
         importance,
         banner,
         share_in_main,
+        limit_replies,
+        cards,
     } = serde_json::from_str(payload).ok()?;
     let mut inline = images.iter();
     let mut alts = alts.into_iter();
@@ -187,6 +206,11 @@ pub fn decode(payload: &str, images: &[AttachmentImage]) -> Option<Outgoing> {
             }
             StoredObject::Gif(stored) => Some(remote_image(RemoteKind::Gif, stored)),
             StoredObject::Sticker(stored) => Some(remote_image(RemoteKind::Sticker, stored)),
+            StoredObject::Clip {
+                still,
+                video,
+                seconds,
+            } => Some(remote_image(RemoteKind::Clip { video, seconds }, still)),
         })
         .collect();
     Some(Outgoing {
@@ -208,6 +232,8 @@ pub fn decode(payload: &str, images: &[AttachmentImage]) -> Option<Outgoing> {
         importance: MessageImportance::from_stored(importance.as_deref()),
         banner: banner.as_deref().and_then(AnnouncementBanner::parse),
         share_in_main,
+        limit_replies,
+        cards,
     })
 }
 
@@ -274,6 +300,8 @@ mod tests {
                 background: teams_core::BannerBackground::Color("rose".to_owned()),
             }),
             share_in_main: false,
+            limit_replies: true,
+            cards: Vec::new(),
         }
     }
 
@@ -293,6 +321,7 @@ mod tests {
         assert_eq!(restored.draft.to_html(), original.draft.to_html());
         assert!(restored.draft.to_html().contains("<b>"));
         assert_eq!(restored.subject, original.subject);
+        assert!(restored.limit_replies);
         assert_eq!(restored.mentions, original.mentions);
         assert_eq!(restored.replies, original.replies);
         assert_eq!(restored.images, original.images);
