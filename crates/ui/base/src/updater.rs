@@ -904,7 +904,7 @@ mod tests {
         fs::write(&paths.version_file, "v0.99.0").unwrap();
         assert_eq!(
             paths.old_exe,
-            apps.join(".Rusty Teams.rusty-teams-previous.app")
+            apps.join(".Rusty Teams NJ.rusty-teams-previous.app")
         );
 
         let files = FailingRename {

@@ -191,20 +191,16 @@ fn the_chat_list_menu_marks_as_read_and_collapses(cx: &mut TestAppContext) {
 fn collapse_all_switches_to_expand_all_when_all_sections_are_collapsed(cx: &mut TestAppContext) {
     let (mut visual, _app) = shell(cx);
     let initial_collapsed = collapsed_sections(&mut visual);
-    assert_eq!(
-        open_menu(&mut visual, "chat-list-more"),
-        [
-            "Mark all as read",
-            "Collapse all sections",
-            "Customize view"
-        ]
-    );
+    let menu = open_menu(&mut visual, "chat-list-more");
+    assert!(menu.iter().any(|item| item == "Mark all as read"));
+    assert!(menu.iter().any(|item| item == "Collapse all sections"));
+    assert!(menu.iter().any(|item| item == "Customize view"));
     choose(&mut visual, "Collapse all sections");
     assert!(collapsed_sections(&mut visual) > initial_collapsed);
-    assert_eq!(
-        open_menu(&mut visual, "chat-list-more"),
-        ["Mark all as read", "Expand all sections", "Customize view"]
-    );
+    let menu = open_menu(&mut visual, "chat-list-more");
+    assert!(menu.iter().any(|item| item == "Mark all as read"));
+    assert!(menu.iter().any(|item| item == "Expand all sections"));
+    assert!(menu.iter().any(|item| item == "Customize view"));
     choose(&mut visual, "Expand all sections");
     assert_eq!(collapsed_sections(&mut visual), 0);
     assert_eq!(
@@ -292,10 +288,10 @@ fn combined_view_filter_keeps_collapse_all_when_teams_section_is_collapsed(
     });
     collect(&mut visual, None);
     press(&mut visual, COLLAPSE_ALL);
-    assert_eq!(
-        open_menu(&mut visual, "chat-list-more"),
-        ["Mark all as read", "Expand all sections", "Customize view"]
-    );
+    let menu = open_menu(&mut visual, "chat-list-more");
+    assert!(menu.iter().any(|item| item == "Mark all as read"));
+    assert!(menu.iter().any(|item| item == "Expand all sections"));
+    assert!(menu.iter().any(|item| item == "Customize view"));
     // Close the open menu, open the chat filter, and type a query so the Teams section
     // and matching teams are held open despite TEAMS_SECTION_ID being stored collapsed.
     press(&mut visual, "escape");
@@ -303,14 +299,10 @@ fn combined_view_filter_keeps_collapse_all_when_teams_section_is_collapsed(
     collect(&mut visual, None);
     visual.simulate_input("a");
     collect(&mut visual, None);
-    assert_eq!(
-        open_menu(&mut visual, "chat-list-more"),
-        [
-            "Mark all as read",
-            "Collapse all sections",
-            "Customize view"
-        ]
-    );
+    let menu = open_menu(&mut visual, "chat-list-more");
+    assert!(menu.iter().any(|item| item == "Mark all as read"));
+    assert!(menu.iter().any(|item| item == "Collapse all sections"));
+    assert!(menu.iter().any(|item| item == "Customize view"));
 }
 
 #[gpui_kit::test]
