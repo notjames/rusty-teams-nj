@@ -136,7 +136,9 @@ async fn run(
         session_id: uuid::Uuid::new_v4().to_string(),
         dark: true,
         web_application_resource: dialog.web_application_resource.clone(),
+        page_host: None,
         tab: None,
+        sub_entity_id: None,
     };
     let page_html = HostPage {
         task_url: &dialog.url,
@@ -393,7 +395,7 @@ async fn apply(
         Effect::Submit(result) => {
             let scope = dialog.scope.clone();
             let recipient = dialog.recipient.clone();
-            let task = CardTask::of_dialog(dialog.feedback, result);
+            let task = CardTask::of_dialog(dialog.purpose.clone(), result);
             let next = state
                 .update(cx, |state, cx| {
                     state.submit_url_dialog(scope, recipient, task, cx)

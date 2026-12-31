@@ -56,6 +56,7 @@ search_page:
   channel: "Channel"
   clear: "Clear"
   clear_all: "Clear all"
+  did_you_mean: "Did you mean %{suggestion}?"
   file_type: "File Type"
   modified_by: "Modified by"
   text_file: "Text file"
@@ -115,6 +116,10 @@ settings:
     incoming_noise_detail: "Removes background noise from the voices you hear. Music and shared computer sound suffer from it"
     off_in_music_mode: "Off while music mode is on"
     auto_framing: "Auto framing"
+    green_screen: "Green Screen"
+    green_screen_detail: "Turn on Green screen for a better look when you're using a virtual background."
+    screen_color: "What is your background color?"
+    pick_screen_color: "Pick a color"
     camera_in_use: "Camera is in use by the call"
     music_mode_detail: "Keeps echo cancellation, turns off the rest"
     report: "Save a test report after each call"
@@ -189,11 +194,13 @@ settings:
     chat_list: "CHAT LIST"
     chats: "CHATS"
     diagnostics: "DIAGNOSTICS"
+    email: "EMAIL"
     install: "INSTALL"
     meetings_and_calls: "MEETINGS AND CALLS"
     out_of_office: "OUT OF OFFICE"
     people: "PEOPLE"
     ringtones: "RINGTONES"
+    call_handling: "CALL HANDLING"
     captions: "CAPTIONS AND TRANSCRIPTS"
     server: "SERVER"
     teams_and_channels: "TEAMS AND CHANNELS"
@@ -321,7 +328,9 @@ settings:
     sign_in_browser: Teams session browser
     sign_in_browser_detail: "Teams runs in its own profile of this browser, hidden after sign-in. Automatic takes your default browser if it is Chromium- or Firefox-based. Changing it restarts the app."
     sign_in_browser_port_note: "This browser keeps a local debugging port open, which other programs on this computer can use to control your Teams session. A Chromium-based browser avoids that."
+    sign_in_browser_no_keyring: "No keyring was found, so the saved sign-in has only weak protection. A keyring such as GNOME Keyring or KWallet protects it better."
     sign_in_browser_automatic: Automatic
+    sign_in_browser_in_app: "In the app (WebKit)"
     sign_in_browser_other: Other browser…
     sign_in_browser_path: Browser path
     sign_in_browser_path_detail: "Path to a Firefox- or Chromium-based browser executable, or a macOS .app bundle. Use this for a browser on another drive or outside the scanned folders."
@@ -392,18 +401,29 @@ settings:
     hide_in_calls_detail: No message toasts while a call is active
     position: Position on the screen
     position_detail: Corner of the main screen
+    stay: "Dismiss notifications after this amount of time"
+    stay_detail: "Automatic: 6 seconds, mentions 10"
+    stay_automatic: "Automatic"
+    stay_seconds: "%{count} seconds"
+    stay_minute: "1 minute"
+    stay_minutes: "%{count} minutes"
+    size: "Size"
+    size_comfy: "Comfy"
+    size_compact: "Compact"
     test: Test notification
     test_detail: Shows a toast with the settings above
-    system_notifications: Use system notifications for messages
+    system_notifications: Use system notifications
     system_notifications_detail: Allow notifications in your system settings, then send a test below.
     unread_badge: Show the unread count on the app icon
     send_test: Send test notification
     notification_sound: Notification sound
     urgent_sound: Urgent sound
     chat_messages: Chat message notifications
-    meeting_chats: Meeting chat notifications
+    accepted_meetings: "Meeting chat notifications for meetings I've accepted"
+    open_meetings: "Meeting chat notifications for meetings marked as tentative or no response"
     event_invites: "New invites, updates and cancellations sent to me"
     event_forwards: "When people forward meetings I've organized"
+    missed_activity_emails: "Missed activity emails"
     likes_reactions: Likes and reactions
     teams_channels: Teams and channels
     show_preview: Show message preview
@@ -460,6 +480,10 @@ settings:
     manage_vips_detail: "You can get notifications from VIPs (very important people) even when your status is Do not disturb."
     in_reports: "Identify me in attendance reports"
     in_reports_detail: "Let meeting or event organizer know your attendance information."
+    location: "Manage my work location"
+    location_detail: "Automatically set my location across all devices when connecting to my organization's networks and devices."
+    location_hidden: "We're unable to automatically set your work location on this device. You'll need to enable OS location permissions for Rusty Teams. Once enabled, restart Rusty Teams to apply the change."
+    location_open: "Open OS Location Privacy settings"
   chats:
     unblock: "Unblock"
     no_blocked: "No blocked contacts"
@@ -498,6 +522,10 @@ settings:
     read_receipts_detail: "Let people know when you've seen their messages and know when they've seen yours. Close and reopen any chat windows for the setting to take effect in those chats."
   calls:
     ringtones: Ringtones
+    second_call: "When you're in a call and receive another call"
+    second_call_busy: "Play a busy signal"
+    second_call_ring: "Let new calls ring me"
+    second_call_redirect: "Redirect as if call is unanswered"
     identify_me_in_captions: "Automatically identify me in live captions and transcripts"
     identify_me_in_captions_detail: "Your name appears next to what you say in live captions and transcripts. Turn off to hide your name across Teams."
     identify_me_loading: "Loading from your Teams account..."
@@ -510,14 +538,16 @@ settings:
     alert_feed_banner: "Show in Activity and banner"
     density_comfy: "Comfy"
     density_compact: "Compact"
+    emails_immediately: "As soon as possible"
+    emails_10_minutes: "Once every 10 mins"
+    emails_hourly: "Once every hour"
+    emails_8_hours: "Once every 8 hours"
+    emails_daily: "Daily"
     enter_new_line: "Start a new line (to send, select Send or use Ctrl+Enter)."
     enter_send: "Send the message"
     meeting_mute: "Mute"
-    meeting_mute_detail: "Don't send notifications for any meetings."
     meeting_mute_until_join: "Mute until I join or send a message"
     meeting_unmute: "Unmute"
-    meeting_unmute_detail: "Send notifications for all meetings."
-    meeting_until_join_detail: "Only send notifications if I've joined a meeting or sent a message."
     preset_all: "All activity"
     preset_all_detail: "New messages, reactions, and all mentions"
     preset_custom: "Customised"
@@ -702,7 +732,7 @@ tray:
   notifications: Notifications
   mute_sound: Mute sound
 notify:
-  delivery_app: "Messages use in-app banners."
+  delivery_app: "Notifications use in-app banners."
   delivery_system: "System notifications selected. Send a test to check delivery."
   delivery_off: "Notifications are off. A test bypasses message rules."
   delivery_bundle: "Open the installed Rusty Teams.app to use system notifications."
@@ -770,6 +800,7 @@ install:
   update_available_body: "Rusty Teams %{version} is available. You have %{current}."
   update_now: Update
   update_downloading: "Downloading %{version}... %{percent}%"
+  update_started: "Downloading %{version}..."
   hide: Hide
   update_ready_title: Update ready
   update_ready_body: "%{version} is downloaded. Restart Rusty Teams to finish the update."
@@ -839,12 +870,16 @@ calls:
     call_transferred: Call transferred
     call_transferred_to: "Call transferred to %{name}"
     hand_raised: "Your hand is raised"
+    role_presenter: "You're a presenter. You can share content and facilitate the meeting."
+    role_attendee: "Your role has been changed to attendee"
+    role_organizer: "Your role has been changed. You're a co-organizer now and can manage the meeting."
     pick_background_picture: "Pick a JPG or PNG picture"
     transfer_failed: The transfer did not go through
     recording_join_failed: The recording service could not join
     echo_test_failed: The test call could not start
     captions_join_failed: The captions service could not join
     caption_language_failed: Could not change the spoken language
+    second_call_save_failed: "We couldn't save your settings. Please try again."
     caption_attribution_save_failed: "Could not update speaker identification in captions"
     camera_start: "Camera could not start: %{detail}"
     camera_restart: "Camera could not restart: %{detail}"
@@ -891,6 +926,7 @@ calls:
     spotlight_failed: Could not spotlight that person
     stop_spotlight_failed: Could not stop the spotlight
     meeting_timer_failed: "Could not update the meeting timer"
+    listen_to_failed: "Couldn't switch interpretation language"
     no_chat: "No chat with this person yet"
     bad_meeting_id: "Enter the meeting ID from the invitation."
     consult_hung_up: "%{name} hung up"
@@ -921,6 +957,7 @@ calls:
     details: "Call details"
     title: Calls
     history: History
+    filter_history: "Filter by name or number"
     speed_dial: Speed dial
     speed_dial_empty: Add people to speed dial for quick access.
     expired: "Past call history records unavailable. Older call history is deleted due to your org's retention policy."
@@ -939,6 +976,18 @@ calls:
     list_view: "List view"
     minimize_preview: "Minimize preview"
     expand_preview: "Expand preview"
+    more: "More"
+    camera: "Content from camera"
+    camera_yours: "Content from your camera"
+    camera_detail: "Use your camera to share a physical document, a whiteboard in the room, and more."
+    camera_whiteboard: "Whiteboard"
+    camera_document: "Document"
+    camera_video: "Video"
+    camera_content_type: "Content type"
+    camera_rotate: "Rotate"
+    camera_document_hint: "Put the document in view of your document camera or webcam."
+    camera_whiteboard_hint: "Point your camera at a nearby whiteboard to detect it."
+    camera_edges_found: "Edges detected"
   breakout:
     action_failed: "That did not work."
     add: "Add room"
@@ -987,6 +1036,9 @@ calls:
     call_options: Call options
     meet_now: Meet now
     stop_sharing: Stop sharing
+    pause_sharing: "Pause sharing"
+    resume_sharing: "Resume sharing"
+    sharing_paused: "Sharing is paused"
     raise_hand: Raise hand
     lower_hand: Lower hand
     end_meeting_for_all: End meeting for everyone
@@ -1047,7 +1099,9 @@ calls:
     soft_focus: Soft focus
     background: Background
     background_none: None
-    background_blur: Blur
+    background_standard_blur: "Standard blur"
+    background_portrait_blur: "Portrait blur"
+    green_screen_settings: "Green screen settings"
     add_image: Add image...
     mic: Mic
     camera: Camera
@@ -1074,6 +1128,8 @@ calls:
     search_room: "Search for a room"
     rooms_failed: "Rooms could not be loaded"
     rooms_none: "No rooms found"
+    nearby_rooms: "Nearby Rooms"
+    turn_on_bluetooth: "Turn on Bluetooth to automatically detect nearby rooms."
     room_audio_hint: "Your device will join without audio so the room handles mic and speakers."
   join_dialog:
     title: Join with a meeting ID
@@ -1087,6 +1143,7 @@ calls:
     title_placeholder: Add a title
     people: People
     date: Date
+    time: Time
     start: Start
     end: End
     details: Details
@@ -1213,6 +1270,9 @@ calls:
     size_large: "Large"
     position_bottom: "Bottom"
     position_top: "Top"
+    color_black: "Black"
+    color_white: "White"
+    color_aqua: "Aqua"
     layout_gallery: "Gallery"
     layout_speaker: "Speaker"
     layout_content: "Focus on content"
@@ -1304,6 +1364,7 @@ calls:
     no_missed: "No missed calls"
     no_incoming: "No incoming calls"
     no_outgoing: "No outgoing calls"
+    no_match: "No calls found"
     audio_computer: "Computer audio"
     audio_room: "Room audio"
     audio_none: "Don't use audio"
@@ -1360,6 +1421,11 @@ calls:
     bypass_lobby: "Who can bypass the lobby"
     chat: "Meeting chat"
     co_organizers: "Co-organizers"
+    interpretation: "Enable language interpretation"
+    interpreters: "Interpreters"
+    interpreters_need_people: "To assign interpreters, add participants to the meeting first."
+    source_language: "Source language"
+    target_language: "Target language"
     choice:
       default: "Default"
       everyone: "Everyone"
@@ -1403,6 +1469,13 @@ calls:
     add_1_min: "+1 min"
     add_5_min: "+5 min"
     add_10_min: "+10 min"
+  interpretation:
+    title: "Language interpretation"
+    available: "Live interpretation available"
+    choose_detail: "Choose a language to listen to the meeting in."
+    choose: "Choose interpretation language"
+    listen_in: "Listen to the meeting in"
+    original: "Original audio"
   organizer:
     admit_all: "Admit all"
     allow_camera: "Allow camera"
@@ -1418,11 +1491,15 @@ calls:
     hide_for_me: "Hide for me"
     hold: "Hold"
     lobby_view: "View"
+    lobby_mute: "Mute notifications"
+    lobby_muted: "Lobby notifications are muted for the rest of the meeting."
     lobby_many: "%{count} people are waiting in the lobby"
     lobby_one: "1 person is waiting in the lobby"
     make_attendee: "Make attendee"
     make_presenter: "Make presenter"
     more: "More"
+    mute_notifications: "Mute notifications"
+    allow_notifications: "Allow notifications"
     mute: "Mute"
     pin_for_me: "Pin for me"
     remove_detail: "They leave the call and can only come back if they join again."
@@ -1475,11 +1552,15 @@ calls:
     surprised: "Surprised"
   recap:
     content: "Content"
+    new_window: "Open recap in new window"
     expires_many: "Expires in %{count} days"
     expires_one: "Expires in 1 day"
     view: "View recap"
   record:
+    background_color: "Background colour"
     captions_settings: "Captions settings"
+    filter_profanity: "Filter profane words"
+    height: "Height"
     label: "Record and transcribe"
     position: "Position"
     show_transcript: "Show transcript"
@@ -1508,11 +1589,32 @@ calls:
     no_match: "No entry matches the search."
     search: "Search transcript"
     title: "Transcript"
+  together:
+    needs_people: "From 4 people"
+    title: "Together mode"
+    apply: "Apply"
+    for_all: "Select together mode for everyone"
+    applied_by: "%{name} applied together mode for everyone"
+    applied_for_all: "Together mode is applied for everyone"
+    change_scene: "Change scene"
+    choose_scene: "Choose a scene"
+    confirm_title: "Turn on Together Mode shared view?"
+    confirm_detail: "Participants' views will be changed to together mode as well."
+    scene_detail: "When you apply a new scene, the scene will change for everyone."
+    scene_changed: "You've changed the scene for everyone."
+    scene_changed_by: "%{name} changed the scene."
+    scene_failed: "Couldn't apply the scene. Try again later."
+    unavailable: "Together mode isn't available right now."
+    for_all_failed: "Couldn't select together mode for everyone. Try again."
+    stop_for_all_failed: "Couldn't unselect together mode for everyone. Try again."
+    stopped: "Together mode has stopped"
+    turn_on: "Turn on"
   view:
     chat_bubbles: "Chat bubbles"
     hide_me: "Hide me"
     label_changed: "Meeting changed to %{label}"
     hide_no_video: "Hide people without video"
+    gallery_on_top: "Show gallery at top"
     hide_timer: "Hide meeting timer"
     layout: "Layout"
     only_while_sharing: "Only while someone shares"
@@ -1557,6 +1659,7 @@ calendar:
     open_in_google: Open in Google Calendar
     email_guests: Email guests
     canceled_prefix: "Canceled: "
+    remove_event: "Remove event"
     no_title: (No title)
     forward: Forward
     forward_occurrence: Forward occurrence
@@ -1575,6 +1678,8 @@ calendar:
     previous_day: Go to previous day
     previous_week: Go to previous week
     previous_month: Go to previous month
+    collapse_all_day: "Collapse all day events section"
+    expand_all_day: "Expand all day events section"
     next_day: Go to next day
     next_week: Go to next week
     next_month: Go to next month
@@ -1829,6 +1934,10 @@ auth:
     back_to_org: "Back to %{name}"
     personal_account_unsupported: "You signed in with a personal Microsoft account. The app is looking for its Teams Free session. You can also sign in with a work or school account."
     live_unavailable: Live updates unavailable
+    browser_lost: "The connection to %{name} failed"
+    next_try_seconds: "Next try in %{count} s"
+    next_try_minutes: "Next try in %{count} min"
+    trying_again: "Trying again"
     last_synced: "Last synced %{time}"
     sign_in_page: "Sign-in page: %{host}"
   email_prompt:
@@ -1865,6 +1974,7 @@ status:
   duration_never: Never
   duration_4_hours: 4 hours
   placeholder: "What's your status message?"
+  mention_hint: "Type @ to mention someone in your status"
   clear_after: Clear status message after
   show_when_messaged: Show when people message me
   clear_message: Clear message
@@ -1949,11 +2059,13 @@ sidebar:
   create_team: "Create team"
   join_team: "Join team"
   new_message: New message
+  new_storyline_post: "New storyline post"
   new_items: New items
   notifications: Notifications
   notify_banner_activity: Banner and activity
   notify_activity_only: Activity only
   notify_off: "Off"
+  notify_title: "Channel notification settings"
   include_thread_replies: Include thread replies
   filter:
     placeholder: Filter by person or chat name
@@ -2086,6 +2198,7 @@ shortcuts:
     open_help: "Open Help"
     show_commands: "Show commands"
     open_conversation_in_new_window: "Open conversation in new window"
+    start_a_chat_in_a_new_window: "Start a chat in a new window"
     go_back: "Go back"
     go_forward: "Go forward"
     open_history_menu: "Open history menu"
@@ -2107,6 +2220,7 @@ shortcuts:
     insert_link: "Insert link"
     italic: "Italic"
     join_the_meeting_from_its_reminder: "Join the meeting from its reminder"
+    open_the_meeting_chat_from_its_reminder: "Open the meeting chat from its reminder"
     jump_to_last_read_or_newest_message: "Jump to last read or newest message"
     keyboard_shortcuts: "Keyboard shortcuts"
     mute_or_unmute: "Mute or unmute"
@@ -2120,6 +2234,7 @@ shortcuts:
     open_saved: "Open Saved"
     open_the_lobby_list: "Open the lobby list"
     open_the_share_menu_or_stop_sharing: "Open the share menu or stop sharing"
+    go_to_the_sharing_toolbar: "Go to the sharing toolbar"
     pan_shared_content_up: "Pan shared content up"
     pan_shared_content_down: "Pan shared content down"
     pan_shared_content_left: "Pan shared content left"
@@ -2220,6 +2335,7 @@ video_viewer:
   failed: "Could not play the video: %{detail}"
 group_picture:
   change_picture: Change picture
+  remove_picture: "Remove picture"
   wrong_type: Choose a PNG or JPEG picture.
   too_large: Choose a picture smaller than 4 MB.
   unreadable: "This picture can't be used. Choose another one."
@@ -2288,6 +2404,7 @@ conversation:
     new: "New Thread"
     send_to: "Send to: thread only"
     send_to_both: "Send to: thread and chat"
+    send_to_both_channel: "Send to: thread and channel"
     close: "Close thread"
   header:
     back_to_channel: Back to channel
@@ -2297,6 +2414,7 @@ conversation:
     taking_longer: Taking longer than usual ...
     loading_messages: Loading messages ...
     external: "External"
+    external_group_tooltip: "This group has members that are not part of your org."
     more_channel: "More channel options"
     more_chat: "More chat options"
     schedule_meeting: "Schedule meeting"
@@ -2438,6 +2556,26 @@ proposal:
   revision_unheard: "%{agent} is not connected: %{feedback}"
   write_myself: "Write it myself"
 composer:
+  clip:
+    camera: "Camera"
+    windows: "Windows"
+    screens: "Screens"
+    uploading: "Uploading..."
+    source: "Source"
+    microphone: "Microphone"
+    play: "Play"
+    pause: "Pause"
+    add: "Add"
+    in_call: "Creating a recording isn't available during meetings and calls"
+    retake: "Retake"
+    stop: "Stop recording"
+    start: "Start recording"
+    title: "Record a video clip"
+    name: "Video clip"
+    trim: "Trim the clip"
+    not_added: "The video clip was not added: %{detail}"
+    pick: "Choose what to record in the window of your system."
+    silent: "The microphone gave no sound, so the clip is silent."
   alt:
     title: "Add alt text"
     edit: "Edit alt text"
@@ -2454,6 +2592,7 @@ composer:
   placeholder: Type a message
   message_to: "Message %{name}"
   reply_in_thread: Reply in thread
+  enter_hint: "%{key} starts a new line."
   spelling:
     finding_suggestions: Finding suggestions...
     no_suggestions: No suggestions
@@ -2463,6 +2602,17 @@ composer:
     copy: Copy
     paste: Paste
     select_all: Select all
+    edit_link: "Edit link"
+    remove_link: "Remove link"
+  apps:
+    title: "Apps"
+    back: "Back"
+    more: "See more"
+    no_results: "No results found"
+    search: "Search for apps"
+    search_in_app: "Search"
+    sign_in: "Sign in"
+    sign_in_needed: "You'll need to sign in to use %{app}"
   attach:
     attach_failed: "Couldn't attach %{name}."
     button: "Attach file"
@@ -2561,6 +2711,8 @@ composer:
     more: "More options"
     link_apply: "Apply"
     link_invalid: "Only http, https and mailto links"
+    link_text: "Text to display"
+    link_address: "Address"
     style_paragraph: "Paragraph"
     style_heading_1: "Heading 1"
     style_heading_2: "Heading 2"
@@ -2570,13 +2722,15 @@ composer:
     share_contact: "Share someone's contact info"
     channel: "Channel"
     everyone: "Notify everyone in the chat"
-    not_in_chat: "Not in this chat"
     suggestions: "Suggestions"
     tag: "Tag"
     team: "Team"
   plus:
     schedule_meeting: "Schedule meeting"
     schedule_message: "Schedule message"
+    who_can_reply: "Who can reply"
+    everyone_replies: "Everyone can reply"
+    moderators_reply: "You and moderators can reply"
     title: "Actions and apps"
   post:
     announcement: "Announcement"
@@ -2603,12 +2757,14 @@ composer:
     adjust_length: "Make it"
     adjust_professional: "Professional"
     adjust_tone: "Make it sound"
+    agent_actions: "Agent actions"
     ai_generated: "AI generated"
     button: "Write with Copilot"
     custom_placeholder: "Let me know if you need changes"
     disclaimer: "AI-generated content may be incorrect"
     empty: "Type a message first, then let %{name} rewrite it."
     failed: "%{name} could not rewrite this:"
+    no_message: "There is no message in this chat to work on."
     proofread: "Refine spelling and grammar"
     rewrite: "Rewrite"
     switch_hint: "Choose another model under Settings > Agents, Write with."
@@ -2624,6 +2780,7 @@ composer:
     blocked_new_chat: "Not available in a new chat yet"
     blocked_notes: "Not available in your notes"
     blocked_read_only: "Read-only mode"
+    suggestion: "Send a message when their work hours start on %{day} at %{time}?"
     confirm: "Schedule"
     custom: "Custom..."
     send: "Schedule send"
@@ -2642,6 +2799,8 @@ composer:
     desc_leavemeeting: "Leave the meeting"
     desc_meetnow: "Start a quick meeting"
     desc_mute: "Mute the chat"
+    desc_notifications_chat: "Manage chat notifications"
+    desc_notifications_channel: "Manage channel notifications"
     desc_offline: "Set your status to offline"
     desc_participants: "See who's in the chat"
     desc_record: "Record an audio clip"
@@ -2944,7 +3103,10 @@ state:
   find:
     find_in_chat: "Find in chat"
     find_in_channel: "Find in channel"
-    empty_hint: "Find messages and links shared in this chat."
+    empty_hint: "Find messages, files, and URLs shared in this chat."
+    empty_hint_channel: "Find messages, files, and URLs shared in this channel."
+    empty_hint_post: "Find messages, files, and URLs shared in this post."
+    empty_hint_thread: "Find messages, files, and URLs shared in this thread."
     no_results_chat: "We couldn't find any results in this chat"
     no_results_channel: "We couldn't find any results in this channel"
     find_in_post: "Find in this post"
@@ -3030,6 +3192,8 @@ state:
     chat_open_failed: "Chat could not be opened: %{reason}"
     local_time: "%{time} local time"
     status_local_time: "%{availability} - %{time} local time"
+    next_available: "Next available: %{time}"
+    work_hours: "Work hours: %{time}"
   reactions:
     and_last: "%{names} and %{last}"
     and_others: "%{names} and %{count} others"
@@ -3202,7 +3366,6 @@ attachments:
   sent_as_file: "%{size}, sent as file"
   share_failed: "Sharing failed."
   too_large: "%{name} is larger than %{size} MB."
-  personal_upload_unsupported: "Not available for personal Teams Free accounts yet."
   upload_failed: "Upload failed."
   uploading: "Uploading %{percent} %"
 card:
@@ -3269,6 +3432,9 @@ channel_dialog:
   edit_title: "Edit \"%{channel}\" channel in \"%{team}\" team"
   name_placeholder: "Letters, numbers, and spaces are allowed"
   private: "Private: Specific teammates have access"
+  shared: "Shared: People or teams in your org or outside your org have access"
+  share_with_team: "Share this channel with everyone on the team"
+  share_with_team_hint: "Check this if you want all team members to see and have access to the channel. If you don't want to share the channel with your team - or you only want to share with specific people - uncheck it."
   standard: "Standard: Everyone on the team has access"
 chat_menu:
   all_new_messages: "All new messages"
@@ -3299,6 +3465,7 @@ chat_menu:
   unmute: "Unmute"
 chat_pop_out:
   close_again: "The file, voice message, edit or reply in this window is not sent yet. Close the window again to discard it."
+  close_again_new_chat: "The message in this window is not sent yet and can be lost. Close the window again to close it anyway."
   new_window: "Open in new window"
   new_window_thread: "Open conversation in new window"
   not_sent: "First send or remove the file, voice message, edit or reply in this window."
@@ -3320,6 +3487,20 @@ forward:
   title: "Forward this message"
   to_group_chat: "Message will be forwarded to a group chat"
   to: "To: %{title}"
+chat_tabs:
+  add: "Add a tab"
+  add_website: "Add website"
+  invalid_link: "That isn't a valid URL."
+  link: "Add website link"
+  name: "Tab name"
+  name_taken: "You already have a tab with that name. Try a different one."
+  opens_in_browser: "This site will be added as a tab and open in a browser window."
+  remove: "Remove"
+  remove_body: "The %{name} tab will be permanently removed."
+  remove_question: "Want to remove this tab?"
+  remove_yes: "Yes, remove tab"
+  rename: "Rename"
+  title: "Add website title (optional)"
 group_name:
   button_tooltip: "Name group chat"
   field_label: "Group name"
@@ -3443,6 +3624,7 @@ new_chat:
   no_messages: "No messages yet. Say hi."
   no_people: "No people found for \"%{query}\""
   people: "People"
+  picked: "%{name} added"
   search_failed: "Search failed"
   searching: "Searching ..."
   starting_hint: "Type your first message below."
@@ -3450,12 +3632,65 @@ new_chat:
   suggested: "Suggested"
   to_placeholder: "Enter name or email"
   to_label: "To:"
+  unpicked: "%{name} removed"
 notice_toast:
   update_failed: "Update failed: %{message}"
 post_card:
   announcement: "Announcement"
   post: "Post"
   post_in_channel: "Post in channel"
+contacts:
+  title: "People"
+  all: "All contacts"
+  add_contact: "Add contact"
+  add_to_contacts: "Add to contacts"
+  view: "View contacts"
+  find: "Find a contact"
+  loading: "Loading contacts"
+  name: "Name"
+  contact_info: "Contact info"
+  company: "Company"
+  office: "Office location"
+  sort_by: "Sort by"
+  recently_added: "Recently added"
+  sort_order: "Sort order"
+  a_to_z: "A to Z"
+  z_to_a: "Z to A"
+  old_to_new: "Old to New"
+  new_to_old: "New to Old"
+  empty: "You haven't added any contacts yet"
+  no_match: "We didn't find anyone that matches your search"
+  try_again: "Try a different keyword"
+  load_failed: "Something went wrong and we couldn't get the page to display"
+  refresh: "Refresh"
+  new_contact: "New contact"
+  edit_contact: "Edit contact"
+  edit: "Edit"
+  delete_title: "Delete contact"
+  delete_text: "Do you want to delete the contact %{name}?"
+  first_name: "First name"
+  last_name: "Last name"
+  email: "Email"
+  other_email: "Other email"
+  mobile_phone: "Mobile"
+  business_phone: "Business"
+  home_phone: "Home"
+  job_title: "Title"
+  department: "Department"
+  notes: "Notes"
+  invalid_email: "Please enter a valid email address"
+  saved: "Contact saved."
+  save_failed: "Couldn't save contact."
+  deleted: "Contact deleted."
+  delete_failed: "Couldn't delete contact."
+org_view:
+  home: "Home"
+  people_reporting_to: "People reporting to %{name}"
+  search_placeholder: "Search for a person"
+  show_less: "Show less"
+  show_more_managers: "Show %{count} more"
+  show_more_reports: "Show more reports"
+  view_profile: "View profile"
 profile_card:
   audio_call_with: "Start an audio call with %{name}"
   contact: "Contact"
@@ -3464,11 +3699,14 @@ profile_card:
   email: "Email"
   load_failed: "Profile details could not be loaded."
   manager: "Manager"
+  mobile_phone: "Mobile phone"
+  office: "Office"
   one_direct_report: "1 direct report"
   organization: "Organization"
   schedule_meeting: "Schedule meeting"
   unknown_person: "Unknown person"
   video_call_with: "Start a video call with %{name}"
+  work_phone: "Work phone"
 quick_view:
   complete: "Complete"
   reminder_due: "Due"
@@ -3476,6 +3714,10 @@ quick_view:
   reminder_completed: "Completed"
   unknown_author: "Unknown"
   unsave: "Unsave"
+  saved_chats: "Chat messages"
+  saved_channels: "Channel posts"
+  saved_chats_empty: "You have no saved chat messages."
+  saved_channels_empty: "You have no saved channel messages."
   saved_detail_empty: "When you select a saved chat message, it'll show up here."
 reactions:
   choose_emoji: "Choose an emoji"
@@ -3843,6 +4085,7 @@ team_page:
   change_connectors: "Create, update, and remove connectors"
   delete_messages: "Delete their messages"
   edit_messages: "Edit their messages"
+  manage_tags: "Create, edit, and delete tags"
   guest_permissions: "Guest permissions"
   guests_about: "Enable channel creation"
   guests_create_channels: "Allow guests to create and update channels"
@@ -3853,6 +4096,7 @@ team_page:
   mentions_about: "Choose who can use @team and @channel mentions"
   mention_team: "Show members the option to @team or @[team name] (this will send a notification to everyone on the team)"
   mention_channel: "Give members the option to @channel or @[channel name]. This will notify everyone who's joined the channel."
+  automatic_tags: "Automatically apply tags from other apps"
   team_code: "Team code"
   team_code_about: "Share this code so people can join the team directly - you won't get join requests"
   team_code_guests: "Note: guests won't be able to join with a team code"
@@ -3998,6 +4242,7 @@ errors:
     download: "download failed: %{error}"
   session:
     no_browser: "no browser on %{endpoint}: %{reason}"
+    browser_stuck: "the connection to the session browser failed"
     no_app_tab: "no open Teams or Outlook tab in the browser"
     login_required: "Microsoft 365 login required: %{error}"
     no_fresh_token: "no fresh token for %{scope}%{detail}"
@@ -4099,3 +4344,91 @@ workflows_dialog:
   all: "All templates"
   none: "It looks like there aren’t any suggested workflows"
   manage: "Manage Workflows"
+all_teams:
+  title: "Your teams and channels"
+  search: "Search teams"
+  all: "All"
+  owned: "Teams you own"
+  channels_hidden: "Teams with channels hidden"
+  channels_shown: "Teams with channels shown"
+  archived: "Archived Teams"
+  more_filters: "More filters"
+  sort: "Sort: %{sort}"
+  a_to_z: "A-Z"
+  z_to_a: "Z-A"
+  team_type: "Team type"
+  membership_type: "Membership Type"
+  visibility_type: "Visibility Type"
+  displaying: "Displaying %{count} teams"
+  no_results: "No results found."
+  private: "Private"
+  public: "Public"
+  people: "%{count} people"
+  channels: "%{count} channels"
+  owner: "Owner"
+  member: "Member"
+  guest: "Guest"
+  archived_team: "Archived"
+  all_channels_hidden: "All channels are hidden"
+email_post:
+  to: "To: %{names}"
+  to_one_more: "To: %{names}, and 1 other"
+  to_more: "To: %{names}, and %{count} others"
+  view_original: "View original email"
+channel_email:
+  copy_link_and_email: "Copy link and email"
+  get: "Get email address"
+  remove: "Remove email address"
+  advanced: "Advanced settings"
+  anyone: "Anyone can send emails to this address"
+  team_members: "Only members of this team"
+  channel_members: "Only members of this channel"
+  domains: "Only email sent from these domains:"
+  domains_example: "e.g. microsoft.com, gmail.com"
+  bad_domain: "Please enter a valid domain(s)."
+  too_many_domains: "You can enter up to %{count} domains."
+  remove_title: "Are you sure you want to remove this channel's email address?"
+  removed: "Channel email address removed"
+  copied: "Channel email address copied to clipboard"
+  not_ready: "We're still setting up your team."
+  try_later: "Please try again later."
+  forbidden: "Sorry, you do not have access."
+  forbidden_help: "Please contact your admin or IT for access to the channel email."
+  ask_educator_title: "Channel email needs to be setup"
+  ask_educator: "This channel doesn't have an email address yet. Please reach out to your educator to set it up."
+  failed: "We couldn't get the email address of this channel."
+  offline: "Make sure you're connected to the internet and try getting the email address for the channel again."
+channel_archive:
+  archive: "Archive channel"
+  restore: "Restore channel"
+  title: "Archive the %{channel} channel?"
+  text: "This will freeze all conversations in the channel. You can restore the channel any time."
+  archived: "Successfully archived channel"
+  restored: "Successfully restored channel"
+  archive_failed: "We couldn't archive your channel because something went wrong. Please try again later"
+  restore_failed: "We couldn't restore your channel because something went wrong. Please try again later"
+channel_share:
+  menu: "Share channel"
+  people: "With people"
+  team: "With team"
+  own_team: "With a team you own"
+  title: "Share the %{channel} channel"
+  share: "Share"
+  added: "%{name} has been added to the channel."
+  several_added: "Added to this channel"
+  not_added: "Couldn't add %{failed} of %{total} members to the %{channel} channel."
+  invite_title: "Share the %{channel} channel. Start by sending an invite to a team owner."
+  owner_hint: "This person will accept the invite on behalf of their team."
+  invite: "Send invite"
+  invited: "Invites sent"
+  failed: "We couldn't send the invite. Try sending it again later."
+  other_org: "Can't share this channel with people from this org. Try contacting your admin."
+  external_policy: "Due to admin policy, you can't invite external people to the channel."
+  too_many_invites: "%{name} can't receive any new invites."
+  guest: "Externally authenticated users and guest users are not allowed in shared channels."
+  pick_team: "Pick a team to give access to the %{channel} channel"
+  search_team: "Search for a team"
+  no_results: "No results found."
+  team_refused: "The channel can't be shared with this team"
+  team_added: "Everyone on the %{team} team now has access to the channel."
+  all_shared: "The %{channel} channel is already shared with all the teams you own."

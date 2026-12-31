@@ -8,16 +8,17 @@ use std::{
 
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, AnyWindowHandle, App, AppContext, ClickEvent,
-    Context, DismissEvent, ElementId, Entity, EventEmitter, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, SystemNotification,
-    SystemNotificationResponse, WeakEntity, Window, WindowId, div, prelude::FluentBuilder, px,
-    relative,
+    Context, DismissEvent, Div, ElementId, Entity, EventEmitter, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
+    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Subscription,
+    SystemNotification, SystemNotificationResponse, WeakEntity, Window, WindowId, div,
+    prelude::FluentBuilder, px, relative,
 };
 use gpui_base::{
     Toast as BaseToast, ToastManager, ToastMotion, ToastOptions, ToastStack, ToastStackState,
     ToastTransitionStatus,
 };
+use rust_i18n::t;
 
 use crate::fluent::{TOAST_ICON_GAP, TOAST_ICON_SIZE, TOAST_LINE_HEIGHT};
 use crate::{
@@ -43,6 +44,19 @@ pub enum NotificationType {
     Success,
     Warning,
     Error,
+}
+
+/// A text that a screen reader says when it appears. The closing animation gives it a new id, and
+/// it would be said again.
+fn news(id: &'static str, text: SharedString, closing: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .when(!closing, |news| {
+            news.role(Role::Label)
+                .aria_value(text.clone())
+                .aria_live_polite()
+        })
+        .child(text)
 }
 
 impl NotificationType {
@@ -361,6 +375,12 @@ impl Notification {
         cx.emit(DismissRequest);
     }
 
+    /// Whether the closing animation runs. It gives everything inside a new id, so a content that
+    /// is said when it appears must not be there any more.
+    pub fn is_closing(&self) -> bool {
+        self.transition_status == ToastTransitionStatus::Ending
+    }
+
     fn begin_close(&mut self, cx: &mut Context<Self>) {
         if self.transition_status != ToastTransitionStatus::Ending {
             self.transition_status = ToastTransitionStatus::Ending;
@@ -413,7 +433,7 @@ impl Render for Notification {
             .map(|builder| builder(self, window, cx).small().mr_3p5());
 
         let transition_status = self.transition_status;
-        let closing = transition_status == ToastTransitionStatus::Ending;
+        let closing = self.is_closing();
         let icon = match self.type_ {
             None => self.icon.clone(),
             Some(type_) => Some(type_.icon(cx)),
@@ -458,10 +478,10 @@ impl Render for Notification {
                     .line_height(TOAST_LINE_HEIGHT)
                     .when(has_icon, |this| this.pl(TOAST_ICON_SIZE + TOAST_ICON_GAP))
                     .when_some(self.title.clone(), |this, title| {
-                        this.child(div().text_sm().font_semibold().child(title))
+                        this.child(news("title", title, closing).text_sm().font_semibold())
                     })
                     .when_some(self.message.clone(), |this, message| {
-                        this.child(div().text_sm().child(message))
+                        this.child(news("message", message, closing).text_sm())
                     })
                     .when_some(content, |this, content| this.child(content)),
             )
@@ -476,6 +496,7 @@ impl Render for Notification {
                     .child(
                         Button::new("close")
                             .icon(IconName::Close)
+                            .accessibility_label(t!("Dialog.close"))
                             .ghost()
                             .xsmall()
                             .on_click(cx.listener(|this, _, window, cx| {

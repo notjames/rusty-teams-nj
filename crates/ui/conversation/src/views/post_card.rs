@@ -10,7 +10,8 @@ use super::attachments::{attachments_view, message_body};
 use super::avatar::{bot_avatar, person_avatar, with_presence};
 use super::call_card::{CallActions, post_call_card};
 use super::call_notice::notice_line;
-use super::jump_highlight::jump_tint;
+use super::email_post::{email_avatar, original_button, recipients_line};
+use super::jump_highlight::{jump_news, jump_tint};
 use super::link_preview::{link_preview_card, meeting_join_chip};
 use super::message_actions::{add_reaction_pill, message_toolbar};
 use super::message_row::{
@@ -18,7 +19,7 @@ use super::message_row::{
     mention_mark, on_right_click, reminder_mark, row_id, subject_heading,
 };
 use super::post_fold::{POST_HEIGHT, PostFold, REPLY_HEIGHT, folded};
-use super::profile_card::opens_profile;
+use super::profile_card::{opens_profile, opens_profile_by_name};
 use super::reaction_pills::{PILL_HEIGHT, reaction_pills};
 use super::reaction_proposal_pill::reaction_pill;
 use super::scheduled_toolbar::scheduled_toolbar;
@@ -206,7 +207,6 @@ fn message_content(
 
 fn message_header(
     row: &MessageRow,
-    index: usize,
     author: String,
     profile_user: Option<&str>,
     saved: bool,
@@ -216,7 +216,7 @@ fn message_header(
     h_flex()
         .gap(px(6.))
         .items_center()
-        .child(author_name(index, author, profile_user))
+        .child(author_name(row, author, profile_user))
         .child(
             div()
                 .text_size(theme::text_caption())
@@ -237,9 +237,10 @@ fn message_header(
         .when(row.mentions_me, |line| line.child(mention_mark()))
 }
 
-fn author_name(index: usize, author: String, profile_user: Option<&str>) -> Stateful<Div> {
-    opens_profile(
-        div().id(ElementId::Name(format!("post-author-{index}").into())),
+fn author_name(row: &MessageRow, author: String, profile_user: Option<&str>) -> Stateful<Div> {
+    opens_profile_by_name(
+        div().id(ElementId::Name(format!("post-author-{}", row.key).into())),
+        &author,
         profile_user,
     )
     .text_size(theme::text_label())
@@ -277,14 +278,19 @@ fn message_block(
             theme::row_hover(),
         )
         .into_any_element(),
-        _ => person_avatar(directory, row.avatar_id().as_deref(), &author, size),
+        _ => email_avatar(row, size)
+            .unwrap_or_else(|| person_avatar(directory, row.avatar_id().as_deref(), &author, size)),
     };
     if let (Role::Reply, Some(call)) = (role, &row.call) {
         let recap = std::mem::replace(&mut actions.call, CallActions::none()).recap;
+        let label = call_label(row, call);
+        let spoken = actions.read_aloud.then_some(label.as_str());
+        let news = jump_news(actions.highlight.as_ref(), spoken);
         return div()
             .id(row_id(&row.key))
             .role(gpui_kit::Role::ListItem)
-            .aria_label(call_label(row, call))
+            .children(news)
+            .aria_label(label)
             .w_full()
             .px(px(CARD_PADDING))
             .pb(px(CARD_PADDING))
@@ -320,6 +326,7 @@ fn message_block(
         let cards = cards_text(&row.adaptive_cards, &row.conversation_id, &row.key, cx);
         message_label(row, &author, row.time.clone(), marks, cards, directory)
     });
+    let original = original_button(row, actions.email.as_ref());
     let RowActions {
         delivery,
         reply,
@@ -355,6 +362,7 @@ fn message_block(
         .children(banner)
         .children(subject)
         .child(content)
+        .children(original)
         .children(translation)
         .children(note)
         .children(agent_run.map(|run| run_chip(&run, theme::surface_raised())))
@@ -378,15 +386,20 @@ fn message_block(
                     .items_center()
                     .gap(px(AVATAR_GAP))
                     .child(avatar.debug_selector(|| POST_AVATAR_TAG.into()))
-                    .child(message_header(
-                        row,
-                        index,
-                        author,
-                        profile_user,
-                        saved,
-                        reminder.clone(),
-                        pinned,
-                    )),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(message_header(
+                                row,
+                                author,
+                                profile_user,
+                                saved,
+                                reminder.clone(),
+                                pinned,
+                            ))
+                            .children(recipients_line(row)),
+                    ),
             )
             .children(policy)
             .children(notes)
@@ -402,7 +415,6 @@ fn message_block(
                     .gap(px(6.))
                     .child(message_header(
                         row,
-                        index,
                         author,
                         profile_user,
                         saved,
@@ -414,6 +426,7 @@ fn message_block(
                     .child(details),
             ),
     };
+    let news = jump_news(highlight.as_ref(), spoken.as_deref());
     div()
         .id(row_id(&row.key))
         .role(gpui_kit::Role::ListItem)
@@ -432,6 +445,7 @@ fn message_block(
         })
         .map(|block| on_right_click(block, &row.key, right_press, open_context, reply))
         .children(context_menu)
+        .children(news)
         .child(layout)
         .when_some(menu, |block, menu| {
             block.child(placed_toolbar(

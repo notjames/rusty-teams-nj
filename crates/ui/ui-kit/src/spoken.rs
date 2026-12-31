@@ -12,8 +12,8 @@ use gpui_kit::*;
 const EXPANDED_IS_REPORTED: bool = cfg!(target_os = "windows");
 
 pub trait SpokenControl: StatefulInteractiveElement + Sized {
-    /// `act` runs for a click and for a screen reader's press. By default a press clicks the middle
-    /// of the element, which hits something else when the element is scrolled out of view.
+    /// `act` runs for a click and for a screen reader's press, wherever the element is. By default a
+    /// press scrolls the element into view and clicks it there, with what else a click does.
     fn on_press(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         let act = Rc::new(act);
         let pressed = act.clone();
@@ -105,16 +105,37 @@ pub fn read_text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Sta
         .child(text)
 }
 
-/// A drawn text that a screen reader lists as a heading.
+/// Like `read_text`, and said when it appears or changes, as what is wrong in a form.
+pub fn read_news(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    read_text(id, text).aria_live_polite()
+}
+
+/// A drawn text that a screen reader lists as a heading, unless it is empty.
 pub fn read_heading(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
-    div().id(id).heading_reading(text.clone()).child(text)
+    div()
+        .id(id)
+        .when(!text.is_empty(), |drawn| {
+            drawn.heading_reading(text.clone())
+        })
+        .child(text)
 }
 
 /// The parts that say something, with a short pause between them.
 pub fn joined(parts: impl IntoIterator<Item = String>) -> String {
     let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
     parts.join(", ")
+}
+
+/// Said when it appears and when the text changes. Nothing is drawn.
+pub fn announcement(id: impl Into<ElementId>, text: String) -> impl IntoElement {
+    div()
+        .id(id)
+        .absolute()
+        .size(px(1.))
+        .role(Role::Label)
+        .aria_value(text)
+        .aria_live_polite()
 }
 
 pub fn counted(name: &str, count: impl std::fmt::Display) -> String {

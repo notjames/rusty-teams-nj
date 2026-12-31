@@ -1,14 +1,17 @@
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
+use chatsvc::ams::ClipUpload;
 use chatsvc::compose_copilot::{ComposeCopilot, ComposeRewrite};
 use chatsvc::copilot::{Copilot, CopilotAsk};
-use chatsvc::pins::{TagChange, TagMember, TagOutcome, TagPolicy, TeamTags};
+use chatsvc::message_extensions::ExtensionAnswer;
+use chatsvc::pins::{TagChange, TagMember, TagOutcome, TagPolicy, TeamTagSettings, TeamTags};
 use chatsvc::policy_case::{PolicyCase, PolicyDecision};
 use chatsvc::sound_settings::{SoundSettings, SoundSettingsClient};
 use chatsvc::substrate_search::{
     QueryRequest, QueryResults, SearchIdentity, SearchSession, SubstrateSearch, Suggestions,
 };
+use chatsvc::workplace::WorkplacePolicy;
 use chatsvc::{
     ActivityFeed, ActivitySnapshot, AppBarClient, AppConsumptionHorizon, ChatNotificationMode,
     ChatNotificationWrite, ChatSettingChange, ChatSettingsClient, ChatSettingsDocument,
@@ -19,12 +22,12 @@ use chatsvc::{
     ConversationRef, ConversationState, Conversations, DraftList, EditChanges, ForcedAvailability,
     ForwardResult, Gif, Gifs, HistoryShare, InvokeRequest, InvokeResponse, Language,
     LanguageSettings, LanguageSettingsClient, LinkInfo, MemberHorizon, MessageEmotions,
-    MessageLanguage, MessageLinks, MessageReminder, MessageWindow, Messages, PinnedMessage, Pins,
-    PresenceLookup, PresenceService, PresenceStatus, Receipts, RecordingPolicy, ReminderChange,
-    SafeLinksClient, SafeLinksPolicy, SavedMessage, ScheduledDraft, ScheduledDrafts, StatusNote,
-    StorylinePolicy, ThreadActivity, ThreadMembers, TranslateRequest, Translation,
-    TranslationTrigger, Translator, WindowDirection, WorkLocationKind, WorkflowPlace,
-    WorkflowTemplates,
+    MessageLanguage, MessageLinks, MessageReminder, MessageWindow, Messages, MessagingPolicy,
+    NewTab, PinnedMessage, Pins, PresenceLookup, PresenceService, PresenceStatus, Receipts,
+    RecordingPolicy, ReminderChange, SafeLinksClient, SafeLinksPolicy, SavedMessage,
+    ScheduledDraft, ScheduledDrafts, StatusNote, StorylinePolicy, ThreadActivity, ThreadMembers,
+    TranslateRequest, Translation, TranslationTrigger, Translator, WindowDirection,
+    WorkLocationKind, WorkflowPlace, WorkflowTemplates,
 };
 use chrono::{DateTime, Utc};
 use graph::{
@@ -38,6 +41,7 @@ use crate::error::{Error, Result};
 use crate::library::FolderDownloadApiError;
 use crate::native::{NativeCache, NativeChats};
 use crate::profile::PersonProfile;
+use crate::send_suggestion::SendSuggestionAnswer;
 
 pub const CHATSVC_CHAT_WRITES: bool = true;
 const URGENT_ACK_EMOTION: &str = "acks";
@@ -190,6 +194,14 @@ pub trait Remote {
     ) -> Result<chatsvc::ams::AmsImage> {
         Err(Error::Unsupported("a voice message"))
     }
+    /// A recorded video clip, for the members of `conversation_id`. Answers its `video` view.
+    async fn upload_ams_clip(
+        &self,
+        _conversation_id: &str,
+        _clip: &ClipUpload,
+    ) -> Result<chatsvc::ams::AmsImage> {
+        Err(Error::Unsupported("a video clip"))
+    }
     async fn set_message_cards(
         &self,
         conversation: &ConversationRef,
@@ -218,6 +230,10 @@ pub trait Remote {
     /// Uploads a group chat's picture (a square JPEG) and sets it; answers the picture url.
     async fn set_chat_picture(&self, _chat_id: &str, _jpeg: &[u8]) -> Result<String> {
         Err(Error::Unsupported("changing a chat picture"))
+    }
+    /// Removes a group chat's picture, back to the default avatar.
+    async fn remove_chat_picture(&self, _chat_id: &str) -> Result<()> {
+        Err(Error::Unsupported("removing a chat picture"))
     }
     async fn set_chat_muted(&self, chat_id: &str, muted: bool) -> Result<()>;
     async fn set_read_horizon(&self, conversation_id: &str, horizon: &str) -> Result<()>;
@@ -283,6 +299,14 @@ pub trait Remote {
     }
 
     async fn tags_to_manage(&self, _thread: &str) -> Result<TeamTags> {
+        Err(Error::Unsupported("managing tags"))
+    }
+
+    async fn change_tag_settings(
+        &self,
+        _thread: &str,
+        _settings: &TeamTagSettings,
+    ) -> Result<TeamTagSettings> {
         Err(Error::Unsupported("managing tags"))
     }
 
@@ -571,6 +595,10 @@ pub trait Remote {
         Err(Error::Unsupported("drive root"))
     }
 
+    async fn my_site_host(&self) -> Result<String> {
+        Err(Error::Unsupported("the address of the drive"))
+    }
+
     async fn cloud_file_reference(&self, _file: &CloudFile) -> Result<UploadedFile> {
         Err(Error::Unsupported("cloud files"))
     }
@@ -622,6 +650,18 @@ pub trait Remote {
 
     async fn person_profile(&self, _user_id: &str) -> Result<PersonProfile> {
         Err(Error::Unsupported("profile cards"))
+    }
+
+    async fn send_suggestion(
+        &self,
+        _chat_id: &str,
+        _user_id: &str,
+    ) -> Result<SendSuggestionAnswer> {
+        Err(Error::Unsupported("suggested send times"))
+    }
+
+    async fn quiet_send_suggestion(&self, _chat_id: &str, _until: DateTime<Utc>) -> Result<()> {
+        Err(Error::Unsupported("suggested send times"))
     }
 
     async fn bot_profiles(&self, _bot_ids: &[String]) -> Result<Vec<BotProfile>> {
@@ -713,6 +753,10 @@ pub trait Remote {
         Err(Error::Unsupported("call history"))
     }
 
+    async fn delete_call_log(&self, _message_ids: &[String]) -> Result<()> {
+        Err(Error::Unsupported("deleting calls"))
+    }
+
     async fn chat_message_window(
         &self,
         _chat_id: &str,
@@ -750,6 +794,47 @@ pub trait Remote {
         _parent_id: Option<&str>,
     ) -> Result<()> {
         Err(Error::Unsupported("pinning messages"))
+    }
+
+    async fn add_chat_tab(&self, _chat_id: &str, _tab: &NewTab) -> Result<()> {
+        Err(Error::Unsupported("tabs"))
+    }
+
+    /// Gives back the ID of the new tab.
+    async fn add_channel_tab(
+        &self,
+        _team_id: &str,
+        _channel_id: &str,
+        _tab: &NewTab,
+    ) -> Result<Option<String>> {
+        Err(Error::Unsupported("tabs"))
+    }
+
+    async fn rename_channel_tab(
+        &self,
+        _team_id: &str,
+        _channel_id: &str,
+        _tab_id: &str,
+        _name: &str,
+    ) -> Result<()> {
+        Err(Error::Unsupported("tabs"))
+    }
+
+    async fn remove_channel_tab(
+        &self,
+        _team_id: &str,
+        _channel_id: &str,
+        _tab_id: &str,
+    ) -> Result<()> {
+        Err(Error::Unsupported("tabs"))
+    }
+
+    async fn rename_chat_tab(&self, _chat_id: &str, _tab_id: &str, _name: &str) -> Result<()> {
+        Err(Error::Unsupported("tabs"))
+    }
+
+    async fn remove_chat_tab(&self, _chat_id: &str, _tab_id: &str) -> Result<()> {
+        Err(Error::Unsupported("tabs"))
     }
 
     async fn channel_pinned_posts(
@@ -820,6 +905,10 @@ pub trait Remote {
 
     async fn invoke_card(&self, _invoke: InvokeRequest) -> Result<InvokeResponse> {
         Err(Error::Unsupported("card actions"))
+    }
+
+    async fn ask_extension(&self, _invoke: InvokeRequest) -> Result<ExtensionAnswer> {
+        Err(Error::Unsupported("app commands"))
     }
 
     async fn message_links(
@@ -919,6 +1008,10 @@ pub trait Remote {
         Err(Error::Unsupported("translation settings"))
     }
 
+    async fn workplace_policy(&self) -> Result<WorkplacePolicy> {
+        Err(Error::Unsupported("workplace policy"))
+    }
+
     async fn recording_policy(&self) -> Result<RecordingPolicy> {
         Err(Error::Unsupported("recording policy"))
     }
@@ -952,7 +1045,7 @@ pub trait Remote {
         Err(Error::Unsupported("safe links policy"))
     }
 
-    async fn allow_priority_messages(&self) -> Result<bool> {
+    async fn messaging_policy(&self) -> Result<MessagingPolicy> {
         Err(Error::Unsupported("messaging policy"))
     }
 
@@ -1330,6 +1423,16 @@ impl Remote for Graph {
             .await?)
     }
 
+    async fn upload_ams_clip(
+        &self,
+        conversation_id: &str,
+        clip: &ClipUpload,
+    ) -> Result<chatsvc::ams::AmsImage> {
+        Ok(chatsvc::ams::Ams::new(self.session())
+            .upload_clip(conversation_id, clip)
+            .await?)
+    }
+
     async fn set_message_cards(
         &self,
         conversation: &ConversationRef,
@@ -1390,6 +1493,12 @@ impl Remote for Graph {
             .set_picture(chat_id, &picture.url)
             .await?;
         Ok(picture.url)
+    }
+
+    async fn remove_chat_picture(&self, chat_id: &str) -> Result<()> {
+        Ok(CardActions::new(self.session())
+            .remove_chat_picture(chat_id)
+            .await?)
     }
 
     async fn set_chat_muted(&self, chat_id: &str, muted: bool) -> Result<()> {
@@ -1671,6 +1780,16 @@ impl Remote for Graph {
 
     async fn tags_to_manage(&self, thread: &str) -> Result<TeamTags> {
         Ok(Pins::new(self.session()).team_tags(thread).await?)
+    }
+
+    async fn change_tag_settings(
+        &self,
+        thread: &str,
+        settings: &TeamTagSettings,
+    ) -> Result<TeamTagSettings> {
+        Ok(Pins::new(self.session())
+            .change_tag_settings(thread, settings)
+            .await?)
     }
 
     async fn tag_members(&self, thread: &str, tag_id: &str) -> Result<Vec<TagMember>> {
@@ -1979,6 +2098,10 @@ impl Remote for Graph {
         Ok(Graph::drive_root(self, site_id).await?)
     }
 
+    async fn my_site_host(&self) -> Result<String> {
+        Ok(Graph::my_site_host(self).await?)
+    }
+
     async fn cloud_file_reference(&self, file: &CloudFile) -> Result<UploadedFile> {
         Ok(Graph::cloud_file_reference(self, file).await?)
     }
@@ -2065,6 +2188,16 @@ impl Remote for Graph {
 
     async fn person_profile(&self, user_id: &str) -> Result<PersonProfile> {
         crate::profile::load_profile(self, user_id).await
+    }
+
+    async fn send_suggestion(&self, chat_id: &str, user_id: &str) -> Result<SendSuggestionAnswer> {
+        crate::send_suggestion::load(self, chat_id, user_id).await
+    }
+
+    async fn quiet_send_suggestion(&self, chat_id: &str, until: DateTime<Utc>) -> Result<()> {
+        Ok(Conversations::new(self.session())
+            .quiet_send_suggestion(chat_id, until)
+            .await?)
     }
 
     async fn bot_profiles(&self, bot_ids: &[String]) -> Result<Vec<BotProfile>> {
@@ -2179,6 +2312,12 @@ impl Remote for Graph {
         Ok(Messages::new(self.session()).list_call_logs().await?)
     }
 
+    async fn delete_call_log(&self, message_ids: &[String]) -> Result<()> {
+        Ok(Messages::new(self.session())
+            .delete_call_log(message_ids)
+            .await?)
+    }
+
     async fn chat_message_window(
         &self,
         chat_id: &str,
@@ -2230,6 +2369,58 @@ impl Remote for Graph {
         Ok(Pins::new(self.session())
             .unpin_message(chat_id, message_id, parent_id)
             .await?)
+    }
+
+    async fn add_chat_tab(&self, chat_id: &str, tab: &NewTab) -> Result<()> {
+        Ok(Pins::new(self.session()).add_tab(chat_id, tab).await?)
+    }
+
+    async fn add_channel_tab(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        tab: &NewTab,
+    ) -> Result<Option<String>> {
+        let content = tab.target.content();
+        Ok(Graph::add_channel_tab(
+            self,
+            team_id,
+            channel_id,
+            &tab.name,
+            &content.app_id,
+            content.entity_id,
+            content.url,
+        )
+        .await?)
+    }
+
+    async fn rename_channel_tab(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        tab_id: &str,
+        name: &str,
+    ) -> Result<()> {
+        Ok(Graph::rename_channel_tab(self, team_id, channel_id, tab_id, name).await?)
+    }
+
+    async fn remove_channel_tab(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        tab_id: &str,
+    ) -> Result<()> {
+        Ok(Graph::remove_channel_tab(self, team_id, channel_id, tab_id).await?)
+    }
+
+    async fn rename_chat_tab(&self, chat_id: &str, tab_id: &str, name: &str) -> Result<()> {
+        let pins = Pins::new(self.session());
+        Ok(pins.rename_tab(chat_id, tab_id, name).await?)
+    }
+
+    async fn remove_chat_tab(&self, chat_id: &str, tab_id: &str) -> Result<()> {
+        let pins = Pins::new(self.session());
+        Ok(pins.remove_tab(chat_id, tab_id).await?)
     }
 
     async fn channel_pinned_posts(
@@ -2319,6 +2510,12 @@ impl Remote for Graph {
 
     async fn invoke_card(&self, invoke: InvokeRequest) -> Result<InvokeResponse> {
         Ok(CardActions::new(self.session()).invoke(invoke).await?)
+    }
+
+    async fn ask_extension(&self, invoke: InvokeRequest) -> Result<ExtensionAnswer> {
+        Ok(CardActions::new(self.session())
+            .ask_extension(invoke)
+            .await?)
     }
 
     async fn message_links(
@@ -2428,6 +2625,12 @@ impl Remote for Graph {
         Ok(LanguageSettingsClient::new(self.session()).read().await?)
     }
 
+    async fn workplace_policy(&self) -> Result<WorkplacePolicy> {
+        Ok(LanguageSettingsClient::new(self.session())
+            .read_workplace_policy()
+            .await?)
+    }
+
     async fn recording_policy(&self) -> Result<RecordingPolicy> {
         Ok(LanguageSettingsClient::new(self.session())
             .read_recording_policy()
@@ -2476,9 +2679,9 @@ impl Remote for Graph {
             .await?)
     }
 
-    async fn allow_priority_messages(&self) -> Result<bool> {
+    async fn messaging_policy(&self) -> Result<MessagingPolicy> {
         Ok(LanguageSettingsClient::new(self.session())
-            .read_allow_priority_messages()
+            .messaging_policy()
             .await?)
     }
 

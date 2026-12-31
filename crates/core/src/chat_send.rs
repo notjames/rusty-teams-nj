@@ -1,13 +1,18 @@
 use chatsvc::ConversationRef;
 use chatsvc::ams::AmsImage;
+use chatsvc::message_extensions::card_mark;
 use chrono::{DateTime, Utc};
-use graph::{FileReference, HostedImage, MessageExtras, OutgoingMention};
+use graph::{FileReference, HostedImage, MessageExtras, OutgoingCard, OutgoingMention};
 use serde_json::{Value, json};
 
-use crate::engine::SyncEngine;
+use crate::actions::outgoing;
+use crate::emoticon_tags::CUSTOM_ITEMTYPE;
+use crate::engine::{Conversation, SyncEngine};
 use crate::error::{Error, Result};
 use crate::markdown::escape_html;
+use crate::mentions::MentionInput;
 use crate::remote::Remote;
+use crate::reply_limit::{AUTHOR_AND_OWNERS, REPLY_PERMISSION};
 use crate::teams_quote::{TeamsQuote, chatsvc_mention_html, message_properties};
 
 const AMS_IMAGE_ITEMTYPE: &str = "http://schema.skype.com/AMSImage";
@@ -49,6 +54,55 @@ impl<R: Remote> SyncEngine<R> {
         extras: &MessageExtras,
         quotes: &[TeamsQuote],
     ) -> Result<ChatsvcSent> {
+        self.send_with_subject(conversation, root_id, html, None, mentions, extras, quotes)
+            .await
+    }
+
+    /// A post of a channel. Graph takes it, unless the author limits the replies: only Teams' own
+    /// service knows that.
+    pub(crate) async fn send_post(
+        &self,
+        (team_id, channel_id): (&str, &str),
+        html: &str,
+        subject: Option<&str>,
+        mentions: &[MentionInput],
+        extras: &MessageExtras,
+    ) -> Result<ChatsvcSent> {
+        let conversation = Conversation::Channel {
+            team_id: team_id.to_owned(),
+        };
+        if !extras.limit_replies {
+            let (html, mentions) = outgoing(&conversation, html, mentions)?;
+            let message = self
+                .remote
+                .send_channel_message(team_id, channel_id, &html, subject, &mentions, extras)
+                .await?;
+            return Ok(ChatsvcSent { message, html });
+        }
+        let (html, mentions) = outgoing(&conversation, html, &self.with_chatsvc_ids(mentions)?)?;
+        self.send_with_subject(
+            &ConversationRef::channel_root(channel_id),
+            None,
+            &html,
+            subject,
+            &mentions,
+            extras,
+            &[],
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_subject(
+        &self,
+        conversation: &ConversationRef,
+        root_id: Option<&str>,
+        html: &str,
+        subject: Option<&str>,
+        mentions: &[OutgoingMention],
+        extras: &MessageExtras,
+        quotes: &[TeamsQuote],
+    ) -> Result<ChatsvcSent> {
         let mut properties = message_properties(
             quotes,
             mentions,
@@ -56,10 +110,16 @@ impl<R: Remote> SyncEngine<R> {
             &files_property(&extras.files),
         )
         .ok_or(Error::Unsupported(
-            "a team, channel or tag mention in a chat",
+            "a team or tag mention that only has its Graph id",
         ))?;
         if extras.share_in_main && root_id.is_some() {
             properties["isSharedInMain"] = json!(true);
+        }
+        if let Some(subject) = subject {
+            properties["subject"] = json!(subject);
+        }
+        if extras.limit_replies && root_id.is_none() {
+            properties[REPLY_PERMISSION] = json!(AUTHOR_AND_OWNERS);
         }
         self.ensure_display_name().await?;
         let me = self
@@ -69,7 +129,8 @@ impl<R: Remote> SyncEngine<R> {
         let uploaded = self.upload_images(&conversation_id, &extras.images).await?;
         let body = with_ams_images(html, &uploaded);
         let quote_html: String = quotes.iter().map(|quote| quote.html.as_str()).collect();
-        let content = format!("{quote_html}{}", chatsvc_mention_html(&body, mentions));
+        let mut content = format!("{quote_html}{}", chatsvc_mention_html(&body, mentions));
+        put_cards(&mut content, &mut properties, &extras.cards);
         let message_id = self
             .remote
             .post_chatsvc_message(
@@ -85,7 +146,7 @@ impl<R: Remote> SyncEngine<R> {
             .ok()
             .and_then(DateTime::from_timestamp_millis)
             .unwrap_or_else(Utc::now);
-        let cached_html = format!("{quote_html}{body}");
+        let cached_html = format!("{quote_html}{body}{}", extras.cards_html());
         let attachments: Vec<Value> = extras
             .files
             .iter()
@@ -97,6 +158,7 @@ impl<R: Remote> SyncEngine<R> {
                     "name": file.name,
                 })
             })
+            .chain(extras.cards.iter().map(OutgoingCard::attachment))
             .collect();
         let message = serde_json::from_value(json!({
             "id": message_id,
@@ -105,6 +167,7 @@ impl<R: Remote> SyncEngine<R> {
             "replyToId": root_id,
             "sharedInMain": extras.share_in_main && root_id.is_some(),
             "importance": extras.importance,
+            "subject": subject,
             "from": {"user": {"id": me.user_id, "displayName": me.display_name}},
             "body": {"contentType": "html", "content": cached_html},
             "mentions": mentions.iter().map(OutgoingMention::to_json).collect::<Vec<_>>(),
@@ -116,6 +179,43 @@ impl<R: Remote> SyncEngine<R> {
             html: cached_html,
         })
     }
+}
+
+/// The cards stand after the text, and the property holds what is in them.
+pub(crate) fn put_cards(html: &mut String, properties: &mut Value, cards: &[OutgoingCard]) {
+    if cards.is_empty() {
+        return;
+    }
+    for card in cards {
+        html.push_str(&card_mark(&card.id));
+    }
+    properties["cards"] = json!(cards_property(cards));
+}
+
+/// The places of the cards a stored message has.
+pub(crate) fn stored_card_marks(property: &Value) -> String {
+    let cards: Vec<Value> = (property.as_str())
+        .and_then(|cards| serde_json::from_str(cards).ok())
+        .unwrap_or_default();
+    (cards.iter())
+        .filter_map(|card| card["cardClientId"].as_str())
+        .map(card_mark)
+        .collect()
+}
+
+/// The `cards` property, JSON in a string as Teams writes it.
+fn cards_property(cards: &[OutgoingCard]) -> String {
+    let entry = |card: &OutgoingCard| {
+        json!({
+            "cardClientId": card.id,
+            "appId": card.app_id,
+            "appName": card.app_name,
+            "appIcon": card.app_icon,
+            "contentType": card.content_type,
+            "content": serde_json::from_str::<Value>(&card.content).unwrap_or_default(),
+        })
+    };
+    Value::Array(cards.iter().map(entry).collect()).to_string()
 }
 
 pub fn image_file_name(image: &HostedImage) -> String {
@@ -158,6 +258,23 @@ pub fn with_ams_images(html: &str, uploaded: &[AmsImage]) -> String {
             Some((start, end)) => body.replace_range(start..end, &tag),
             None => body.push_str(&format!("<p>{tag}</p>")),
         }
+    }
+    body
+}
+
+/// [`graph_picture_as_ams`] for each picture inside an edited text.
+pub(crate) fn graph_pictures_as_ams(html: &str) -> String {
+    let mut parts = html.split("<img ");
+    let mut body = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (tag, after) = part.split_at(part.find('>').map_or(part.len(), |end| end + 1));
+        let tag = format!("<img {tag}");
+        if tag.contains("schema.skype.com/Emoji") || tag.contains(CUSTOM_ITEMTYPE) {
+            body.push_str(&tag);
+        } else {
+            body.push_str(&graph_picture_as_ams(&tag));
+        }
+        body.push_str(after);
     }
     body
 }
@@ -327,6 +444,14 @@ mod tests {
         assert!(graph_picture_as_ams(&alt).ends_with("alt=\"a &gt; b\"></p>"));
         let teams = "<p><img src=\"https://eu-api.asm.skype.com/v1/objects/0-a/views/imgo\"></p>";
         assert_eq!(graph_picture_as_ams(teams), teams);
+        let emoji = format!("<img itemtype=\"{CUSTOM_ITEMTYPE}\" src=\"https://e.example/x\">");
+        let text = format!("<p>above</p>{emoji}{media}<p>below</p>{media}");
+        let written = graph_pictures_as_ams(&text);
+        let picture = graph_picture_as_ams(&media);
+        assert_eq!(
+            written,
+            format!("<p>above</p>{emoji}{picture}<p>below</p>{picture}")
+        );
     }
 
     #[test]

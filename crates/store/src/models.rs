@@ -67,6 +67,8 @@ pub struct ChatRecord {
     pub request: Option<bool>,
     /// Whether the account may write here. `None`: the source does not say, and what is stored stays.
     pub writing: Option<ChatWriting>,
+    /// How a meeting chat is answered; written with the muted state only.
+    pub meeting_answer: Option<MeetingAnswer>,
     /// Not stored: `last_read_at` and `unread` are the server's read state, so they replace the
     /// stored ones; no `last_read_at` then means never read. Without it the later of the stored
     /// and the given read time counts.
@@ -363,6 +365,16 @@ pub struct ChannelNotifications {
     pub include_replies: bool,
 }
 
+impl ChannelNotifications {
+    /// A channel that is off does not tell about replies either.
+    pub fn with_level(self, level: ChannelNotificationLevel) -> Self {
+        ChannelNotifications {
+            level,
+            include_replies: self.include_replies && level != ChannelNotificationLevel::Off,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelTabRecord {
     pub tab_id: String,
@@ -391,6 +403,48 @@ pub enum ChannelLock {
     ChannelArchived,
     Muted,
     Moderated,
+}
+
+/// Which rule of the account a meeting chat follows for notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeetingAnswer {
+    Accepted,
+    /// Tentative or not answered.
+    Open,
+    /// Declined, or only followed: no notifications.
+    NotComing,
+    /// The chat itself is unmuted, or it is my own meeting: always notifications.
+    Unmuted,
+}
+
+impl MeetingAnswer {
+    pub fn key(self) -> &'static str {
+        match self {
+            MeetingAnswer::Accepted => "accepted",
+            MeetingAnswer::Open => "open",
+            MeetingAnswer::NotComing => "not_coming",
+            MeetingAnswer::Unmuted => "unmuted",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [
+            MeetingAnswer::Accepted,
+            MeetingAnswer::Open,
+            MeetingAnswer::NotComing,
+            MeetingAnswer::Unmuted,
+        ]
+        .into_iter()
+        .find(|answer| answer.key() == key)
+    }
+}
+
+/// The muted state of one chat as the server lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MutedState {
+    pub chat_id: String,
+    pub muted: bool,
+    pub meeting_answer: Option<MeetingAnswer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -450,6 +504,8 @@ impl ChannelLock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ChannelAccess {
     pub can_leave: bool,
+    /// May add, rename and remove tabs.
+    pub change_tabs: bool,
     pub post_lock: Option<ChannelLock>,
     pub reply_lock: Option<ChannelLock>,
 }
@@ -459,6 +515,7 @@ pub struct TeamRights {
     pub owner: bool,
     pub add_channel: bool,
     pub add_private_channel: bool,
+    pub add_shared_channel: bool,
     pub edit_channel: bool,
     pub delete_channel: bool,
     pub leave: bool,

@@ -1,3 +1,4 @@
+use app_ui_kit::spoken::{SpokenControl as _, read_news, read_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex};
@@ -95,14 +96,17 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.privacy.manage_vips"),
             tr("settings.chats.read_receipts"),
             tr("settings.privacy.in_reports"),
+            tr("settings.privacy.location"),
             tr("settings.caption.blocked_contacts"),
         ],
         SettingsSection::Notifications => vec![
             tr("settings.notifications.weekly_pause"),
+            tr("settings.notifications.missed_activity_emails"),
             tr("settings.notifications.chat_messages"),
             tr("settings.notifications.personal_mentions"),
             tr("settings.notifications.everyone_mentions"),
-            tr("settings.notifications.meeting_chats"),
+            tr("settings.notifications.accepted_meetings"),
+            tr("settings.notifications.open_meetings"),
             tr("settings.notifications.likes_reactions"),
             tr("settings.notifications.teams_channels"),
             tr("settings.notifications.team_mentions"),
@@ -113,6 +117,8 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.notifications.notification_sound"),
             tr("settings.notifications.urgent_sound"),
             tr("settings.notifications.position"),
+            tr("settings.notifications.stay"),
+            tr("settings.notifications.size"),
             tr("settings.notifications.turn_off_all"),
             tr("settings.notifications.in_app_only"),
             tr("settings.notifications.system_notifications"),
@@ -154,6 +160,9 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
         ],
         SettingsSection::Calls => vec![
             tr("settings.calls.ringtones"),
+            tr("settings.calls.second_call"),
+            tr("settings.calls.second_call_busy"),
+            tr("settings.calls.second_call_redirect"),
             tr("settings.calls.identify_me_in_captions"),
             tr("settings.calls.identify_me_in_captions_detail"),
         ],
@@ -176,6 +185,7 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("calls.chrome.adjust_brightness"),
             tr("calls.chrome.mirror_video"),
             tr("settings.devices.auto_framing"),
+            tr("settings.devices.green_screen"),
             tr("status_menu.test_call"),
             tr("settings.devices.report"),
         ]
@@ -371,70 +381,82 @@ pub fn render_nav(
         )
         .child(
             v_flex()
-                .id("settings-nav-groups")
+                .id("settings-sections")
+                .role(Role::TabList)
                 .w_full()
                 .flex_1()
                 .min_h(px(0.))
-                .overflow_y_scrollbar()
                 .gap(px(ITEM_GAP))
-                .child(group(teams))
-                .when(nothing_found, |groups| {
-                    groups.child(
-                        div()
-                            .px(px(2. * NAV_PADDING_X))
-                            .py(px(ITEM_PADDING_Y))
-                            .text_size(theme::text_label())
-                            .text_color(theme::text_muted())
-                            .child(tr("settings.search.no_results")),
+                .child(
+                    v_flex()
+                        .id("settings-nav-groups")
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scrollbar()
+                        .gap(px(ITEM_GAP))
+                        .child(group(teams))
+                        .when(nothing_found, |groups| {
+                            groups.child(
+                                div()
+                                    .px(px(2. * NAV_PADDING_X))
+                                    .py(px(ITEM_PADDING_Y))
+                                    .text_size(theme::text_label())
+                                    .text_color(theme::text_muted())
+                                    .child(read_news(
+                                        "settings-nav-no-results",
+                                        tr("settings.search.no_results"),
+                                    )),
+                            )
+                        })
+                        .when(!rusty.is_empty(), |groups| {
+                            groups
+                                .child(
+                                    // No debug_selector: scroll content bounds are unclipped, so a
+                                    // tagged divider under settings/nav false-overlaps sticky About.
+                                    div()
+                                        .w_full()
+                                        .h(px(1.))
+                                        .flex_none()
+                                        .mt(px(10.))
+                                        .bg(theme::border_strong()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(2. * NAV_PADDING_X))
+                                        .pt(px(12.))
+                                        .pb(px(6.))
+                                        .text_size(theme::text_small())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::text_muted())
+                                        .child(read_text("settings-nav-own", "RUSTY TEAMS")),
+                                )
+                                .child(group(rusty))
+                        }),
+                )
+                .when(help_shown || about_shown, |nav| {
+                    nav.child(
+                        v_flex()
+                            .w_full()
+                            .flex_none()
+                            .px(px(NAV_PADDING_X))
+                            .pt(px(6.))
+                            .gap(px(ITEM_GAP))
+                            .when(help_shown, |footer| {
+                                footer.child(
+                                    item(SettingsSection::Help)
+                                        .debug_selector(|| "settings/nav/help".into()),
+                                )
+                            })
+                            .when(about_shown, |footer| {
+                                footer.child(
+                                    item(SettingsSection::About)
+                                        .debug_selector(|| "settings/nav/about".into()),
+                                )
+                            }),
                     )
-                })
-                .when(!rusty.is_empty(), |groups| {
-                    groups
-                        .child(
-                            // No debug_selector: scroll content bounds are unclipped, so a
-                            // tagged divider under settings/nav false-overlaps sticky About.
-                            div()
-                                .w_full()
-                                .h(px(1.))
-                                .flex_none()
-                                .mt(px(10.))
-                                .bg(theme::border_strong()),
-                        )
-                        .child(
-                            div()
-                                .px(px(2. * NAV_PADDING_X))
-                                .pt(px(12.))
-                                .pb(px(6.))
-                                .text_size(theme::text_small())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text_muted())
-                                .child("RUSTY TEAMS"),
-                        )
-                        .child(group(rusty))
                 }),
         )
-        .when(help_shown || about_shown, |nav| {
-            nav.child(
-                v_flex()
-                    .w_full()
-                    .flex_none()
-                    .px(px(NAV_PADDING_X))
-                    .pt(px(6.))
-                    .gap(px(ITEM_GAP))
-                    .when(help_shown, |footer| {
-                        footer.child(
-                            item(SettingsSection::Help)
-                                .debug_selector(|| "settings/nav/help".into()),
-                        )
-                    })
-                    .when(about_shown, |footer| {
-                        footer.child(
-                            item(SettingsSection::About)
-                                .debug_selector(|| "settings/nav/about".into()),
-                        )
-                    }),
-            )
-        })
 }
 
 fn nav_item(
@@ -445,6 +467,9 @@ fn nav_item(
     let label_text = label(section);
     h_flex()
         .id(element_id(section))
+        .role(Role::Tab)
+        .aria_label(label_text.clone())
+        .aria_selected(active)
         .debug_selector(move || item_selector(section))
         .w_full()
         .min_h(px(ITEM_MIN_HEIGHT))
@@ -480,7 +505,7 @@ fn nav_item(
                 .min_w_0()
                 .child(label_text),
         )
-        .on_click(move |_, window, cx| on_select(section, window, cx))
+        .on_press(move |_, window, cx| on_select(section, window, cx))
 }
 
 #[cfg(test)]
@@ -559,10 +584,12 @@ mod tests {
             ],
             SettingsSection::Notifications => &[
                 "settings.notifications.weekly_pause",
+                "settings.notifications.missed_activity_emails",
                 "settings.notifications.chat_messages",
                 "settings.notifications.personal_mentions",
                 "settings.notifications.everyone_mentions",
-                "settings.notifications.meeting_chats",
+                "settings.notifications.accepted_meetings",
+                "settings.notifications.open_meetings",
                 "settings.notifications.likes_reactions",
                 "settings.notifications.teams_channels",
                 "settings.notifications.team_mentions",
@@ -573,6 +600,8 @@ mod tests {
                 "settings.notifications.notification_sound",
                 "settings.notifications.urgent_sound",
                 "settings.notifications.position",
+                "settings.notifications.stay",
+                "settings.notifications.size",
                 "settings.notifications.turn_off_all",
                 "settings.notifications.in_app_only",
                 "settings.notifications.system_notifications",
@@ -595,6 +624,7 @@ mod tests {
                 "settings.privacy.manage_vips",
                 "settings.chats.read_receipts",
                 "settings.privacy.in_reports",
+                "settings.privacy.location",
                 "settings.caption.blocked_contacts",
             ],
             SettingsSection::Chats => &[

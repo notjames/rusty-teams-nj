@@ -2,6 +2,8 @@ use serde_json::{Value, json};
 use session::{ApiResponse, Method, Request, SPACES, Scope, Session};
 
 use crate::error::{Error, Result};
+use crate::members::remove_picture_request;
+use crate::message_extensions::{AppCommand, ExtensionAnswer, app_commands, parse_answer};
 use crate::messages::{encode, messages_scope};
 use crate::pins::DEFAULT_REGION;
 
@@ -71,7 +73,8 @@ pub struct InvokeRequest {
     pub name: Option<String>,
     pub value: Value,
     pub display_name: String,
-    pub server_message_id: String,
+    /// `None` for an app started from the message box.
+    pub server_message_id: Option<String>,
     pub client_message_id: Option<String>,
     pub conversation_id: String,
 }
@@ -120,6 +123,17 @@ pub struct ChatApp {
     pub accent_color: Option<String>,
     pub web_application_resource: Option<String>,
     pub valid_domains: Vec<String>,
+    /// The pages of the app itself, outside a chat's or channel's own tabs.
+    pub tabs: Vec<AppTab>,
+    pub commands: Vec<AppCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppTab {
+    pub entity_id: String,
+    /// The address, with placeholders such as `{theme}`.
+    pub content_url: String,
+    pub scopes: Vec<String>,
 }
 
 impl ChatApp {
@@ -165,6 +179,7 @@ pub struct CardActions<T: CardTransport = SessionCardTransport> {
     chatsvc_base: String,
     fallback_chatsvc_base: String,
     mt_base: String,
+    mt_region: String,
 }
 
 impl CardActions<SessionCardTransport> {
@@ -184,6 +199,7 @@ impl<T: CardTransport> CardActions<T> {
             chatsvc_base: chatsvc_base(region),
             fallback_chatsvc_base: chatsvc_base(FALLBACK_INVOKE_REGION),
             mt_base: format!("https://teams.cloud.microsoft/api/mt/{mt_region}/beta"),
+            mt_region: mt_region.to_owned(),
         }
     }
 
@@ -204,6 +220,15 @@ impl<T: CardTransport> CardActions<T> {
     }
 
     pub async fn invoke(&self, invoke: InvokeRequest) -> Result<InvokeResponse> {
+        Ok(parse_invoke_response(&self.ask_bot(invoke).await?))
+    }
+
+    /// One step of a message extension: a search, a picked result or an action's dialog.
+    pub async fn ask_extension(&self, invoke: InvokeRequest) -> Result<ExtensionAnswer> {
+        Ok(parse_answer(&self.ask_bot(invoke).await?))
+    }
+
+    async fn ask_bot(&self, invoke: InvokeRequest) -> Result<Value> {
         let body = invoke_body(&invoke);
         let mut answer = self.post(&self.invoke_url(&invoke.bot_id), &body).await?;
         if answer.status == 404 && self.fallback_chatsvc_base != self.chatsvc_base {
@@ -217,7 +242,7 @@ impl<T: CardTransport> CardActions<T> {
                 answer.body,
             )));
         }
-        Ok(parse_invoke_response(&answer.body))
+        Ok(answer.body)
     }
 
     pub async fn chat_apps(&self, chat_id: &str) -> Result<Vec<ChatApp>> {
@@ -257,6 +282,26 @@ impl<T: CardTransport> CardActions<T> {
             return Err(Error::Session(session::Error::api(
                 answer.status,
                 "entitlements",
+                answer.body,
+            )));
+        }
+        Ok(())
+    }
+
+    /// Removes a group chat's picture, the way Teams web does with "Restore default avatar":
+    /// a capture shows `DELETE .../beta/threads/{id}/properties/picture` with no body.
+    pub async fn remove_chat_picture(&self, chat_id: &str) -> Result<()> {
+        let answer = self
+            .transport
+            .send(
+                remove_picture_request(&self.mt_region, chat_id),
+                spaces_scope(),
+            )
+            .await?;
+        if !answer.is_success() {
+            return Err(Error::Session(session::Error::api(
+                answer.status,
+                "picture",
                 answer.body,
             )));
         }
@@ -321,15 +366,17 @@ pub fn invoke_body(invoke: &InvokeRequest) -> Value {
     }
     let rest = json!({
         "appId": invoke.app_id,
-        "messageType": CARD_MESSAGE_TYPE,
         "value": invoke.value,
         "imdisplayname": invoke.display_name,
         "userAadToken": TOKEN_PLACEHOLDER,
-        "serverMessageId": invoke.server_message_id,
         "conversation": {"id": invoke.conversation_id},
     });
     if let Value::Object(rest) = rest {
         body.extend(rest);
+    }
+    if let Some(server_message_id) = &invoke.server_message_id {
+        body.insert("messageType".to_owned(), json!(CARD_MESSAGE_TYPE));
+        body.insert("serverMessageId".to_owned(), json!(server_message_id));
     }
     if let Some(client_message_id) = &invoke.client_message_id {
         body.insert("clientMessageId".to_owned(), json!(client_message_id));
@@ -362,7 +409,7 @@ pub fn parse_invoke_response(body: &Value) -> InvokeResponse {
     }
 }
 
-fn parse_task(task: &Value) -> InvokeResponse {
+pub(crate) fn parse_task(task: &Value) -> InvokeResponse {
     let value = task.get("value");
     match task.get("type").and_then(Value::as_str) {
         Some("message") => InvokeResponse::Task(TaskResponse::Message(
@@ -529,6 +576,11 @@ pub fn bot_entitlement_id(body: &Value, bot_id: &str) -> Option<String> {
     })
 }
 
+/// The apps in an answer of the chat app list, none when it has another shape.
+pub fn apps_in_answer(body: &Value) -> Vec<ChatApp> {
+    parse_chat_apps(body).unwrap_or_default()
+}
+
 pub fn parse_chat_apps(body: &Value) -> Result<Vec<ChatApp>> {
     let definitions = body
         .pointer("/value/definitions")
@@ -614,11 +666,52 @@ fn parse_app(definition: &Value) -> Option<ChatApp> {
             .flatten()
             .filter_map(|domain| domain.as_str().map(str::to_owned))
             .collect(),
+        tabs: definition
+            .get("staticTabs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(parse_tab)
+            .collect(),
+        commands: app_commands(definition),
+    })
+}
+
+fn parse_tab(tab: &Value) -> Option<AppTab> {
+    Some(AppTab {
+        entity_id: tab.get("entityId")?.as_str()?.to_owned(),
+        content_url: tab.get("contentUrl")?.as_str()?.to_owned(),
+        scopes: tab
+            .get("scopes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|scope| scope.as_str().map(str::to_owned))
+            .collect(),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_app_names_its_own_pages() {
+        let definition = serde_json::json!({
+            "id": "app-1",
+            "name": "Reports",
+            "staticTabs": [
+                {"entityId": "home", "contentUrl": "https://app.example/?t={theme}", "scopes": ["Personal"]},
+                {"entityId": "about", "scopes": ["Personal"]},
+            ],
+        });
+        let app = super::parse_app(&definition).expect("an app");
+        let home = super::AppTab {
+            entity_id: "home".into(),
+            content_url: "https://app.example/?t={theme}".into(),
+            scopes: vec!["Personal".into()],
+        };
+        assert_eq!(app.tabs, [home], "a page without an address is left out");
+    }
+
     use super::ChatApp;
 
     #[test]
@@ -632,6 +725,8 @@ mod tests {
             accent_color: None,
             web_application_resource: Some(resource.into()),
             valid_domains: vec!["*.bot.example".into()],
+            tabs: Vec::new(),
+            commands: Vec::new(),
         };
         let page = "https://tasks.bot.example/dialog";
         for own in [
@@ -704,7 +799,7 @@ mod tests {
             name: Some("messageback".into()),
             value: json!({"type": "unwatch", "page": "p1"}),
             display_name: "Test User".into(),
-            server_message_id: "1700000000001".into(),
+            server_message_id: Some("1700000000001".into()),
             client_message_id: None,
             conversation_id: "19:chat@unq.gbl.spaces".into(),
         }
@@ -830,6 +925,8 @@ mod tests {
             accent_color: None,
             web_application_resource: None,
             valid_domains: domains.iter().map(|domain| (*domain).to_owned()).collect(),
+            tabs: Vec::new(),
+            commands: Vec::new(),
         }
     }
 

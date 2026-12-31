@@ -96,10 +96,12 @@ pub(super) struct DriveState {
     pub(super) video: VideoReceive,
     pub(super) software_audio: Option<SoftwareAudio>,
     pub(super) share_sound_wanted: bool,
+    pub(super) shown_share_paused: bool,
     pub(super) audio_disabled: bool,
     pub(super) remote_audio: Option<RtcAudioTrack>,
     pub(super) own_hand: Option<String>,
     pub(super) depacketizer: Depacketizer,
+    pub(super) together_messages: u32,
     pub(super) caption_flow: CaptionFlow,
     pub(super) caption_deadline: Option<Instant>,
     pub(super) recording_flow: CaptionFlow,
@@ -110,6 +112,8 @@ pub(super) struct DriveState {
     pub(super) recording_status: RecordingStatus,
     pub(super) capture_notice: crate::recording::CaptureNotice,
     pub(super) meeting_timer: crate::meeting_timer::MeetingTimerWatcher,
+    pub(super) interpretation: Interpretation,
+    pub(super) group_request: Option<GroupRequest>,
     pub(super) bot_pending: bool,
     pub(super) admit_notices: AdmitNotices,
     pub(super) consent: ConsentGate,
@@ -1230,10 +1234,12 @@ pub(super) async fn prepare(
         video,
         software_audio,
         share_sound_wanted,
+        shown_share_paused: false,
         audio_disabled,
         remote_audio,
         own_hand,
         depacketizer,
+        together_messages: 0,
         caption_flow,
         caption_deadline,
         recording_flow,
@@ -1244,6 +1250,8 @@ pub(super) async fn prepare(
         recording_status,
         capture_notice: Default::default(),
         meeting_timer,
+        interpretation: Interpretation::default(),
+        group_request: None,
         bot_pending,
         admit_notices: AdmitNotices::default(),
         consent,
@@ -1286,6 +1294,9 @@ pub(super) async fn prepare(
         echo_add_rx,
         echo_add_pending,
     });
+    if let Some(roster) = conversation.roster.as_ref() {
+        super::signaling_loop::follow_interpretation(&mut drive_state, control, roster);
+    }
     if let Some(meeting_state) = conversation.meeting_state.as_ref() {
         super::signaling_loop::apply_conversation_update(
             &mut drive_state,

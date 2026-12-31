@@ -1,3 +1,4 @@
+use app_ui_kit::spoken::read_text;
 use calling::{RecordingKind, SPOKEN_LANGUAGES};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::WindowExt as _;
@@ -61,6 +62,7 @@ pub fn language_select(
 }
 
 pub fn language_section(select: &Entity<LanguageSelect>) -> Div {
+    let title = tr("calls.record.spoken_language");
     v_flex()
         .gap(px(8.))
         .child(
@@ -68,9 +70,9 @@ pub fn language_section(select: &Entity<LanguageSelect>) -> Div {
                 .text_size(theme::text_small())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text_muted())
-                .child(tr("calls.record.spoken_language")),
+                .child(title.clone()),
         )
-        .child(Select::new(select).w_full())
+        .child(Select::new(select).accessibility_label(title).w_full())
 }
 
 /// Runs `picked` for every language the user picks while the select lives.
@@ -117,8 +119,10 @@ pub fn open_start_dialog(
                 start_picked(cx);
                 window.close_dialog(cx);
             });
+        let detail = tr("calls.record.spoken_language_detail");
         dialog
             .title(RecordAction::Start(kind).label())
+            .accessibility_description(detail.clone())
             .w(px(DIALOG_WIDTH))
             .on_ok(move |_, _, cx| {
                 on_enter(cx);
@@ -130,10 +134,9 @@ pub fn open_start_dialog(
                     .gap(px(12.))
                     .child(language_section(&select))
                     .child(
-                        div()
+                        read_text("spoken-language-detail", detail)
                             .text_size(theme::text_small())
-                            .text_color(theme::text_muted())
-                            .child(tr("calls.record.spoken_language_detail")),
+                            .text_color(theme::text_muted()),
                     ),
             )
             .footer(DialogFooter::new().child(cancel).child(start))

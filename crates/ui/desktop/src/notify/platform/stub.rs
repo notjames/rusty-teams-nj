@@ -9,7 +9,9 @@ use calling::ShareKind;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use super::TrayCommand;
-use super::{NativeHandle, ScreenRect, ShareGeometry, WorkArea};
+use super::{NativeHandle, ShareGeometry};
+#[cfg(not(target_os = "macos"))]
+use super::{ScreenRect, WorkArea};
 use crate::notify::badge::Badge;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use crate::notify::second_ringer::SecondRinger;
@@ -44,14 +46,17 @@ pub fn prepare_toast_window(_handle: NativeHandle) {}
 
 pub fn set_activatable(_handle: NativeHandle, _activatable: bool) {}
 
+#[cfg(not(target_os = "macos"))]
 pub fn work_area(_handle: NativeHandle) -> Option<WorkArea> {
     None
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn work_area_at(_x: i32, _y: i32) -> Option<WorkArea> {
     None
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn place(_handle: NativeHandle, _x: i32, _y: i32, _width: i32, _height: i32) {}
 
 #[cfg(target_os = "linux")]
@@ -82,11 +87,6 @@ pub fn show_window_inactive(handle: NativeHandle) {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn show_window_inactive(_handle: NativeHandle) {}
 
-#[cfg(target_os = "macos")]
-pub fn exclude_from_capture(handle: NativeHandle) {
-    super::macos_overlay::exclude_from_capture(handle);
-}
-
 #[cfg(not(target_os = "macos"))]
 pub fn exclude_from_capture(_handle: NativeHandle) {}
 
@@ -94,6 +94,9 @@ pub fn exclude_from_capture(_handle: NativeHandle) {}
 pub fn make_window_click_through(window: &Window) {
     super::x11_input::make_input_transparent(window);
 }
+
+#[cfg(target_os = "linux")]
+pub use super::x11_input::BorrowedKeyboard;
 
 #[cfg(target_os = "linux")]
 pub fn window_transparency_available(window: &Window) -> bool {
@@ -126,6 +129,7 @@ pub fn set_window_icon(_window: &Window, _png: &[u8]) {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn set_window_icon(_window: &Window, _png: &[u8]) {}
 
+#[cfg(not(target_os = "macos"))]
 pub fn window_minimized(_handle: NativeHandle) -> bool {
     false
 }
@@ -135,7 +139,7 @@ pub fn window_rect(handle: NativeHandle) -> Option<ScreenRect> {
     super::x11_input::window_rect(handle)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn window_rect(_handle: NativeHandle) -> Option<ScreenRect> {
     None
 }

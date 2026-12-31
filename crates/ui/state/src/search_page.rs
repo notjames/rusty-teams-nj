@@ -95,6 +95,9 @@ impl AppState {
         self.manage_team = None;
         self.join_teams = None;
         self.document = None;
+        self.organization = None;
+        self.all_teams = None;
+        self.contacts.open = false;
         self.search_page = Some(page);
         cx.emit(AppEvent::Sidebar);
         cx.notify();
@@ -104,6 +107,14 @@ impl AppState {
     pub fn set_search_person(&mut self, from: Option<(String, String)>, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.search_page {
             page.from = from;
+            cx.notify();
+        }
+    }
+
+    /// Other words for the open search. Its tab and filters stay.
+    pub fn set_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.search_page {
+            page.query = query;
             cx.notify();
         }
     }

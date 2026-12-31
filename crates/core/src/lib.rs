@@ -5,6 +5,7 @@ mod ams_video;
 mod announcement;
 mod announcement_post;
 mod app_bar_sync;
+mod app_commands;
 mod avatars;
 mod bot_notes;
 mod bot_partners;
@@ -37,6 +38,7 @@ mod default_reactions;
 mod download;
 mod draft;
 mod edited_media;
+mod email_details;
 mod emoticon_tags;
 mod emotion_sync;
 mod engine;
@@ -70,6 +72,7 @@ mod message_actions;
 mod message_link;
 mod message_window;
 pub mod native;
+mod next_available;
 mod notes_chat;
 mod people;
 mod personal_mentions;
@@ -81,9 +84,11 @@ mod rc_sync;
 mod receipts;
 mod recording_rights;
 mod remote;
+mod reply_limit;
 pub mod roster_event;
 mod scheduled;
 mod search;
+mod send_suggestion;
 mod server_search;
 mod shared_sync;
 mod sidebar_sync;
@@ -93,11 +98,13 @@ mod stored;
 mod table;
 mod team_admin;
 mod team_tags;
+mod teams_about;
 mod teams_quote;
 mod time_zone;
 mod translate_sync;
 mod translation;
 mod user_writes;
+mod video_clips;
 mod voice_notes;
 mod workflows;
 mod youtube;
@@ -112,11 +119,13 @@ pub use adaptive_card::{
     InvokePayload, SubmitAction, TextColor, TextSize, ToggleTarget, VerticalAlignment,
     card_content_text, split_overflow, task_value,
 };
+pub use ams_video::video_thumbnail_url;
 pub use announcement::{
     ANNOUNCEMENT_APP_ID, ANNOUNCEMENT_BANNER_TYPE, AnnouncementBanner, BannerBackground,
     TeamsBannerImage, teams_theme,
 };
 pub use app_bar_sync::{META_RAIL_ORDER, merge_rail_order};
+pub use app_commands::{CommandOrigin, CommandStep, apps_with_commands};
 pub use avatars::{
     Avatar, GroupPicture, MAX_GROUP_PICTURE_BYTES, avatar_cutoff, chat_picture_key,
     prepare_group_picture, team_avatar_key,
@@ -158,36 +167,53 @@ pub use card_width::{TargetWidth, WidthClass};
 pub use chat_send::{image_file_name, with_ams_images};
 pub use chat_settings_sync::{store_chat_settings, stored_chat_settings};
 pub use chatsvc::DeletedChannel;
+pub use chatsvc::ams::ClipUpload;
+pub use chatsvc::cards::apps_in_answer;
 pub use chatsvc::compose_copilot::{Adjustment as ComposeAdjustment, ComposeAction};
-pub use chatsvc::entity_tab_link;
-pub use chatsvc::pins::{TagChange, TagMember, TagOutcome, TagPolicy, TeamTag, TeamTags};
+pub use chatsvc::message_extensions::{
+    AppCommand, CommandKind, CommandParameter, CommandPlace, ExtensionAnswer, ExtensionCard,
+    PAGE_SIZE, parse_answer as dialog_answer,
+};
+pub use chatsvc::pins::{
+    TagChange, TagMember, TagOutcome, TagPolicy, TeamTag, TeamTagSettings, TeamTags,
+};
 pub use chatsvc::substrate_search;
 pub use chatsvc::{
     ActivityAlert, ChatAccountSettings, ChatNotificationMode, ChatSettingChange,
     ChatSettingsDocument, DesktopNotifications, EnterKeyBehavior, MeetingChatNotifications,
-    MessageDensity, NotificationAccountSettings, NotificationPreset, UpArrowBehavior,
+    MessageDensity, MissedActivityEmails, NotificationAccountSettings, NotificationPreset,
+    UpArrowBehavior,
 };
 pub use chatsvc::{ActivityHorizons, ActivityItem, ActivitySnapshot};
 pub use chatsvc::{
-    CallDirection, CallLogEntry, CallOutcome, ChatApp, ComposeDraft, DraftList, ForcedAvailability,
-    ForcedKind, ForwardResult, Gif, MessageReminder, PinnedMessage, PostFollowState,
-    PresenceStatus, ReminderChange, SavedMessage, ScheduledDraft, StatusNote, WindowDirection,
-    WorkLocation, WorkLocationKind, WorkLocationSource,
+    AppTab, CallDirection, CallLogEntry, CallOutcome, ChatApp, ComposeDraft, DraftList,
+    ForcedAvailability, ForcedKind, ForwardResult, Gif, MessageReminder, PinnedMessage,
+    PostFollowState, PresenceStatus, ReminderChange, SavedMessage, ScheduledDraft, StatusMention,
+    StatusNote, WindowDirection, WorkLocation, WorkLocationKind, WorkLocationSource, note_parts,
 };
 pub use chatsvc::{
-    ChannelPrivacy, ChatSection, ChatSectionSettings, CreateTeamOutcome, JoinRefusal, JoinableTeam,
-    JoinedByCode, LeaveTeamOutcome, RecordingPolicy, SafeLinksPolicy, StorylinePolicy, TeamChange,
-    TeamCreation, TeamMemberChange, TeamMemberOutcome, TeamPrivacy, link_needs_check,
+    ChannelArchiving, ChannelEmail, ChannelEmailAnswer, ChannelEmailProblem, ChannelEmailSenders,
+    ChannelPrivacy, ChannelShare, ChatSection, ChatSectionSettings, CreateTeamOutcome, JoinRefusal,
+    JoinableTeam, JoinedByCode, LeaveTeamOutcome, MessagingPolicy, RecordingPolicy,
+    SafeLinksPolicy, ShareProblem, ShareRefusal, StorylinePolicy, TeamChange, TeamCreation,
+    TeamMemberChange, TeamMemberOutcome, TeamPrivacy, link_needs_check,
 };
 pub use chatsvc::{
     DialogLength, MANAGE_WORKFLOWS_URL, WORKFLOWS_APPS, WorkflowPlace, WorkflowTemplate,
     WorkflowTemplates, workflow_web_link,
 };
-pub use chatsvc::{GiphyRating, JoinCodeRequest, TeamPermission, TeamSettingChange, TeamSettings};
+pub use chatsvc::{
+    GiphyRating, JoinCodeRequest, TeamAbout, TeamPermission, TeamRole, TeamSettingChange,
+    TeamSettings,
+};
 pub use chatsvc::{
     Language, LanguageSettings, MessageLanguage, Translation, TranslationBehavior,
     TranslationStatus, TranslationTrigger, authoring_patch, behavior_patch, language_code,
     parse_language_settings, target_patch,
+};
+pub use chatsvc::{
+    NewTab, TabTarget, entity_tab_link, entity_tab_link_with_sub_entity, file_site_url,
+    file_tab_viewer,
 };
 pub use code_detect::detect_code_language;
 pub use code_languages::{CODE_LANGUAGES, CodeLanguage, PLAIN_LANGUAGE, code_language};
@@ -209,6 +235,7 @@ pub use draft::{
     PastedHtml, RULE_MARK, SizeStep, TypingStyle, changed_span, has_markdown, link_url, map_offset,
     reverse_edits,
 };
+pub use email_details::{EMAIL_DETAILS_TYPE, EmailDetails};
 pub use emoticon_tags::{EmoticonTag, emoticon_tags};
 pub use engine::{Delta, Me, SidebarSummary, SyncConfig, SyncEngine, cached_user_id};
 pub use error::{Error, Result};
@@ -226,8 +253,8 @@ pub use graph::{
     CloudFile, DriveEntry, DriveFolder, DriveItemVersion, FileReference, FolderDownloadError,
     FolderDownloadOperation, FolderPublicationGuard, HostedImage, KeptAttachment,
     LibraryFolderManifest, LibraryManifestError, LibraryManifestItem, LibraryManifestKind,
-    LinkAccess, MentionTarget, MessageExtras, QuickSite, Recipient, ShareLinkScope, ShareLinkType,
-    ShareRole, SharedFile, UploadedFile,
+    LinkAccess, MailboxWorkingHours, MentionTarget, MessageExtras, OutgoingCard, PersonCalendar,
+    QuickSite, Recipient, ShareLinkScope, ShareLinkType, ShareRole, SharedFile, UploadedFile,
 };
 pub use images::{IMAGE_CACHE_MAX_BYTES, StoredImage, data_url_image, is_account_image_url};
 pub use join_requests::JoinCandidate;
@@ -256,6 +283,7 @@ pub use message_link::{
     parse_message_link, parse_place_link, team_link,
 };
 pub use message_window::{JumpPlan, WINDOW_PAGE_SIZE, WindowPage, jump_plan, without_islands};
+pub use next_available::next_available;
 pub use notes_chat::{is_notes_chat, notes_chat_title};
 pub use people::{MentionCandidate, PersonCandidate, PersonSource};
 pub use personal_mentions::{personal_mentions, stored_mention_candidates};
@@ -273,7 +301,9 @@ pub use preview::{
 pub use profile::{OrgPerson, PersonProfile};
 pub use receipts::{ReceiptReader, ReceiptState};
 pub use remote::{ChatsPage, DeltaPage, Remote, RemotePage};
+pub use reply_limit::{REPLY_LIMIT_TYPE, replies_are_limited};
 pub use scheduled::{NOTES_CHAT_ID, ScheduledExtras, scheduled_pictures};
+pub use send_suggestion::{SendSuggestion, SendSuggestionAnswer};
 pub use server_search::needs_email_lookup;
 pub use session::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
@@ -307,12 +337,14 @@ pub use table::{
 pub use team_admin::{
     MAX_CHANNEL_DESCRIPTION_LENGTH, MAX_CHANNEL_NAME_LENGTH, MAX_TEAM_NAME_LENGTH,
 };
+pub use teams_about::{TeamsAbout, save_teams_about, teams_about};
 pub use teams_quote::chatsvc_kept_html;
 pub use time_zone::{local_time, utc_from_zone};
 pub use translation::{
     FALLBACK_TARGET, LanguageStamp, confident_language, default_target, language_name, min_chars,
     offered_language,
 };
+pub use video_clips::{UploadedClip, clip_html};
 pub use voice_notes::{
     VOICE_FILE_NAME, VoiceNote, VoicePost, card_id as voice_card_id, voice_notes,
 };

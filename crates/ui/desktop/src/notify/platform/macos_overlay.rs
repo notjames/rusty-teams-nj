@@ -183,6 +183,7 @@ pub fn share_geometry(kind: ShareKind, id: u64) -> Option<ShareGeometry> {
     let target = match kind {
         ShareKind::Screen => cg_rect_to_screen_rect(unsafe { CGDisplayBounds(cg_id) })?,
         ShareKind::Window => cg_window_rect(cg_id)?,
+        ShareKind::Camera => return None,
     };
     Some(ShareGeometry {
         target,

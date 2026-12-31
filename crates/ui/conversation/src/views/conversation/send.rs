@@ -1,13 +1,16 @@
 use super::*;
 
-use super::super::composer::{EditPreview, MAX_REPLIES, Outgoing, ReplyPreview};
+use super::super::chat_pop_out;
+use super::super::composer::{EditPreview, KeptAttachments, MAX_REPLIES, Outgoing, ReplyPreview};
 use crate::app_state::Selection;
 use crate::notice::short_error;
 use crate::outbox::{
     Delivered, client_message_id, deliver, deliver_again, deliver_personal, new_outbox_id,
     outbox_record, outgoing_of, refresh_personal_conversation,
 };
+use crate::outgoing::OutgoingImage;
 use crate::pending_rows::pending_row;
+use crate::remote_image::RemoteImage;
 use crate::rows::{Delivery, Row, message_draft_with_mentions, reply_excerpt};
 use crate::runtime;
 use crate::sidebar_model::ChannelKind;
@@ -165,6 +168,9 @@ impl ConversationView {
         }
     }
     pub(super) fn read_kept_unread(&self, cx: &mut Context<Self>) {
+        if self.recap_only {
+            return;
+        }
         if let Some(chat_id) = self.conversation_id() {
             self.app
                 .update(cx, |state, cx| state.read_kept_unread(&chat_id, cx));
@@ -765,7 +771,7 @@ impl ConversationView {
             return;
         }
         if mode.demo {
-            self.send_demo_new_chat(&outgoing, &recipients, topic.as_deref(), cx);
+            self.send_demo_new_chat(&outgoing, &recipients, topic.as_deref(), window, cx);
             return;
         }
         let Some(engine) = engine else {
@@ -895,8 +901,8 @@ impl ConversationView {
                     state.give_edit_access(chat_id.clone(), to_edit, cx);
                 }
             });
-            this.update_in(cx, |this, _, cx| {
-                this.finish_new_chat(&key, recipients_for_finish, unsent, result, cx)
+            this.update_in(cx, |this, window, cx| {
+                this.finish_new_chat(&key, recipients_for_finish, unsent, result, window, cx)
             })
             .ok();
         })
@@ -917,6 +923,7 @@ impl ConversationView {
         user_ids: Vec<String>,
         unsent: UnsentNewChat,
         result: Result<NewChatResult, tokio::sync::oneshot::error::RecvError>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let outcome = result.unwrap_or(NewChatResult::Failed {
@@ -954,22 +961,19 @@ impl ConversationView {
                     });
                 }
                 self.draft_created = Some((user_ids, chat_id.clone()));
-                self.app.update(cx, |state, cx| {
-                    state.clear_new_chat_draft_state(cx);
-                    state.reload_sidebar(cx);
-                    state.select(Selection::Chat(chat_id), cx);
-                });
+                if !self.pinned {
+                    self.app.update(cx, |state, cx| {
+                        state.clear_new_chat_draft_state(cx);
+                    });
+                }
+                self.show_started_chat(chat_id, window, cx);
             }
             NewChatResult::Failed {
                 created: Some(chat_id),
                 error,
             } => {
                 log::warn!("chat: first message not sent: {error}");
-                self.clear_pending();
-                self.app.update(cx, |state, cx| {
-                    state.reload_sidebar(cx);
-                    state.select(Selection::Chat(chat_id), cx);
-                });
+                self.show_failed_first_message(chat_id, window, cx);
             }
             NewChatResult::Failed {
                 created: None,
@@ -984,11 +988,60 @@ impl ConversationView {
             }
         }
     }
+
+    /// Goes from the new chat to the chat it became. A window of its own does that alone: the main
+    /// one stays where it is.
+    pub(super) fn show_started_chat(
+        &mut self,
+        chat_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chat = Selection::Chat(chat_id.clone());
+        self.app.update(cx, |state, cx| {
+            state.reload_sidebar(cx);
+            if !self.pinned {
+                state.select(chat.clone(), cx);
+            }
+        });
+        if self.pinned {
+            self.carry_typed_into(chat_id, cx);
+            self.end_draft(window, cx);
+            self.open(chat.clone(), window, cx);
+            // The text came along unsaved, and closing the window only saves what was typed since.
+            self.composer
+                .update(cx, |composer, cx| composer.store_all_text(cx));
+            chat_pop_out::new_chat_became(&self.app, &chat, window, cx);
+        }
+    }
+
+    /// What was typed since the first message was sent goes along into its chat.
+    pub(super) fn carry_typed_into(&self, chat_id: String, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            if composer.has_live_content(cx) {
+                composer.carry_images_into(chat_id);
+            }
+        });
+    }
+
+    /// The chat exists, and shows the message that didn't go out.
+    pub(super) fn show_failed_first_message(
+        &mut self,
+        chat_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_pending();
+        self.show_started_chat(chat_id, window, cx);
+        self.say_after_opening(crate::i18n::tr("message_row.send_failed"), cx);
+    }
+
     pub(super) fn send_demo_new_chat(
         &mut self,
         outgoing: &Outgoing,
         recipients: &[super::super::new_chat::Pick],
         topic: Option<&str>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (store, chats) = {
@@ -1017,10 +1070,7 @@ impl ConversationView {
         };
         let _ = store.upsert_chats(std::slice::from_ref(&chat));
         let _ = store.upsert_messages(std::slice::from_ref(&message));
-        self.app.update(cx, |state, cx| {
-            state.reload_sidebar(cx);
-            state.select(Selection::Chat(chat.id.clone()), cx);
-        });
+        self.show_started_chat(chat.id, window, cx);
     }
     pub(super) fn begin_edit(
         &mut self,
@@ -1049,28 +1099,40 @@ impl ConversationView {
             Some(Selection::Chat(_))
         );
         let post = !in_chat && self.in_feed() && record.reply_to_id.is_none();
+        let preserved = teams_core::edit_preserved(&record);
+        let pictures = preserved.pictures();
+        let urls: Vec<String> = (pictures.iter())
+            .map(|(picture, _)| picture.url.clone())
+            .collect();
+        let spans: Vec<_> = teams_core::message_spans(&record)
+            .into_iter()
+            .filter(|span| !matches!(span, teams_core::Span::Quote { .. }))
+            .collect();
+        let (draft, mut mentions, placed) =
+            teams_core::Draft::from_sent_spans(&spans, &teams_core::mentions(&record), &urls);
+        let images = (placed.iter())
+            .filter_map(|url| pictures.iter().find(|(picture, _)| picture.url == *url))
+            .map(|(picture, html)| {
+                OutgoingImage::Remote(RemoteImage::sent(picture.clone(), html.clone()))
+            })
+            .collect();
         let edit = EditPreview {
             message_id: record.message_id.clone(),
             excerpt: reply_excerpt(&record),
             scheduled: None,
             post,
+            kept: KeptAttachments {
+                placed,
+                files: !preserved.files.is_empty(),
+            },
         };
         let in_side_thread = self.side_thread.root.as_deref().is_some_and(|root_id| {
             record.message_id == root_id || record.reply_to_id.as_deref() == Some(root_id)
         });
-        let (draft, mut mentions) = if in_chat || in_side_thread {
+        let (draft, mut mentions) = if in_side_thread && !in_chat {
             message_draft_with_mentions(&record)
-        } else if record.reply_to_id.is_some() {
-            teams_core::Draft::from_spans_with_mentions(
-                &teams_core::message_spans(&record),
-                &teams_core::mentions(&record),
-            )
         } else {
-            let spans: Vec<_> = teams_core::message_spans(&record)
-                .into_iter()
-                .filter(|span| !matches!(span, teams_core::Span::Quote { .. }))
-                .collect();
-            teams_core::Draft::from_spans_with_mentions(&spans, &teams_core::mentions(&record))
+            (draft, mentions)
         };
         if in_chat {
             // A chat edit keeps its people, contacts and bots; an Everyone mention stays text as before.
@@ -1093,11 +1155,13 @@ impl ConversationView {
             mentions,
             replies: Vec::new(),
             edit: Some(edit),
-            images: Vec::new(),
+            images,
             files: Vec::new(),
             link_preview: None,
             importance: record.importance,
             share_in_main: false,
+            limit_replies: false,
+            cards: Vec::new(),
         };
         if in_side_thread {
             let composer = self.ensure_side_thread_composer(window, cx);
@@ -1136,12 +1200,15 @@ impl ConversationView {
                 excerpt: reply_excerpt(&record),
                 scheduled: None,
                 post,
+                kept: KeptAttachments::default(),
             }),
             images: Vec::new(),
             files: Vec::new(),
             link_preview: None,
             importance: Default::default(),
             share_in_main: false,
+            limit_replies: false,
+            cards: Vec::new(),
         })
     }
 
@@ -1213,10 +1280,11 @@ impl ConversationView {
             return;
         }
         let original = self.own_record(&edit.message_id, cx);
-        let preserved = original
+        let mut preserved = original
             .as_ref()
             .map(teams_core::edit_preserved)
             .unwrap_or_default();
+        preserved.remove_pictures(&edit.kept.placed);
         let mut added = outgoing.extras();
         added.importance = (original.as_ref())
             .filter(|record| proposal_id.is_none() && record.importance != outgoing.importance)

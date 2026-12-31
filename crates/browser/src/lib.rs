@@ -16,6 +16,7 @@ mod launch;
 mod pipe;
 mod pipe_transport;
 mod process;
+mod saved_sign_in;
 mod saved_tabs;
 mod sign_in_choice;
 mod sign_in_ready;
@@ -40,11 +41,13 @@ pub use launch::{
 pub use pipe::PipeConnection;
 pub use pipe_transport::PipeTransport;
 pub use process::stop_browsers_holding;
+pub use saved_sign_in::saved_without_keyring;
 pub use session::PersonalSignIn;
 pub use sign_in_choice::{
     BrowserPathError, InstalledBrowser, MAX_USER_AGENT_LEN, SignInBrowser, UserAgentError,
     automatic_browser, browser_display_name, installed_browsers, load_user_agent,
-    resolve_browser_path, save_user_agent, seed_choice_from_upstream, validate_user_agent,
+    resolve_browser_path, save_user_agent, seed_choice_from_upstream, signs_in_inside_the_app,
+    validate_user_agent,
 };
 pub use targets::{APPS, App, LoginState, Mode, PERSONAL_APPS, Tab};
 pub use watchdog::{BrowserEvent, Watchdog, WatchdogConfig};

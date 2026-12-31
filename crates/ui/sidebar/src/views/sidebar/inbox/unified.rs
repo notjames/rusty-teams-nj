@@ -3807,7 +3807,10 @@ fn channel_menu_icon(item: ChannelMenuItem) -> IconName {
         ChannelMenuItem::Hide => IconName::EyeOff,
         ChannelMenuItem::EditChannel => IconName::Pencil,
         ChannelMenuItem::ManageChannel => IconName::Settings,
-        ChannelMenuItem::CopyLink => IconName::Link,
+        ChannelMenuItem::CopyLinkAndEmail | ChannelMenuItem::CopyLink => IconName::Link,
+        ChannelMenuItem::ShareChannel => IconName::Share,
+        ChannelMenuItem::ArchiveChannel => IconName::Archive,
+        ChannelMenuItem::RestoreChannel => IconName::ArchiveRestore,
         ChannelMenuItem::DeleteChannel => IconName::Trash,
         ChannelMenuItem::PopOut => IconName::ExternalLink,
         ChannelMenuItem::Workflows => IconName::Zap,
@@ -3922,6 +3925,7 @@ mod tests {
             writing: None,
             marked_unread: false,
             mark_changed_at: None,
+            meeting_answer: None,
         }
     }
 

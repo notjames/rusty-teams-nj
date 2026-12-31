@@ -1,4 +1,4 @@
-use app_ui_kit::spoken::{SpokenControl as _, joined};
+use app_ui_kit::spoken::{SpokenControl as _, joined, read_news};
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::component::time_field::{TimeField, TimeFieldState};
 use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
@@ -74,13 +74,19 @@ fn menu_row(id: ElementId, name: String, highlighted: bool) -> Stateful<Div> {
         .hover(|row| row.bg(theme::popup_hover()))
 }
 
-/// The text, the quotes and the files, to tell whether the user changed something meanwhile.
+/// The text, the quotes with the app cards, and the files, to tell whether the user changed
+/// something meanwhile.
 pub(super) type ScheduledContent = (String, Vec<String>, Vec<String>);
 
 pub(super) fn scheduled_content(outgoing: &crate::outgoing::Outgoing) -> ScheduledContent {
     let quoted = (outgoing.replies.iter()).map(|reply| reply.message_id.clone());
     let files = (outgoing.files.iter()).map(|file| file.reference.attachment_id.clone());
-    (outgoing.html(), quoted.collect(), files.collect())
+    let cards = outgoing.cards.iter().map(|card| card.id.clone());
+    (
+        outgoing.html(),
+        quoted.chain(cards).collect(),
+        files.collect(),
+    )
 }
 
 impl Composer {
@@ -231,7 +237,12 @@ impl Composer {
         }
     }
 
-    fn schedule_at(&mut self, at: DateTime<Local>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn schedule_at(
+        &mut self,
+        at: DateTime<Local>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.scheduling.is_some() || self.schedule_blocker(cx).is_some() {
             return;
         }
@@ -239,7 +250,11 @@ impl Composer {
             cx.notify();
             return;
         }
+        let suggested = self.suggested_send_time(cx).filter(|time| *time != at);
+        self.put_suggestion_away(suggested, cx);
         self.importance = store::MessageImportance::Normal;
+        // As in Teams, a time takes back "thread and channel".
+        self.share_in_main = false;
         let outgoing = self.compose(cx);
         self.scheduling = Some(scheduled_content(&outgoing));
         self.scheduled_files = self.tray.hand_over_files();
@@ -306,6 +321,7 @@ impl Composer {
         self.tray.clear();
         self.clear_stored_draft(cx);
         self.replies.clear();
+        self.app_cards.clear();
         self.reset_delivery();
         self.close_popup();
         if self.preserve_stored_draft.is_some() {
@@ -330,10 +346,7 @@ impl Composer {
         Some(
             v_flex()
                 .id("schedule-popover")
-                .absolute()
-                .bottom(relative(1.))
-                .right_0()
-                .mb(px(6.))
+                .map(|menu| self.beside_the_box(menu))
                 .w(px(match popover.stage {
                     Stage::Menu => MENU_WIDTH,
                     Stage::Picker => PICKER_WIDTH,
@@ -478,7 +491,10 @@ impl Composer {
                                 }
                                 cx.stop_propagation();
                             }))
-                            .child(TimeField::new(&custom.time_field)),
+                            .child(
+                                TimeField::new(&custom.time_field)
+                                    .accessibility_label(tr("calls.meeting.time")),
+                            ),
                     )
                     .child(div().flex_1())
                     .child(
@@ -505,10 +521,9 @@ impl Composer {
                     ),
             )
             .children(choice.err().map(|message| {
-                div()
+                read_news("schedule-problem", message)
                     .text_size(theme::text_small())
                     .text_color(theme::red_soft())
-                    .child(message)
             }))
     }
 }

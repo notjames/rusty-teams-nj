@@ -9,12 +9,15 @@ use std::sync::{
 use std::time::Instant;
 
 use crate::office_files::OfficeFile;
+use app_ui_kit::copied::CopyButton;
+use app_ui_kit::spoken::{read_news, read_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -32,7 +35,7 @@ use teams_core::{
 use super::transfer_picker::{TransferKind, open_transfer_picker};
 use super::{ConversationView, MessageScroll};
 use crate::active_locale::localized_input;
-use crate::app_state::Selection;
+use crate::app_state::{AppState, Selection};
 use crate::backend::Engine;
 use crate::channel_files::{
     Crumb, DownloadSource, INITIAL_SHARED_CACHE_LIMIT, LibraryPath, LibrarySort,
@@ -50,15 +53,21 @@ use crate::sidebar_model::ChannelKind;
 use crate::theme;
 use crate::views::attachment_tray::{display_name, read_attachment};
 use crate::views::channel_tabs::{
-    ChannelPane, FOLDED_TABS_WIDTH, TabAction, TabBarActions, fallback_tab_link, render_tab_bar,
-    tab_action,
+    ADD_TAB_WIDTH, ChannelPane, FOLDED_TABS_WIDTH, TabAction, TabBarActions, TabChanges,
+    fallback_tab_link, render_tab_bar, tab_action,
+};
+use crate::views::chat_pop_out;
+use crate::views::chat_tab_dialog::{
+    confirm_remove_tab, open_add_tab_dialog, open_rename_tab_dialog,
 };
 use crate::views::shared_tab::{
     AccessActions, AccessOverviewView, AccessTab, LibraryView, Listing, MessageItemAction,
     MessageList, MessagesView, SharedCommand, SharedRun, SharedScope, access_unique_change_role,
     render_access_overview, render_library, render_messages,
 };
+use crate::views::widgets::menu_icon;
 
+const COPY_SHARE_LINK: &str = "share-copy-created-link";
 const LIBRARY_KEY: &str = "library";
 const NEW_FOLDER_PLACEHOLDER: &str = "conversation.shared.folder_name";
 const MAX_SELECTED_ARCHIVE_ROOTS: usize = 50;
@@ -312,6 +321,10 @@ struct MessageCache {
     more: bool,
     failed: bool,
     pending: Option<Arc<()>>,
+    /// The limit of the window that is shown.
+    read_limit: usize,
+    /// The pending read is for the window that is already shown.
+    rereading: bool,
     dirty: bool,
     expanded_items: Option<Rc<Vec<SharedItem>>>,
     failed_limit: Option<usize>,
@@ -330,6 +343,8 @@ impl Default for MessageCache {
             more: false,
             failed: false,
             pending: None,
+            read_limit: 0,
+            rereading: false,
             dirty: false,
             expanded_items: None,
             failed_limit: None,
@@ -350,7 +365,21 @@ impl MessageCache {
 
     fn invalidate_pending(&mut self) {
         self.pending = None;
+        self.rereading = false;
         self.dirty = false;
+    }
+
+    fn loading_more(&self) -> bool {
+        self.pending.is_some() && !self.rereading
+    }
+
+    /// A larger read takes the place of a read of the window that is shown. If it fails, the
+    /// window is still read again.
+    fn drop_reread(&mut self) {
+        if self.rereading {
+            self.invalidate_pending();
+            self.dirty = true;
+        }
     }
 
     /// A failed extension must not freeze the window that is already visible.
@@ -360,7 +389,11 @@ impl MessageCache {
     }
 
     fn expandable(&self) -> bool {
-        self.more && self.limit < MAX_SHARED_CACHE_LIMIT && self.pending.is_none() && !self.failed
+        self.can_grow() && self.pending.is_none()
+    }
+
+    fn can_grow(&self) -> bool {
+        self.more && self.limit < MAX_SHARED_CACHE_LIMIT && !self.failed
     }
 
     /// Messages past the limit would be loaded and never shown.
@@ -641,6 +674,7 @@ impl SharedState {
             .failed_extension()
             .filter(|&limit| limit > window.scan_limit);
         self.message_cache.limit = window.scan_limit;
+        self.message_cache.read_limit = window.scan_limit;
         self.message_cache.scanned = window.scanned_messages;
         self.message_cache.more = window.has_more_cached;
         self.message_cache.failed = failed_extension.is_some();
@@ -1061,11 +1095,15 @@ impl ConversationView {
 
     /// What the tabs of a chat or channel may take, also keeping the title its room.
     pub(super) fn room_for_tabs(&self, window: &Window, cx: &App) -> f32 {
+        let add_width = match self.tabs_to_change(cx) {
+            Some(_) => ADD_TAB_WIDTH,
+            None => 0.,
+        };
         self.header_fit
             .folded_tabs(if self.channel_tabs.is_empty() {
-                0.
+                add_width
             } else {
-                FOLDED_TABS_WIDTH
+                add_width + FOLDED_TABS_WIDTH
             });
         if self.tabs_below_title(window, cx) {
             self.header_width(window, cx) - 2. * super::HEADER_PADDING
@@ -1084,6 +1122,33 @@ impl ConversationView {
                 tab_view
                     .update(cx, |this, cx| this.open_channel_tab(index, cx))
                     .ok();
+            }),
+            changes: self
+                .tabs_to_change(cx)
+                .map(|conversation_id| self.tab_changes(conversation_id)),
+        }
+    }
+
+    /// The open chat or channel, when the user can change its tabs.
+    pub(super) fn tabs_to_change(&self, cx: &App) -> Option<String> {
+        let selection = &self.current.as_ref()?.selection;
+        let allowed = self.app.read(cx).can_change_tabs(selection);
+        allowed.then(|| selection.conversation_id().to_owned())
+    }
+
+    fn tab_changes(&self, conversation_id: String) -> TabChanges {
+        let (app, id) = (self.app.clone(), conversation_id.clone());
+        let tabs = self.channel_tabs.clone();
+        let menu_app = self.app.clone();
+        TabChanges {
+            add: Rc::new(move |window, cx| {
+                open_add_tab_dialog(app.clone(), id.clone(), "", window, cx)
+            }),
+            menu: Rc::new(move |popup, index, _, _| match tabs.get(index) {
+                Some(tab) if !is_storyline(tab) => {
+                    tab_menu(popup, &menu_app, &conversation_id, tab)
+                }
+                _ => popup,
             }),
         }
     }
@@ -1119,11 +1184,13 @@ impl ConversationView {
         let Some(tab) = self.channel_tabs.get(index).cloned() else {
             return;
         };
-        if tab
-            .definition_id
-            .eq_ignore_ascii_case(state::storyline::STORYLINE_APP_ID)
-        {
+        if is_storyline(&tab) {
             self.open_storyline_in_browser(cx);
+            return;
+        }
+        if let Some(url) = &tab.open_url
+            && open_preferred_in_app(url, &tab.name, cx)
+        {
             return;
         }
         let resolved = self.tab_links.get(&tab.tab_id).map(String::as_str);
@@ -1317,6 +1384,7 @@ impl ConversationView {
         let store = self.app.read(cx).store.clone();
         let marker = Arc::new(());
         self.shared.message_cache.pending = Some(marker.clone());
+        self.shared.message_cache.rereading = limit == self.shared.message_cache.read_limit;
         // Preserve the explicit retry target while refreshing the successful
         // window. A retry of that target, or a new context, clears it instead.
         if self
@@ -1430,6 +1498,15 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) {
         if !self.current_message_cache(cx) {
+            return;
+        }
+        if self.new_messages.read_aloud {
+            scroll_all_rows(
+                &self.shared.message_list.spoken_scroll,
+                scroll,
+                page_overlap,
+            );
+            cx.notify();
             return;
         }
         let list = self.shared.message_list.scroll();
@@ -1666,6 +1743,10 @@ impl ConversationView {
             }
             SharedScope::Messages => {
                 let current = self.current_message_cache(cx);
+                let read_aloud = self.new_messages.read_aloud;
+                let cache = &self.shared.message_cache;
+                // A reader hears of loading only when it brings more, not at each new message.
+                let cache_loading = cache.loading_more() || (cache.rereading && !read_aloud);
                 let conversation = self.conversation_id().unwrap_or_default();
                 let app = self.app.clone();
                 render_messages(
@@ -1676,6 +1757,7 @@ impl ConversationView {
                             Rc::new(Vec::new())
                         },
                         generation: self.shared.message_generation,
+                        read_aloud,
                         filter: self.shared.filter,
                         query: &self.shared.query,
                         search: self.shared.search.as_ref().map(|(input, _)| input),
@@ -1691,19 +1773,19 @@ impl ConversationView {
                         }),
                         has_library: !self.in_chat(),
                         can_upload: self.can_upload_to_chat(cx),
+                        can_add_tab: self.tabs_to_change(cx).is_some(),
                         uploading: self.chat_upload_running,
                         list: &self.shared.message_list,
-                        cache_can_expand: current && self.shared.message_cache.expandable(),
-                        cache_loading: current && self.shared.message_cache.pending.is_some(),
-                        cache_failed: current
-                            && self.shared.message_cache.failed
-                            && self.shared.message_cache.pending.is_none(),
+                        cache_can_expand: current && cache.can_grow() && !cache_loading,
+                        cache_loading: current && cache_loading,
+                        cache_failed: current && cache.failed && !cache_loading,
                         server_can_load_older: self.can_load_older_shared_history(cx),
                         server_loading: current
                             && self.shared.message_cache.server_history_loading.is_some(),
                         server_failed: current && self.shared.message_cache.server_history_failed,
                     },
                     &run,
+                    cx,
                 )
             }
         }
@@ -1786,8 +1868,10 @@ impl ConversationView {
             SharedCommand::ExpandMessageCache(generation) => {
                 if self.current_message_cache(cx)
                     && generation == self.shared.message_generation
-                    && self.shared.message_cache.expandable()
+                    && self.shared.message_cache.can_grow()
+                    && !self.shared.message_cache.loading_more()
                 {
+                    self.shared.message_cache.drop_reread();
                     let limit = (self.shared.message_cache.limit + SHARED_CACHE_STEP)
                         .min(MAX_SHARED_CACHE_LIMIT);
                     self.read_expanded_shared_cache(limit, cx);
@@ -1796,9 +1880,10 @@ impl ConversationView {
             SharedCommand::RetryMessageCache(generation) => {
                 if self.current_message_cache(cx)
                     && generation == self.shared.message_generation
-                    && self.shared.message_cache.pending.is_none()
+                    && !self.shared.message_cache.loading_more()
                     && self.shared.message_cache.failed
                 {
+                    self.shared.message_cache.drop_reread();
                     let failed = self
                         .shared
                         .message_cache
@@ -2113,6 +2198,18 @@ impl ConversationView {
                     });
                 }
             }
+            MessageItemAction::AddTab => match item.content {
+                SharedContent::File(card) => self.app.update(cx, |state, cx| {
+                    state.add_file_tab(conversation_id, &item.message_id, &card, cx)
+                }),
+                SharedContent::Link(url) => open_add_tab_dialog(
+                    self.app.clone(),
+                    conversation_id.to_owned(),
+                    &url,
+                    window,
+                    cx,
+                ),
+            },
             MessageItemAction::Open => match item.content {
                 SharedContent::File(card) => {
                     if !open_preferred_in_app(&card.open_url, &card.name, cx)
@@ -2145,6 +2242,13 @@ impl ConversationView {
                         cx,
                     );
                 }
+            }
+            MessageItemAction::JumpToPost if self.recap_only => {
+                let chat = Selection::Chat(conversation_id.to_owned());
+                let message_id = item.message_id.clone();
+                self.app
+                    .update(cx, |state, cx| state.jump_to_message(chat, message_id, cx));
+                chat_pop_out::activate_main_window(cx);
             }
             MessageItemAction::JumpToPost => {
                 self.select_pane(ChannelPane::Posts, cx);
@@ -5124,6 +5228,68 @@ impl ConversationView {
     }
 }
 
+fn scroll_all_rows(rows: &ScrollHandle, scroll: MessageScroll, page_overlap: Pixels) {
+    let step = (rows.bounds().size.height - page_overlap).max(px(0.));
+    let (top, end) = (rows.offset().y, -rows.max_offset().y);
+    let target = match scroll {
+        MessageScroll::PageUp => top + step,
+        MessageScroll::PageDown => top - step,
+        MessageScroll::Top => px(0.),
+        MessageScroll::Bottom => end,
+    };
+    rows.set_offset(point(px(0.), target.max(end).min(px(0.))));
+}
+
+fn is_storyline(tab: &ChannelTabRecord) -> bool {
+    tab.definition_id
+        .eq_ignore_ascii_case(state::storyline::STORYLINE_APP_ID)
+}
+
+fn tab_menu(
+    popup: PopupMenu,
+    app: &Entity<AppState>,
+    conversation_id: &str,
+    tab: &ChannelTabRecord,
+) -> PopupMenu {
+    let entry =
+        |label: &str,
+         glyph: IconName,
+         open: fn(Entity<AppState>, String, ChannelTabRecord, &mut Window, &mut App)| {
+            let (app, conversation_id, tab) =
+                (app.clone(), conversation_id.to_owned(), tab.clone());
+            PopupMenuItem::new(tr(label))
+                .icon(menu_icon(glyph))
+                .on_click(move |_, window, cx| {
+                    open(
+                        app.clone(),
+                        conversation_id.clone(),
+                        tab.clone(),
+                        window,
+                        cx,
+                    )
+                })
+        };
+    let link = tab.open_url.clone();
+    popup
+        .item(entry(
+            "chat_tabs.rename",
+            IconName::Pencil,
+            open_rename_tab_dialog,
+        ))
+        .when_some(link, |popup, url| {
+            popup.item(
+                PopupMenuItem::new(tr("common.copy_link"))
+                    .icon(menu_icon(IconName::Link))
+                    .on_click(move |_, _, cx| app_ui_kit::render::hooks::copy_link(&url, cx)),
+            )
+        })
+        .item(entry(
+            "chat_tabs.remove",
+            IconName::Trash,
+            confirm_remove_tab,
+        ))
+}
+
 /// A file keeps its extension when it is renamed, as in Teams: without it nothing opens the file.
 fn split_extension(entry: &DriveEntry) -> (&str, &str) {
     match entry.name.rfind('.') {
@@ -5229,10 +5395,9 @@ fn open_new_link_dialog(
                     .child(gpui_kit::component::input::Input::new(&url_input))
                     .child(gpui_kit::component::input::Input::new(&name_input))
                     .children(err_text.map(|msg| {
-                        div()
+                        read_news("new-link-problem", msg)
                             .text_size(theme::text_small())
                             .text_color(theme::red_soft())
-                            .child(msg)
                     })),
             )
             .footer(DialogFooter::new().child(cancel).child(confirm))
@@ -5414,27 +5579,24 @@ struct VersionHistoryDialog {
 impl Render for VersionHistoryDialog {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         if self.loading {
-            return div()
+            return read_text("versions-loading", tr("shared_tab.version_history_loading"))
                 .text_size(theme::text_small())
                 .text_color(theme::text_muted())
-                .child(tr("shared_tab.version_history_loading"))
                 .into_any_element();
         }
         let versions = match &self.versions {
             Ok(versions) => versions,
             Err(error) => {
-                return div()
+                return read_news("versions-problem", error.clone())
                     .text_size(theme::text_small())
                     .text_color(theme::red_soft())
-                    .child(error.clone())
                     .into_any_element();
             }
         };
         if versions.is_empty() {
-            return div()
+            return read_news("versions-empty", tr("shared_tab.version_history_empty"))
                 .text_size(theme::text_small())
                 .text_color(theme::text_muted())
-                .child(tr("shared_tab.version_history_empty"))
                 .into_any_element();
         }
 
@@ -5935,22 +6097,24 @@ impl Render for ShareLinkDialog {
                         ),
                 ),
             );
-        let line = |text: String, color: Hsla| {
-            div()
-                .text_size(theme::text_small())
-                .text_color(color)
-                .child(text)
+        let line = |line: Stateful<Div>, color: Hsla| {
+            line.text_size(theme::text_small()).text_color(color)
         };
         let result = match &self.step {
             ShareStep::Choosing | ShareStep::Creating => None,
-            ShareStep::Failed(reason) => Some(line(reason.clone(), theme::red_soft())),
+            ShareStep::Failed(reason) => {
+                let problem = read_news("share-problem", reason.clone());
+                Some(line(problem, theme::red_soft()).into_any_element())
+            }
             ShareStep::Created(url) => {
                 let copied = url.clone();
+                let copy = CopyButton::new(COPY_SHARE_LINK, url.clone());
+                let news = copy.news();
                 Some(
                     v_flex()
                         .gap_1()
                         .child(line(
-                            tr("shared_tab.share_link_created"),
+                            read_news("share-created", tr("shared_tab.share_link_created")),
                             theme::text_muted(),
                         ))
                         .child(
@@ -5961,24 +6125,27 @@ impl Render for ShareLinkDialog {
                                 .bg(theme::surface())
                                 .p_2()
                                 .child(
-                                    line(url.clone(), theme::text_muted())
+                                    line(read_text("share-url", url.clone()), theme::text_muted())
                                         .min_w_0()
                                         .flex_1()
                                         .truncate(),
                                 )
                                 .child(
-                                    Button::new("share-copy-created-link")
+                                    Button::new(COPY_SHARE_LINK)
                                         .ghost()
-                                        .label(tr("common.copy_link"))
+                                        .label(copy.label(tr("common.copy_link")))
+                                        .accessibility_label(tr("common.copy_link"))
                                         .on_click(cx.listener(move |dialog, _, window, cx| {
                                             if dialog.current(cx) && dialog.owns_dialog(window, cx)
                                                 && matches!(&dialog.step, ShareStep::Created(url) if url == &copied)
                                             {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                                                copy.copy(cx);
                                             }
                                         })),
-                                ),
-                        ),
+                                )
+                                .children(news),
+                        )
+                        .into_any_element(),
                 )
             }
         };
@@ -7348,6 +7515,7 @@ mod tests {
         use std::sync::Arc;
         use store::Store;
         cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_reduce_motion(true));
         let store = Arc::new(Store::open_in_memory().unwrap());
         crate::demo::seed(&store);
         let (handle, view) = cx.update(|cx| {
@@ -8047,6 +8215,9 @@ mod tests {
                         importance: Default::default(), shared_in_main: false,
                     }]).unwrap();
                     view.refresh_shared_items(cx);
+                    let cache = &view.shared.message_cache;
+                    assert_eq!(cache.rereading, cache.pending.is_some());
+                    assert!(!cache.loading_more(), "the same window is only read again");
                 });
             });
             visual.run_until_parked();
@@ -8117,8 +8288,13 @@ mod tests {
         cache.failed = false;
         cache.pending = Some(Arc::new(()));
         assert!(!cache.expandable());
-        cache.invalidate_pending();
-        assert!(cache.expandable());
+        assert!(cache.loading_more());
+        cache.rereading = true;
+        assert!(!cache.expandable() && !cache.loading_more() && cache.can_grow());
+        assert!(!cache.dirty);
+        cache.drop_reread();
+        assert!(cache.expandable() && !cache.rereading);
+        assert!(cache.dirty, "the dropped read is made up for later");
         cache.limit = super::MAX_SHARED_CACHE_LIMIT;
         assert!(!cache.expandable());
     }

@@ -7,6 +7,7 @@ use url::{Position, Url};
 
 use crate::captions::{self, BotAction};
 use crate::error::{Error, Result};
+use crate::interpretation;
 use crate::meeting_timer::{self, MeetingTimerState};
 use crate::organizer::{self, Invitee, Target};
 use crate::reaction::{Reaction, reaction_message};
@@ -805,6 +806,16 @@ impl Signaling {
             .await
     }
 
+    pub async fn stop_together_for_all(
+        &self,
+        conversation: &Conversation,
+        from: &Participant,
+    ) -> Result<()> {
+        let body = stop_together_for_all_body(from.wire(), self.next_state_sequence());
+        self.post_json("POST removeState", conversation.link("removeState")?, body)
+            .await
+    }
+
     pub async fn lower_all_hands(
         &self,
         conversation: &Conversation,
@@ -981,6 +992,23 @@ impl Signaling {
         .map(|response| response.status)
     }
 
+    pub async fn together_for_all(
+        &self,
+        conversation: &Conversation,
+        from: &Participant,
+    ) -> Result<u16> {
+        let sequence = self.next_state_sequence();
+        let body = organizer::together_for_all_body(from.wire(), sequence, &from.mri);
+        self.send(
+            "POST publishState (together mode)",
+            Method::Post,
+            conversation.link("publishState")?,
+            Some(body),
+        )
+        .await
+        .map(|response| response.status)
+    }
+
     pub async fn spotlight(
         &self,
         conversation: &Conversation,
@@ -1064,6 +1092,7 @@ impl Signaling {
         callees: &[Callee],
         group_thread: Option<&str>,
         meeting: Option<&MeetingTarget>,
+        room_code: Option<u16>,
         callbacks: &CallbackLinks,
     ) -> Result<u16> {
         let invitees: Vec<Invitee> = callees
@@ -1080,6 +1109,7 @@ impl Signaling {
             &invitees,
             group_thread,
             meeting,
+            room_code,
             callbacks,
         )
         .await
@@ -1092,13 +1122,20 @@ impl Signaling {
         invitees: &[Invitee],
         group_thread: Option<&str>,
         meeting: Option<&MeetingTarget>,
+        room_code: Option<u16>,
         callbacks: &CallbackLinks,
     ) -> Result<u16> {
         let group_chat = group_thread.map_or(Value::Null, |thread_id| {
             organizer::group_chat_for(thread_id, meeting.is_some())
         });
-        let body =
-            organizer::add_participants_body(from.wire(), invitees, group_chat, meeting, callbacks);
+        let body = organizer::add_participants_body(
+            from.wire(),
+            invitees,
+            group_chat,
+            meeting,
+            room_code,
+            callbacks,
+        );
         let url = conversation.link(organizer::add_link_name(group_thread.is_some()))?;
         self.send("POST add (invite)", Method::Post, url, Some(body))
             .await
@@ -1127,6 +1164,41 @@ impl Signaling {
             Some(body),
         )
         .await?;
+        Ok(operation_id)
+    }
+
+    /// Joins a language group or, with `leave`, goes back to the original sound.
+    pub async fn change_language_group(
+        &self,
+        conversation: &Conversation,
+        from: &Participant,
+        group: &str,
+        leave: bool,
+        callbacks: &CallbackLinks,
+    ) -> Result<String> {
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        let (action, link, status) = if leave {
+            (
+                "POST leaveMeetingGroup",
+                "leaveMeetingGroup",
+                "leaveMeetingGroupStatus",
+            )
+        } else {
+            (
+                "POST joinMeetingGroup",
+                "joinMeetingGroup",
+                "joinMeetingGroupStatus",
+            )
+        };
+        let status_url = callbacks.conversation(status);
+        let build = if leave {
+            interpretation::leave_group_body
+        } else {
+            interpretation::join_group_body
+        };
+        let body = build(from.wire(), group, &status_url, &operation_id);
+        self.send(action, Method::Post, conversation.link(link)?, Some(body))
+            .await?;
         Ok(operation_id)
     }
 
@@ -1948,6 +2020,10 @@ pub fn raise_hand_body(from: Value, sequence_number: u32, skin_tone: Option<u8>)
 
 pub fn remove_states_body(from: Value, sequence_number: u32, state_ids: &[String]) -> Value {
     json!({"from": from, "sequenceNumber": sequence_number, "scope": "specified", "stateIds": state_ids})
+}
+
+pub fn stop_together_for_all_body(from: Value, sequence_number: u32) -> Value {
+    json!({"from": from, "sequenceNumber": sequence_number, "scope": "all", "stateType": crate::together::TOGETHER_STATE})
 }
 
 pub fn remove_all_hands_body(from: Value, sequence_number: u32) -> Value {

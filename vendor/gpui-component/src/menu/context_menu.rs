@@ -173,13 +173,21 @@ struct DeferredMenu {
 }
 
 impl DeferredMenu {
-    fn build_menu(&self, window: &mut Window, cx: &mut App) -> AnyElement {
-        // Focus the menu, so that can be handle the action.
+    /// Another element may have reported the focus of this draw already.
+    fn take_focus_back_after_this_draw(&self, window: &mut Window, cx: &mut App) {
         let focus_handle = self.menu_view.focus_handle(cx);
-        if !focus_handle.contains_focused(window, cx) {
-            focus_handle.focus(window, cx);
+        if focus_handle.contains_focused(window, cx) {
+            return;
         }
+        window.defer(cx, move |window, cx| {
+            if !focus_handle.contains_focused(window, cx) {
+                focus_handle.focus(window, cx);
+            }
+        });
+    }
 
+    fn build_menu(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.take_focus_back_after_this_draw(window, cx);
         deferred(
             anchored().child(
                 div()
@@ -192,7 +200,7 @@ impl DeferredMenu {
                         anchored()
                             .position(self.position)
                             .snap_to_window_with_margin(px(8.))
-                            .anchor(self.anchor)
+                            .anchor(self.anchor.in_reading_direction())
                             .child(self.menu_view.clone()),
                     ),
             ),
@@ -434,6 +442,10 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                                     menu.set_trigger_focus(trigger_focus_handle, cx);
                                     menu.set_previous_focus(previous_focus_handle, cx);
                                 });
+                                // Before the next draw, so that the next key goes to the menu.
+                                if !menu.read(cx).is_empty() {
+                                    menu.focus_handle(cx).focus(window, cx);
+                                }
 
                                 // Set up the subscription for dismiss handling.
                                 // Hold a Weak here, not a strong clone: the closure

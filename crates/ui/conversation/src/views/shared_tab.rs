@@ -1,3 +1,6 @@
+use app_ui_kit::spoken::{
+    SpokenControl as _, announcement, counted, joined, read_heading, read_news, read_text,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -42,6 +45,7 @@ const MODIFIED_BY_WIDTH: f32 = 160.;
 const SIZE_WIDTH: f32 = 90.;
 const SKELETON_ROWS: usize = 6;
 const NEW_FOLDER_WIDTH: f32 = 220.;
+const RING_WIDTH: f32 = 2.;
 pub const CHAT_UPLOAD_TAG: &str = "shared-tab/upload-to-chat";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +59,7 @@ pub enum MessageItemAction {
     Open,
     Download,
     CopyLink,
+    AddTab,
     JumpToPost,
 }
 
@@ -212,6 +217,8 @@ impl MessageRows {
 
 pub struct MessageList {
     scroll: ListState,
+    /// Scrolls the rows while a screen reader is on, see `spoken_message_rows`.
+    pub(super) spoken_scroll: ScrollHandle,
     snapshot: RefCell<Option<Rc<MessageRows>>>,
     hinted_width: Rc<Cell<Pixels>>,
 }
@@ -220,6 +227,7 @@ impl Default for MessageList {
     fn default() -> Self {
         Self {
             scroll: ListState::new(0, ListAlignment::Top, px(300.)),
+            spoken_scroll: ScrollHandle::new(),
             snapshot: RefCell::new(None),
             hinted_width: Rc::new(Cell::new(px(0.))),
         }
@@ -230,6 +238,7 @@ impl MessageList {
     pub fn reset(&self) {
         self.snapshot.replace(None);
         self.scroll.reset(0);
+        self.spoken_scroll.set_offset(Point::default());
         self.hinted_width.set(px(0.));
     }
 
@@ -336,6 +345,7 @@ impl MessageList {
 pub struct MessagesView<'a> {
     pub items: Rc<Vec<SharedItem>>,
     pub generation: u64,
+    pub read_aloud: bool,
     pub filter: MessageFilter,
     pub query: &'a str,
     pub search: Option<&'a Entity<InputState>>,
@@ -343,6 +353,7 @@ pub struct MessagesView<'a> {
     pub has_library: bool,
     /// Files can be sent to the chat from here.
     pub can_upload: bool,
+    pub can_add_tab: bool,
     pub uploading: bool,
     pub list: &'a MessageList,
     pub cache_can_expand: bool,
@@ -387,7 +398,9 @@ fn segment(
             theme::text_muted()
         })
         .when(active, |segment| segment.bg(theme::border_strong()))
-        .on_click(move |_, window, cx| run(command, window, cx))
+        .button_named(label.clone())
+        .aria_toggled(active.into())
+        .on_press(move |_, window, cx| run(command, window, cx))
         .child(label)
 }
 
@@ -536,11 +549,13 @@ fn crumb_trail(path: &LibraryPath, run: &SharedRun) -> Div {
                 } else {
                     theme::text_muted()
                 })
-                .when(!current, |crumb| {
-                    crumb
+                .when(current, |folder| folder.heading_reading(crumb.name.clone()))
+                .when(!current, |folder| {
+                    folder
+                        .button_named(crumb.name.clone())
                         .cursor_pointer()
-                        .hover(|crumb| crumb.bg(theme::row_hover()))
-                        .on_click(move |_, window, cx| run(SharedCommand::Crumb(index), window, cx))
+                        .hover(|folder| folder.bg(theme::row_hover()))
+                        .on_press(move |_, window, cx| run(SharedCommand::Crumb(index), window, cx))
                 })
                 .child(crumb.name.clone()),
         );
@@ -564,6 +579,7 @@ fn sort_title(field: LibrarySortField, sort: LibrarySort, run: &SharedRun) -> im
     } else {
         IconName::ArrowUp
     };
+    let order = active.then(|| direction_label(sort.descending));
     h_flex()
         .id(match field {
             LibrarySortField::Name => "library-column-name",
@@ -579,7 +595,8 @@ fn sort_title(field: LibrarySortField, sort: LibrarySort, run: &SharedRun) -> im
         .hover(|title| title.text_color(theme::text()))
         .child(div().min_w_0().truncate().child(sort_label(field)))
         .children(active.then(|| icon(arrow, 12., theme::text_soft())))
-        .on_click(move |_, window, cx| run(SharedCommand::Sort(field), window, cx))
+        .button_named(joined([sort_label(field), order.unwrap_or_default()]))
+        .on_press(move |_, window, cx| run(SharedCommand::Sort(field), window, cx))
 }
 
 fn column_header(
@@ -973,12 +990,11 @@ pub(super) fn render_access_overview(
         .items_center()
         .gap(px(8.))
         .child(
-            div()
+            read_heading("access-title", tr("shared_tab.access_overview"))
                 .flex_1()
                 .min_w_0()
                 .text_size(theme::text_label())
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tr("shared_tab.access_overview")),
+                .font_weight(FontWeight::SEMIBOLD),
         )
         .when(demo, |row| {
             row.child(
@@ -1001,13 +1017,11 @@ pub(super) fn render_access_overview(
                 }),
         );
     let body = match state {
-        AccessOverviewView::Loading => div()
+        AccessOverviewView::Loading => read_news("access-loading", tr("shared_tab.access_loading"))
             .text_color(theme::text_muted())
-            .child(tr("shared_tab.access_loading"))
             .into_any_element(),
-        AccessOverviewView::Failed(message) => div()
+        AccessOverviewView::Failed(message) => read_news("access-problem", message.to_owned())
             .text_color(theme::text_muted())
-            .child(message.to_owned())
             .into_any_element(),
         AccessOverviewView::Ready(overview) => {
             let rows = access_display_rows(overview);
@@ -1035,6 +1049,7 @@ pub(super) fn render_access_overview(
                         .tab_stop(true)
                         .label(format!("{} · {count}", tr(key)))
                         .when(tab == value, |button| button.primary())
+                        .toggled(tab == value)
                         .on_click(move |_, window, cx| {
                             run(SharedCommand::AccessTab(value), window, cx)
                         })
@@ -1044,15 +1059,17 @@ pub(super) fn render_access_overview(
             let matches = |row: &AccessDisplayRow| access_row_matches(row, &query);
             let visible = rows
                 .iter()
-                .filter(|row| row.tab == Some(tab) && matches(row))
+                .enumerate()
+                .filter(|(_, row)| row.tab == Some(tab) && matches(row))
                 .collect::<Vec<_>>();
             // Unclassified records stay visible in People as a separate section,
             // not in its count. A missing grant is not evidence of no access.
             let unknown = rows
                 .iter()
-                .filter(|row| row.tab.is_none() && matches(row))
+                .enumerate()
+                .filter(|(_, row)| row.tab.is_none() && matches(row))
                 .collect::<Vec<_>>();
-            let row_view = |row: &AccessDisplayRow| {
+            let row_view = |(place, row): (usize, &AccessDisplayRow)| {
                 let glyph = match row.tab {
                     Some(AccessTab::People) => IconName::UserRound,
                     Some(AccessTab::Groups) => IconName::Users,
@@ -1081,6 +1098,7 @@ pub(super) fn render_access_overview(
                                 .compact()
                                 .tab_stop(true)
                                 .label(row.roles.clone())
+                                .accessibility_label(counted(&row.name, &row.roles))
                                 .icon(IconName::ChevronDown)
                                 .dropdown_menu(move |menu, _, _| {
                                     let mut menu = menu;
@@ -1143,6 +1161,17 @@ pub(super) fn render_access_overview(
                     .child(icon(glyph, 18., theme::text_muted()))
                     .child(
                         v_flex()
+                            .id(("access-record", place))
+                            .text_reading(joined([
+                                row.name.clone(),
+                                row.detail.clone(),
+                                // The button beside it has the role a person can change.
+                                if role.is_none() {
+                                    row.roles.clone()
+                                } else {
+                                    Default::default()
+                                },
+                            ]))
                             .flex_1()
                             .min_w_0()
                             .gap(px(3.))
@@ -1162,7 +1191,7 @@ pub(super) fn render_access_overview(
                 .size_full()
                 .gap(px(10.))
                 .child(tabs)
-                .child(Input::new(search))
+                .child(Input::new(search).aria_label(tr("shared_tab.access_search")))
                 .child(
                     v_flex()
                         .id("access-overview-records")
@@ -1173,22 +1202,23 @@ pub(super) fn render_access_overview(
                         .when(
                             visible.is_empty() && (tab != AccessTab::People || unknown.is_empty()),
                             |list| {
-                                list.child(div().text_color(theme::text_muted()).child(tr(
-                                    if rows.is_empty() {
-                                        "shared_tab.access_empty"
-                                    } else {
-                                        "shared_tab.access_no_match"
-                                    },
-                                )))
+                                let note = if rows.is_empty() {
+                                    "shared_tab.access_empty"
+                                } else {
+                                    "shared_tab.access_no_match"
+                                };
+                                list.child(
+                                    read_news("access-empty", tr(note))
+                                        .text_color(theme::text_muted()),
+                                )
                             },
                         )
                         .children(visible.into_iter().map(row_view))
                         .when(tab == AccessTab::People && !unknown.is_empty(), |list| {
                             list.child(
-                                div()
+                                read_heading("access-unknown", tr("common.unknown"))
                                     .pt(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(tr("common.unknown")),
+                                    .font_weight(FontWeight::SEMIBOLD),
                             )
                             .children(unknown.into_iter().map(row_view))
                         }),
@@ -1225,11 +1255,10 @@ pub(super) fn render_access_overview(
                         .gap(px(8.))
                         .child(library_entry_badge(entry))
                         .child(
-                            div()
+                            read_text("access-file", entry.name.clone())
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .child(entry.name.clone()),
+                                .truncate(),
                         ),
                 )
                 .child(
@@ -1245,16 +1274,14 @@ pub(super) fn render_access_overview(
                         }),
                 )
                 .child(
-                    div()
+                    read_text("access-disclaimer", tr("shared_tab.access_disclaimer"))
                         .text_size(theme::text_small())
-                        .text_color(theme::text_muted())
-                        .child(tr("shared_tab.access_disclaimer")),
+                        .text_color(theme::text_muted()),
                 )
                 .children(actions.notice.map(|notice| {
-                    div()
+                    read_news("library-access-notice", notice.to_owned())
                         .text_size(theme::text_small())
                         .text_color(theme::text_muted())
-                        .child(notice.to_owned())
                 }))
                 .child(v_flex().flex_1().min_h_0().w_full().child(body)),
         )
@@ -1307,6 +1334,14 @@ const FOLDER_COLORS: [u32; 16] = [
     0xffbcb2, 0xffbf84, 0x8ed290, 0x7ad1cd, 0x86c8f7, 0xd4aff6, 0xf7aae7,
 ];
 
+fn folder_color_word(entry: &DriveEntry) -> Option<String> {
+    let color = usize::from(entry.folder_color?);
+    let name = FOLDER_COLOR_NAMES
+        .get(color)
+        .filter(|_| entry.is_folder())?;
+    Some(tr(name))
+}
+
 fn sharepoint_folder_color(entry: &DriveEntry, shade: theme::Shade) -> Option<u32> {
     if !entry.is_folder() || shade == theme::Shade::HighContrast {
         return None;
@@ -1354,6 +1389,28 @@ fn library_entry_badge(entry: &DriveEntry) -> Div {
     }
 }
 
+fn entry_words(entry: &DriveEntry, download: Option<&str>) -> String {
+    let folder = entry.is_folder().then(|| tr("shared_tab.upload_folder"));
+    let detail = |name: &str, text: String| {
+        if text.is_empty() {
+            return text;
+        }
+        counted(&tr(name), text)
+    };
+    joined([
+        entry.name.clone(),
+        folder.unwrap_or_default(),
+        folder_color_word(entry).unwrap_or_default(),
+        download.unwrap_or_default().to_owned(),
+        detail("shared_tab.modified", modified_text(entry)),
+        detail(
+            "shared_tab.modified_by",
+            entry.modified_by.clone().unwrap_or_default(),
+        ),
+        size_label(entry),
+    ])
+}
+
 fn entry_row(
     index: usize,
     entry: &DriveEntry,
@@ -1370,7 +1427,14 @@ fn entry_row(
     let folder_color = folder.then_some(entry.folder_color);
     let select = run.clone();
     let (open_run, menu_run, more_run) = (run.clone(), run.clone(), run.clone());
+    let press_run = run.clone();
+    // Not the whole row: macOS leaves out the checkbox and the menu inside a button.
     let name = h_flex()
+        .id(("library-name", index))
+        .button_named(entry_words(entry, download.as_deref()))
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+            press_run(SharedCommand::Open(index, generation), window, cx)
+        })
         .flex_1()
         .min_w_0()
         .gap(px(8.))
@@ -1475,7 +1539,8 @@ fn entry_row(
 }
 
 fn skeleton_rows() -> impl IntoElement {
-    v_flex().w_full().children((0..SKELETON_ROWS).map(|index| {
+    let loading = announcement("library-loading", tr("shared_tab.messages_loading"));
+    let rows = (0..SKELETON_ROWS).map(|index| {
         let bar = |width: f32| {
             div()
                 .h(px(10.))
@@ -1510,7 +1575,8 @@ fn skeleton_rows() -> impl IntoElement {
             .child(column(Some(MODIFIED_WIDTH)).child(bar(50.)))
             .child(column(Some(MODIFIED_BY_WIDTH)).child(bar(90.)))
             .child(column(Some(SIZE_WIDTH)).child(bar(40.)))
-    }))
+    });
+    v_flex().relative().w_full().children(rows).child(loading)
 }
 
 fn centered() -> Div {
@@ -1526,8 +1592,8 @@ fn centered() -> Div {
         .text_color(theme::text_muted())
 }
 
-fn centered_note(text: String) -> Div {
-    centered().child(div().min_w_0().child(text))
+fn centered_note(text: Stateful<Div>) -> Div {
+    centered().child(text.min_w_0())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1566,17 +1632,21 @@ fn empty_messages_copy(has_library: bool, query: &str, filter: MessageFilter) ->
 
 fn empty_messages_note(view: &MessagesView<'_>, run: &SharedRun) -> Div {
     let base = match empty_messages_copy(view.has_library, view.query, view.filter) {
-        EmptyMessagesCopy::Note(key) => centered_note(tr(key)),
+        EmptyMessagesCopy::Note(key) => {
+            let said = !view.query.trim().is_empty();
+            centered_note(
+                read_text("shared-empty", tr(key)).when(said, |note| note.aria_live_polite()),
+            )
+        }
         EmptyMessagesCopy::TitleHint { title, hint } => centered()
             .flex_col()
             .gap(px(4.))
-            .child(div().min_w_0().child(tr(title)))
+            .child(read_text("shared-empty", tr(title)).min_w_0())
             .child(
-                div()
+                read_text("shared-empty-hint", tr(hint))
                     .min_w_0()
                     .text_size(theme::text_caption())
-                    .text_color(theme::text_muted())
-                    .child(tr(hint)),
+                    .text_color(theme::text_muted()),
             ),
     };
     if view.cache_can_expand {
@@ -1591,7 +1661,10 @@ fn empty_messages_note(view: &MessagesView<'_>, run: &SharedRun) -> Div {
                 .items_center()
                 .gap(px(8.))
                 .child(app_ui_kit::spinner::spinner(16.))
-                .child(tr("shared_tab.messages_loading")),
+                .child(read_news(
+                    "shared-loading",
+                    tr("shared_tab.messages_loading"),
+                )),
         );
     }
     if view.server_failed {
@@ -1602,7 +1675,7 @@ fn empty_messages_note(view: &MessagesView<'_>, run: &SharedRun) -> Div {
                 .justify_center()
                 .items_center()
                 .gap(px(8.))
-                .child(tr("shared_tab.messages_error"))
+                .child(read_news("shared-problem", tr("shared_tab.messages_error")))
                 .child(
                     Button::new("shared-server-history-retry")
                         .ghost()
@@ -1665,17 +1738,28 @@ fn new_folder_row(input: &Entity<InputState>, renaming: bool) -> Div {
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::accent())
-                .child(Input::new(input).appearance(false).bordered(false)),
+                .child(
+                    Input::new(input)
+                        .appearance(false)
+                        .bordered(false)
+                        .aria_label(tr(if renaming {
+                            "shared_tab.rename"
+                        } else {
+                            "shared_tab.upload_folder"
+                        })),
+                ),
         )
         .child(
-            div()
-                .text_size(theme::text_caption())
-                .text_color(theme::text_faint())
-                .child(tr(if renaming {
+            read_text(
+                "library-name-hint",
+                tr(if renaming {
                     "shared_tab.rename_hint"
                 } else {
                     "shared_tab.create_hint"
-                })),
+                }),
+            )
+            .text_size(theme::text_caption())
+            .text_color(theme::text_faint()),
         )
 }
 
@@ -1705,7 +1789,12 @@ fn search_control(
                     .rounded(px(8.))
                     .bg(theme::surface_raised())
                     .child(icon(IconName::Search, 14., theme::text_muted()))
-                    .child(Input::new(input).appearance(false).bordered(false)),
+                    .child(
+                        Input::new(input)
+                            .appearance(false)
+                            .bordered(false)
+                            .aria_label(label),
+                    ),
             )
             .child(
                 Button::new("shared-close-search")
@@ -2013,9 +2102,11 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                 .flex_col()
                 .gap(px(8.))
                 .child(
-                    div()
-                        .text_color(theme::red_soft())
-                        .child(tr_with("shared_tab.load_failed", &[("reason", reason)])),
+                    read_news(
+                        "library-problem",
+                        tr_with("shared_tab.load_failed", &[("reason", reason)]),
+                    )
+                    .text_color(theme::red_soft()),
                 )
                 .child(
                     Button::new("library-retry")
@@ -2027,10 +2118,12 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                 .into_any_element()
         }
         Listing::Ready(entries) if entries.is_empty() => {
-            centered_note(tr("shared_tab.empty_library")).into_any_element()
+            centered_note(read_news("library-empty", tr("shared_tab.empty_library")))
+                .into_any_element()
         }
         Listing::Ready(_) if visible.is_empty() => {
-            centered_note(tr("sidebar.filter.no_matches")).into_any_element()
+            centered_note(read_news("library-empty", tr("sidebar.filter.no_matches")))
+                .into_any_element()
         }
         Listing::Ready(entries) => v_flex()
             .id("library-rows")
@@ -2088,12 +2181,11 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                 .map(|input| new_folder_row(input, view.renaming)),
         )
         .children(view.status.map(|status| {
-            div()
+            read_text("library-status", status.to_owned())
                 .px(px(SIDE_PADDING))
                 .pb(px(6.))
                 .text_size(theme::text_small())
                 .text_color(theme::accent_text())
-                .child(status.to_owned())
         }))
         .child(column_header(
             files,
@@ -2110,8 +2202,11 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
 pub(super) fn filter_chip(id: impl Into<ElementId>, label: String, active: bool) -> Stateful<Div> {
     div()
         .id(id)
-        .px(px(12.))
-        .py(px(4.))
+        .tab_index(0)
+        .px(px(12. - RING_WIDTH))
+        .py(px(4. - RING_WIDTH))
+        .border(px(RING_WIDTH))
+        .focus_visible(|chip| chip.border_color(theme::text()))
         .rounded_full()
         .cursor_pointer()
         .text_size(theme::text_small())
@@ -2125,6 +2220,8 @@ pub(super) fn filter_chip(id: impl Into<ElementId>, label: String, active: bool)
         } else {
             theme::text_soft()
         })
+        .button_named(label.clone())
+        .aria_toggled(active.into())
         .child(label)
 }
 
@@ -2136,7 +2233,7 @@ fn chip(
     run: &SharedRun,
 ) -> Stateful<Div> {
     let run = run.clone();
-    filter_chip(id, label, active).on_click(move |_, window, cx| run(command, window, cx))
+    filter_chip(id, label, active).on_press(move |_, window, cx| run(command, window, cx))
 }
 
 fn chips(filter: MessageFilter, run: &SharedRun) -> AnyElement {
@@ -2187,6 +2284,7 @@ fn message_row_menu(
     generation: u64,
     is_file: bool,
     can_copy: bool,
+    can_add_tab: bool,
     run: &SharedRun,
 ) -> PopupMenu {
     let item = |label: String, glyph: IconName, action: MessageItemAction| {
@@ -2224,6 +2322,15 @@ fn message_row_menu(
     } else {
         popup
     };
+    let popup = if can_add_tab {
+        popup.item(item(
+            tr("chat_tabs.add"),
+            IconName::Plus,
+            MessageItemAction::AddTab,
+        ))
+    } else {
+        popup
+    };
     popup.item(item(
         tr("search_page.go_to_message"),
         IconName::MessageSquare,
@@ -2236,9 +2343,10 @@ pub fn item_row(
     item: &SharedItem,
     download: Option<String>,
     generation: Option<u64>,
+    can_add_tab: bool,
     run: &SharedRun,
 ) -> AnyElement {
-    let (open_run, post_run) = (run.clone(), run.clone());
+    let (open_run, press_run, post_run) = (run.clone(), run.clone(), run.clone());
     let open = generation.map_or(SharedCommand::OpenItem(index), |generation| {
         SharedCommand::MessageItem(index, generation, MessageItemAction::Open)
     });
@@ -2247,6 +2355,7 @@ pub fn item_row(
     });
     let (menu_run, more_run) = (run.clone(), run.clone());
     let can_copy = item.copy_url().is_some();
+    let can_add_tab = can_add_tab && can_copy;
     let is_file = matches!(item.content, SharedContent::File(_));
     // A file sent without text has no excerpt, so the jump link needs a label of its own.
     let post = if item.post_label.is_empty() {
@@ -2265,7 +2374,16 @@ pub fn item_row(
                 .truncate()
                 .cursor_pointer()
                 .hover(|post| post.text_color(theme::accent_text()))
-                .on_click(move |_, window, cx| {
+                .button_named(joined([
+                    tr("search_page.go_to_message"),
+                    item.author.clone(),
+                    if item.post_label.is_empty() {
+                        String::new()
+                    } else {
+                        post.clone()
+                    },
+                ]))
+                .on_press(move |_, window, cx| {
                     cx.stop_propagation();
                     post_run(jump, window, cx)
                 })
@@ -2289,6 +2407,15 @@ pub fn item_row(
                 .min_w_0()
                 .child(
                     div()
+                        .id(("shared-name", index))
+                        .button_named(joined([
+                            item.name().to_owned(),
+                            item.author.clone(),
+                            download.clone().unwrap_or_default(),
+                        ]))
+                        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                            press_run(open, window, cx)
+                        })
                         .truncate()
                         .text_size(theme::text_label())
                         .text_color(theme::text())
@@ -2323,12 +2450,28 @@ pub fn item_row(
                         ))
                         .tab_stop(true)
                         .dropdown_menu(move |popup, _, _| {
-                            message_row_menu(popup, index, generation, is_file, can_copy, &more_run)
+                            message_row_menu(
+                                popup,
+                                index,
+                                generation,
+                                is_file,
+                                can_copy,
+                                can_add_tab,
+                                &more_run,
+                            )
                         }),
                 ),
         )
         .context_menu(move |popup, _, _| {
-            message_row_menu(popup, index, generation, is_file, can_copy, &menu_run)
+            message_row_menu(
+                popup,
+                index,
+                generation,
+                is_file,
+                can_copy,
+                can_add_tab,
+                &menu_run,
+            )
         })
         .into_any_element()
     } else {
@@ -2336,10 +2479,11 @@ pub fn item_row(
     }
 }
 
-pub fn render_messages(view: MessagesView, run: &SharedRun) -> AnyElement {
+pub fn render_messages(view: MessagesView, run: &SharedRun, cx: &App) -> AnyElement {
     let generation = view.generation;
     let snapshot = view.list.rows(&view);
     let server_failed_only = view.server_failed && !view.cache_failed;
+    let can_add_tab = view.can_add_tab;
     let load_older_label = if view.query.trim().is_empty() {
         tr("shared_tab.load_older_messages")
     } else {
@@ -2348,101 +2492,109 @@ pub fn render_messages(view: MessagesView, run: &SharedRun) -> AnyElement {
     let body = if snapshot.rows.is_empty() {
         empty_messages_note(&view, run).into_any_element()
     } else {
-        let scroll = view.list.scroll.clone();
+        let scroll = view.list.scroll();
         let tail = snapshot.rows.len() - 1;
+        let rows = snapshot.rows.len();
         let row_run = run.clone();
         let download = view.download.clone();
+        let read_aloud = view.read_aloud;
+        let nothing_found = nothing_found_yet(&snapshot.rows, view.query);
+        let draw_row = move |row: usize, cx: &App| {
+            let Some(&row) = snapshot.rows.get(row) else {
+                return div().into_any_element();
+            };
+            match row {
+                MessageRow::Group(group) => read_heading(
+                    SharedString::from(format!("shared-group-{}", group.label())),
+                    group.label(),
+                )
+                .flex_none()
+                .px(px(SIDE_PADDING))
+                .pt(px(12.))
+                .pb(px(4.))
+                .text_size(theme::text_caption())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_faint())
+                .into_any_element(),
+                MessageRow::Item(index) => {
+                    let item = &snapshot.source[index];
+                    item_row(
+                        index,
+                        item,
+                        download(item, cx),
+                        Some(generation),
+                        can_add_tab,
+                        &row_run,
+                    )
+                }
+                MessageRow::More if read_aloud => load_older_button(
+                    load_older_label.clone(),
+                    SharedCommand::ExpandMessageCache(generation),
+                    &row_run,
+                ),
+                // A one-pixel sentinel marks the end for layout, never
+                // presents an extra button or local cache terminology.
+                MessageRow::More => div().h(px(1.)).into_any_element(),
+                MessageRow::Loading => h_flex()
+                    .w_full()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(8.))
+                    .child(app_ui_kit::spinner::spinner(16.))
+                    .child(read_news(
+                        "shared-loading",
+                        tr("shared_tab.messages_loading"),
+                    ))
+                    .into_any_element(),
+                MessageRow::Failed => {
+                    let run = row_run.clone();
+                    h_flex()
+                        .w_full()
+                        .justify_center()
+                        .items_center()
+                        .gap(px(8.))
+                        .py(px(8.))
+                        .child(read_news("shared-problem", tr("shared_tab.messages_error")))
+                        .child(
+                            Button::new("shared-messages-retry")
+                                .debug_selector(|| "shared-messages-retry".into())
+                                .ghost()
+                                .compact()
+                                .label(tr("common.retry"))
+                                .tab_stop(true)
+                                .on_click(move |_, window, cx| {
+                                    let command = if server_failed_only {
+                                        SharedCommand::LoadOlderHistory(generation)
+                                    } else {
+                                        SharedCommand::RetryMessageCache(generation)
+                                    };
+                                    run(command, window, cx);
+                                }),
+                        )
+                        .into_any_element()
+                }
+                MessageRow::LoadOlderServer => load_older_button(
+                    load_older_label.clone(),
+                    SharedCommand::LoadOlderHistory(generation),
+                    &row_run,
+                ),
+            }
+        };
+        if read_aloud {
+            return messages_page(
+                &view,
+                spoken_message_rows(rows, draw_row, nothing_found, view.list, cx),
+                run,
+            );
+        }
         div()
             .id("shared-messages")
             .relative()
             .w_full()
             .flex_1()
             .min_h_0()
-            .child(
-                list(scroll.clone(), move |row, _, cx| {
-                    let Some(&row) = snapshot.rows.get(row) else {
-                        return div().into_any_element();
-                    };
-                    match row {
-                        MessageRow::Group(group) => div()
-                            .px(px(SIDE_PADDING))
-                            .pt(px(12.))
-                            .pb(px(4.))
-                            .text_size(theme::text_caption())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text_faint())
-                            .child(group.label())
-                            .into_any_element(),
-                        MessageRow::Item(index) => {
-                            let item = &snapshot.source[index];
-                            item_row(index, item, download(item, cx), Some(generation), &row_run)
-                        }
-                        // A one-pixel sentinel marks the end for layout, never
-                        // presents an extra button or local cache terminology.
-                        MessageRow::More => div().h(px(1.)).into_any_element(),
-                        MessageRow::Loading => h_flex()
-                            .w_full()
-                            .justify_center()
-                            .items_center()
-                            .gap(px(8.))
-                            .py(px(8.))
-                            .child(app_ui_kit::spinner::spinner(16.))
-                            .child(tr("shared_tab.messages_loading"))
-                            .into_any_element(),
-                        MessageRow::Failed => {
-                            let run = row_run.clone();
-                            h_flex()
-                                .w_full()
-                                .justify_center()
-                                .items_center()
-                                .gap(px(8.))
-                                .py(px(8.))
-                                .child(tr("shared_tab.messages_error"))
-                                .child(
-                                    Button::new("shared-messages-retry")
-                                        .debug_selector(|| "shared-messages-retry".into())
-                                        .ghost()
-                                        .compact()
-                                        .label(tr("common.retry"))
-                                        .tab_stop(true)
-                                        .on_click(move |_, window, cx| {
-                                            let command = if server_failed_only {
-                                                SharedCommand::LoadOlderHistory(generation)
-                                            } else {
-                                                SharedCommand::RetryMessageCache(generation)
-                                            };
-                                            run(command, window, cx);
-                                        }),
-                                )
-                                .into_any_element()
-                        }
-                        MessageRow::LoadOlderServer => {
-                            let run = row_run.clone();
-                            h_flex()
-                                .w_full()
-                                .justify_center()
-                                .items_center()
-                                .py(px(8.))
-                                .child(
-                                    Button::new("shared-load-older-server")
-                                        .ghost()
-                                        .compact()
-                                        .label(load_older_label.clone())
-                                        .tab_stop(true)
-                                        .on_click(move |_, window, cx| {
-                                            run(
-                                                SharedCommand::LoadOlderHistory(generation),
-                                                window,
-                                                cx,
-                                            );
-                                        }),
-                                )
-                                .into_any_element()
-                        }
-                    }
-                })
-                .size_full(),
-            )
+            .child(list(scroll.clone(), move |row, _, cx| draw_row(row, cx)).size_full())
             .child(Scrollbar::vertical(&scroll))
             .child({
                 let run = run.clone();
@@ -2478,6 +2630,60 @@ pub fn render_messages(view: MessagesView, run: &SharedRun) -> AnyElement {
             })
             .into_any_element()
     };
+    messages_page(&view, body, run)
+}
+
+/// Older messages that aren't loaded yet can still have a match.
+fn nothing_found_yet(rows: &[MessageRow], query: &str) -> bool {
+    let found_or_loading =
+        |row: &MessageRow| matches!(row, MessageRow::Item(_) | MessageRow::Loading);
+    !query.trim().is_empty() && !rows.iter().any(found_or_loading)
+}
+
+/// A screen reader goes from row to row without scrolling, and a list only has the rows on the
+/// screen. So all rows are drawn, and a button loads more of them.
+fn spoken_message_rows(
+    rows: usize,
+    draw_row: impl Fn(usize, &App) -> AnyElement,
+    nothing_found: bool,
+    list: &MessageList,
+    cx: &App,
+) -> AnyElement {
+    v_flex()
+        .id("shared-messages")
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .track_scroll(&list.spoken_scroll)
+        .children((0..rows).map(|row| draw_row(row, cx)))
+        .children(
+            nothing_found
+                .then(|| announcement("shared-nothing-found", tr("sidebar.filter.no_matches"))),
+        )
+        .into_any_element()
+}
+
+fn load_older_button(label: String, command: SharedCommand, run: &SharedRun) -> AnyElement {
+    let run = run.clone();
+    h_flex()
+        .w_full()
+        .flex_none()
+        .justify_center()
+        .items_center()
+        .py(px(8.))
+        .child(
+            Button::new("shared-load-older-server")
+                .ghost()
+                .compact()
+                .label(label)
+                .tab_stop(true)
+                .on_click(move |_, window, cx| run(command, window, cx)),
+        )
+        .into_any_element()
+}
+
+fn messages_page(view: &MessagesView<'_>, body: AnyElement, run: &SharedRun) -> AnyElement {
     v_flex()
         .size_full()
         .child(header(
@@ -2551,6 +2757,25 @@ mod tests {
             day,
             offset,
             end: None,
+        }
+    }
+
+    #[test]
+    fn a_search_that_found_nothing_yet_is_told_from_one_that_still_loads() {
+        use super::{MessageRow, nothing_found_yet};
+        for (rows, query, expected) in [
+            (vec![MessageRow::More], "zzz", true),
+            (vec![MessageRow::LoadOlderServer], "zzz", true),
+            (vec![MessageRow::Failed], "zzz", true),
+            (vec![MessageRow::Loading], "zzz", false),
+            (vec![MessageRow::Item(0), MessageRow::More], "zzz", false),
+            (vec![MessageRow::More], " ", false),
+        ] {
+            assert_eq!(
+                nothing_found_yet(&rows, query),
+                expected,
+                "{rows:?}, {query:?}"
+            );
         }
     }
 
@@ -3139,6 +3364,7 @@ mod tests {
                 &self.item,
                 None,
                 Some(42),
+                true,
                 &run,
             ))
         }

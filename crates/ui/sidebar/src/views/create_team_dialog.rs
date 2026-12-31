@@ -1,3 +1,5 @@
+use app_ui_kit::form_field::{labeled, labeled_group};
+use app_ui_kit::spoken::read_news;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -7,7 +9,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use teams_core::TeamPrivacy;
 
-use super::new_meeting_dialog::labeled;
 use crate::app_state::{AppEvent, AppState, Selection};
 use crate::create_team::{can_create_team, team_name_problem};
 use crate::i18n::tr;
@@ -156,17 +157,16 @@ impl Render for CreateTeamForm {
             .child(labeled(&tr("team_dialog.name"), Input::new(&self.name)))
             .when_some(problem, |form, problem| {
                 form.child(
-                    div()
+                    read_news("team-problem", problem)
                         .text_size(theme::text_small())
-                        .text_color(theme::red_soft())
-                        .child(problem),
+                        .text_color(theme::red_soft()),
                 )
             })
             .child(labeled(
                 &tr("channel_dialog.description_optional"),
                 Input::new(&self.description),
             ))
-            .child(labeled(
+            .child(labeled_group(
                 &tr("team_dialog.kind"),
                 privacy_options(
                     "create-team",

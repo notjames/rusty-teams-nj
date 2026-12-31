@@ -2,20 +2,24 @@
 //! row that Enter picks is announced.
 use gpui_kit::*;
 
-pub(super) struct SuggestionList {
+use crate::spoken::announcement;
+
+pub struct SuggestionList {
     pub name: String,
     pub count: usize,
     pub highlighted: Option<usize>,
-    /// The row that Enter picks, or what the list says without one.
+    /// The row that Enter picks, or what the list says without one. Empty: nothing to say.
     pub spoken: String,
 }
 
-pub(super) trait Suggestions: StatefulInteractiveElement + ParentElement + Sized {
+pub trait Suggestions: StatefulInteractiveElement + ParentElement + Sized {
     fn suggestion_list(self, list: SuggestionList) -> Self {
         self.role(Role::ListBox)
             .aria_label(list.name)
             .aria_size_of_set(list.count)
-            .child(announcement(list.highlighted, list.spoken))
+            .children(
+                (!list.spoken.is_empty()).then(|| row_announcement(list.highlighted, list.spoken)),
+            )
     }
 
     /// `index` counts from 0: the platform adapters add 1.
@@ -29,14 +33,7 @@ pub(super) trait Suggestions: StatefulInteractiveElement + ParentElement + Sized
 
 impl<E: StatefulInteractiveElement + ParentElement> Suggestions for E {}
 
-/// Said when it appears and when the text changes. Nothing is drawn. Another row is another
-/// element, so two rows with the same text are both said.
-fn announcement(row: Option<usize>, text: String) -> impl IntoElement {
-    div()
-        .id(("suggestion-spoken", row.map_or(0, |row| row + 1)))
-        .absolute()
-        .size(px(1.))
-        .role(Role::Label)
-        .aria_value(text)
-        .aria_live_polite()
+/// Another row is another element, so two rows with the same text are both said.
+fn row_announcement(row: Option<usize>, text: String) -> impl IntoElement {
+    announcement(("suggestion-spoken", row.map_or(0, |row| row + 1)), text)
 }

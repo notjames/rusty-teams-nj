@@ -1,5 +1,6 @@
 use app_ui_kit::settings_controls::PAGE_PADDING;
 use app_ui_kit::settings_search;
+use app_ui_kit::spoken::{SpokenControl as _, announcement, read_heading};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -197,8 +198,10 @@ impl SettingsDialog {
             self.privacy = None;
         }
         if section == SettingsSection::Calls {
-            self.app
-                .update(cx, |state, cx| state.refresh_caption_attribution(cx));
+            self.app.update(cx, |state, cx| {
+                state.refresh_caption_attribution(cx);
+                state.refresh_second_call(cx);
+            });
         }
         if section == SettingsSection::Mcp && self.mcp.is_none() {
             let app = self.app.clone();
@@ -211,9 +214,14 @@ impl SettingsDialog {
             .detach();
             self.mcp = Some(mcp);
         }
-        if section == SettingsSection::Agents && self.agents.is_none() {
-            self.agents = crate::agents::runs_handle(cx)
-                .map(|runs| cx.new(|cx| AgentsSettings::new(runs, cx)));
+        if section == SettingsSection::Agents {
+            match &self.agents {
+                Some(agents) => agents.update(cx, |agents, _| agents.forget_results()),
+                None => {
+                    self.agents = crate::agents::runs_handle(cx)
+                        .map(|runs| cx.new(|cx| AgentsSettings::new(runs, cx)));
+                }
+            }
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if section == SettingsSection::General {
@@ -221,7 +229,11 @@ impl SettingsDialog {
                 // A drive can come back or go away while Settings is open.
                 Some(form) => form.update(cx, |form, cx| form.refresh_availability(window, cx)),
                 None => {
-                    self.sign_in_browser = Some(cx.new(|cx| SignInBrowserForm::new(window, cx)));
+                    let state = self.app.read(cx);
+                    let profile = state.mode.context.chrome_profile_name();
+                    let profile = state.account.scoped(profile).into_owned();
+                    self.sign_in_browser =
+                        Some(cx.new(|cx| SignInBrowserForm::new(profile, window, cx)));
                 }
             }
         }
@@ -383,11 +395,12 @@ impl SettingsDialog {
                     .line_height(px(28.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text())
-                    .child(label(self.section)),
+                    .child(read_heading("settings-page-title", label(self.section))),
             )
             .child(
                 div()
                     .id("settings-close")
+                    .button_named(tr("common.close"))
                     .debug_selector(|| "settings/main/header/close".into())
                     .size(px(CLOSE_SIZE))
                     .flex_none()
@@ -397,7 +410,7 @@ impl SettingsDialog {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsDialogEvent::Close)))
+                    .on_press(cx.listener(|_, _, _, cx| cx.emit(SettingsDialogEvent::Close)))
                     .child(icon(IconName::X, 16., theme::text_muted())),
             )
     }
@@ -505,6 +518,8 @@ impl Render for SettingsDialog {
             .child(
                 h_flex()
                     .id("settings-dialog")
+                    .role(Role::Dialog)
+                    .aria_label(tr("common.settings"))
                     .debug_selector(|| "settings".into())
                     .track_focus(&self.focus_handle)
                     .on_key_down(cx.listener(Self::on_key_down))
@@ -519,6 +534,13 @@ impl Render for SettingsDialog {
                     .text_color(theme::text())
                     .occlude()
                     .child(nav)
+                    .when(
+                        !query.trim().is_empty() && matches(self.section, &query),
+                        |dialog| {
+                            // Typing can show another page.
+                            dialog.child(announcement("settings-found-page", label(self.section)))
+                        },
+                    )
                     .child(
                         v_flex()
                             .debug_selector(|| "settings/main".into())

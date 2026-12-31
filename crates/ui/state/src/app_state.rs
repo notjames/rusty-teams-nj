@@ -121,6 +121,15 @@ pub struct NewChatStart {
     pub text: Option<String>,
 }
 
+/// What notifications would say about messages that arrived together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessagesInFront {
+    pub conversation_id: String,
+    pub newest_id: String,
+    /// One line for each message, the oldest first.
+    pub words: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     Sidebar,
@@ -137,6 +146,8 @@ pub enum AppEvent {
         kept_target_draft: bool,
     },
     Messages(String),
+    /// New messages that have no notification, because their conversation is in front.
+    MessagesInFront(MessagesInFront),
     Images(Vec<String>),
     CustomEmoji,
     Jump,
@@ -147,6 +158,11 @@ pub enum AppEvent {
     Directory,
     Cards(String),
     TaskDialog,
+    /// An app made a card for the message box that asked for it.
+    AppCard {
+        run: Box<crate::app_commands::CommandRun>,
+        card: teams_core::OutgoingCard,
+    },
     Typing,
     LocalPreviews,
     /// Drafts from another Teams client replaced local ones.
@@ -205,6 +221,10 @@ pub enum AppEvent {
     },
     Settings(crate::settings_section::SettingsSection),
     Profile,
+    /// The Organization page opened, changed its focus person or closed.
+    Organization,
+    /// The page with the saved contacts opened or closed, or its list changed.
+    Contacts,
     /// Somebody clicked a source in the answer of a bot.
     Citation,
     Call,
@@ -217,6 +237,12 @@ pub enum AppEvent {
     SoundSettings,
     ChatSettings,
     StorylinePolicy,
+    OpenStoryline {
+        chat_id: String,
+        sub_entity_id: Option<String>,
+    },
+    /// Activity asked for the recap of a meeting.
+    OpenRecap(crate::app_page::RecapLink),
     RailOrder,
     FollowedStatus {
         user_id: String,
@@ -333,6 +359,8 @@ pub struct AppState {
     pub(crate) work_read_marks: crate::read_receipt::WorkReadMarks,
     pub(crate) account_settings_failed: bool,
     pub sidebar: Sidebar,
+    /// Where the user is an owner or a moderator.
+    pub moderated_channels: HashSet<String>,
     pub selection: Option<Selection>,
     pub late_arrivals: LateArrivals,
     pub acked_urgent: std::collections::HashSet<String>,
@@ -359,6 +387,8 @@ pub struct AppState {
     pub connection: ConnectionState,
     pub browser_sign_in: BrowserSignInState,
     pub sign_in_host: Option<String>,
+    pub(crate) browser_restart: Option<crate::connection_banner::BrowserRestart>,
+    pub(crate) browser_restart_countdown: Option<Task<()>>,
     pub(crate) login_ended: bool,
     pub live: LiveState,
     pub last_sync: Option<DateTime<Utc>>,
@@ -372,6 +402,7 @@ pub struct AppState {
     pub copilot_refused: bool,
     /// Whether the licence includes Copilot: what Teams last said, `None` before it ever did.
     pub copilot_licence: Option<bool>,
+    pub send_suggestions: crate::send_suggestion::SendSuggestions,
     pub directory: Directory,
     pub collapsed: HashSet<String>,
     pub expanded_lists: HashSet<String>,
@@ -399,6 +430,12 @@ pub struct AppState {
     pub call_elsewhere: bool,
     /// The call window comes to the front at its next check, also when it is open already.
     pub raise_call_window: bool,
+    /// The keyboard should go to the bar of the own share.
+    pub focus_share_bar: bool,
+    /// A ringing call was accepted and is not there yet.
+    pub answering: bool,
+    /// When a call last stopped ringing or was answered.
+    pub ring_ended: Option<std::time::Instant>,
     pub pending_jump: Option<MessageJump>,
     /// A message link waiting until a sync brings its conversation into the sidebar.
     pub pending_link: Option<crate::call::remote_command::PendingLink>,
@@ -410,6 +447,8 @@ pub struct AppState {
     pub url_dialog_window: Option<AnyWindowHandle>,
     pub bot_apps: HashMap<String, Vec<ChatApp>>,
     pub bot_apps_pending: HashSet<String>,
+    /// The apps with an action on a message by conversation, `None` while they are read.
+    pub message_apps: HashMap<String, Option<Vec<ChatApp>>>,
     /// Empty while loading.
     pub user_apps: Option<Vec<ChatApp>>,
     pub notice: Option<Notice>,
@@ -436,9 +475,13 @@ pub struct AppState {
     /// The main window can show Office files and PDFs itself.
     pub shows_documents: bool,
     pub document: Option<crate::documents::OpenDocument>,
+    pub app_page: Option<crate::app_page::AppPage>,
+    pub(crate) app_pages_opened: u64,
     pub manage_team: Option<crate::manage_team::ManageTeam>,
     pub(crate) channel_about: Option<crate::channel_about::ChannelAbout>,
     pub join_teams: Option<crate::join_teams::JoinTeams>,
+    pub page_news: crate::page_news::RecentNews,
+    pub all_teams: Option<crate::all_teams::AllTeams>,
     /// `None` when the organization does not let the user create teams, or did not tell yet.
     pub team_creation: Option<teams_core::TeamCreation>,
     pub(crate) team_creation_known: bool,
@@ -448,6 +491,8 @@ pub struct AppState {
     /// Teams was asked for a new team and has not answered. Closing the form does not take it back.
     pub creating_team: bool,
     pub search_page: Option<crate::search_page::SearchPage>,
+    pub organization: Option<crate::organization::OrganizationView>,
+    pub contacts: crate::contacts::Contacts,
     pub scheduled: Vec<ScheduledDraft>,
     pub scheduled_polling: bool,
     pub(crate) draft_sync: crate::draft_sync::DraftSyncLock,
@@ -465,6 +510,7 @@ pub struct AppState {
     /// Teams shows the title bar Downloads button while a download runs and for 10 s after the last one ends.
     pub downloads_in_title: bool,
     pub(crate) downloads_title_generation: u64,
+    pub(crate) download_news: crate::download_news::DownloadNews,
     /// The list Teams shows for 3 s when a download starts, without taking focus.
     pub downloads_peek: bool,
     pub(crate) downloads_peek_generation: u64,
@@ -475,6 +521,8 @@ pub struct AppState {
     pub(crate) folder_archive_cancellations:
         HashMap<crate::downloads::DownloadKey, crate::download_actions::FolderArchiveCancellation>,
     pub call_history: Vec<teams_core::CallLogEntry>,
+    /// Calls deleted here, so an answer from before the deletion does not bring them back.
+    pub(crate) deleted_calls: HashSet<String>,
     /// The agenda of the next days: the backend loop fills it for calls, reminders and the recap.
     pub calendar_events: Vec<chatsvc::CalendarEvent>,
     /// Counts the agenda loads, so a meeting reply under way knows the server's copies replaced
@@ -545,13 +593,19 @@ pub struct AppState {
     /// The call has the sound choice of one share, not the saved one.
     pub(crate) call_share_sound_once: Option<bool>,
     pub recording_policy: teams_core::RecordingPolicy,
+    pub workplace: crate::workplace_link::Workplace,
     pub allow_priority_messages: bool,
+    pub allow_video_messages: bool,
+    pub(crate) allow_channel_email: bool,
+    pub(crate) student: bool,
     pub(crate) safe_links: crate::safe_links::SafeLinks,
     /// The user ids of the people who come through "Do not disturb".
     pub priority_contacts: std::collections::HashSet<String>,
     pub(crate) priority_contacts_task: Option<Task<()>>,
     pub storyline_policy: teams_core::StorylinePolicy,
     pub account_sounds: Option<chatsvc::sound_settings::SoundSettings>,
+    /// The sounds before a choice that waits for the connection to the account.
+    pub(crate) unsent_sounds_from: Option<chatsvc::sound_settings::SoundSettings>,
     pub chat_settings: teams_core::ChatSettingsDocument,
     pub markdown_mode: bool,
     pub actions_on_right_click: bool,
@@ -577,6 +631,8 @@ pub struct AppState {
     pub call_view: crate::call::ViewSettings,
     pub caption_attribution: crate::call::CaptionAttribution,
     pub(crate) caption_attribution_generation: u64,
+    pub second_call: crate::call::SecondCall,
+    pub(crate) second_call_request: u64,
     /// A dragged side panel width that the store does not have yet.
     pub(crate) call_side_panel_unsaved: bool,
     pub call_background: crate::call::BackgroundPick,
@@ -877,7 +933,9 @@ impl AppState {
         let rail_order = store.meta(teams_core::META_RAIL_ORDER).ok().flatten();
         let mut sidebar = store.sidebar().unwrap_or_default();
         name_general_channels(&mut sidebar);
+        let moderated_channels = crate::sidebar_load::moderated_channels(&store);
         let speed_dial = crate::call::speed_dial::load(&store);
+        let restorable_deletes = crate::restorable_deletes::RestorableDeletes::load(&store);
         let chat_list_width = crate::chat_list_width::ChatListWidth::load(&store);
         let notifications_paused_until = crate::notify::pause::load(&store);
         let weekly_pause = crate::notify::pause::WeeklyPause::load(&store);
@@ -950,6 +1008,7 @@ impl AppState {
             work_read_marks: Default::default(),
             account_settings_failed: false,
             sidebar,
+            moderated_channels,
             selection: None,
             late_arrivals: LateArrivals::default(),
             acked_urgent: Default::default(),
@@ -970,6 +1029,8 @@ impl AppState {
             },
             browser_sign_in: BrowserSignInState::Idle,
             sign_in_host: None,
+            browser_restart: None,
+            browser_restart_countdown: None,
             login_ended: false,
             live: LiveState::Off,
             last_sync: None,
@@ -978,6 +1039,7 @@ impl AppState {
             mode,
             copilot_refused: false,
             copilot_licence,
+            send_suggestions: Default::default(),
             directory: Directory::default(),
             collapsed: HashSet::new(),
             expanded_lists: HashSet::new(),
@@ -994,6 +1056,9 @@ impl AppState {
             org_opener: None,
             call_elsewhere: false,
             raise_call_window: false,
+            focus_share_bar: false,
+            answering: false,
+            ring_ended: None,
             pending_jump: None,
             pending_link: None,
             cards: CardState::default(),
@@ -1002,6 +1067,7 @@ impl AppState {
             url_dialog_window: None,
             bot_apps: HashMap::new(),
             bot_apps_pending: HashSet::new(),
+            message_apps: HashMap::new(),
             user_apps: None,
             notice: None,
             waiting_notice: None,
@@ -1013,7 +1079,7 @@ impl AppState {
             followed_changes: Vec::new(),
             keep_unread: HashSet::new(),
             conversation_covered: false,
-            restorable_deletes: Default::default(),
+            restorable_deletes,
             typing: TypingState::default(),
             typing_timer_running: false,
             saving_channel_layouts: HashSet::new(),
@@ -1024,15 +1090,21 @@ impl AppState {
             quick_view: None,
             shows_documents: false,
             document: None,
+            app_page: None,
+            app_pages_opened: 0,
             manage_team: None,
             channel_about: None,
             join_teams: None,
+            page_news: Default::default(),
+            all_teams: None,
             team_creation: None,
             team_creation_known: false,
             tag_policy: None,
             tag_loads: Default::default(),
             creating_team: false,
             search_page: None,
+            organization: None,
+            contacts: crate::contacts::Contacts::default(),
             scheduled: Vec::new(),
             scheduled_polling: false,
             draft_sync: Default::default(),
@@ -1049,11 +1121,13 @@ impl AppState {
             downloads_open_in_title: false,
             downloads_in_title: false,
             downloads_title_generation: 0,
+            download_news: Default::default(),
             downloads_peek: false,
             downloads_peek_generation: 0,
             download_requests: HashMap::new(),
             folder_archive_cancellations: HashMap::new(),
             call_history: Vec::new(),
+            deleted_calls: HashSet::new(),
             calendar_events: Vec::new(),
             calendar_loads: 0,
             grid_events: Default::default(),
@@ -1114,12 +1188,17 @@ impl AppState {
             call_share_sound: false,
             call_share_sound_once: None,
             recording_policy: teams_core::RecordingPolicy::default(),
+            workplace: Default::default(),
             allow_priority_messages: true,
+            allow_video_messages: false,
+            allow_channel_email: false,
+            student: false,
             safe_links: Default::default(),
             priority_contacts: Default::default(),
             priority_contacts_task: None,
             storyline_policy: teams_core::StorylinePolicy::default(),
             account_sounds: None,
+            unsent_sounds_from: None,
             chat_settings,
             markdown_mode,
             actions_on_right_click,
@@ -1146,6 +1225,12 @@ impl AppState {
                 crate::call::CaptionAttribution::Unknown
             },
             caption_attribution_generation: 0,
+            second_call: if mode.demo && mode.capabilities().teams_and_channels {
+                crate::call::SecondCall::settled(Default::default())
+            } else {
+                crate::call::SecondCall::Hidden
+            },
+            second_call_request: 0,
             call_side_panel_unsaved: false,
             call_background: crate::call::BackgroundPick::None,
             call_camera: calling::DeviceChoice::SystemDefault,
@@ -1298,13 +1383,7 @@ impl AppState {
             .filter(|chat| chat.unread)
             .map(|chat| chat.id.clone())
             .collect();
-        let mut changed = false;
-        for conversation_id in unread {
-            changed |= self.read_chat(&conversation_id, cx);
-        }
-        if changed {
-            self.reload_sidebar(cx);
-        }
+        self.read_chats(&unread, cx);
     }
 
     pub fn older_chats(&self) -> (bool, bool) {
@@ -2351,13 +2430,25 @@ impl AppState {
         cx.emit(AppEvent::ShowConversation);
     }
 
-    fn close_pages(&mut self) -> bool {
+    pub(crate) fn close_pages(&mut self) -> bool {
+        let left_contacts = std::mem::take(&mut self.contacts.open);
         let left_quick_view = self.quick_view.take().is_some();
         let left_manage_team = self.manage_team.take().is_some();
         let left_join_teams = self.join_teams.take().is_some();
+        let left_all_teams = self.all_teams.take().is_some();
         let left_search_page = self.search_page.take().is_some();
+        let left_organization = self.organization.take().is_some();
         let left_document = self.document.take().is_some();
-        left_quick_view || left_manage_team || left_join_teams || left_search_page || left_document
+        let left_app_page = self.app_page.take().is_some();
+        left_quick_view
+            || left_manage_team
+            || left_join_teams
+            || left_all_teams
+            || left_search_page
+            || left_organization
+            || left_contacts
+            || left_document
+            || left_app_page
     }
 
     fn on_done(
@@ -3164,12 +3255,30 @@ impl AppState {
     }
 
     pub fn mark_chat_read(&mut self, conversation_id: &str, cx: &mut Context<Self>) {
-        if self.read_chat(conversation_id, cx) {
+        self.read_chats(&[conversation_id.to_owned()], cx);
+    }
+
+    fn read_chats(&mut self, conversation_ids: &[String], cx: &mut Context<Self>) {
+        let personal = self.personal_session.is_some()
+            || self.mode.context == crate::account_context::TeamsContext::Personal;
+        if !self.mode.demo && !self.mode.read_only && !personal {
+            for conversation_id in conversation_ids {
+                self.stop_keeping_unread(conversation_id);
+            }
+            self.send_work_read_marks(conversation_ids, cx);
+            return;
+        }
+        let mut changed = false;
+        for conversation_id in conversation_ids {
+            changed |= self.read_chat(conversation_id, cx);
+        }
+        if changed {
             self.reload_sidebar(cx);
         }
     }
 
-    /// Clears the badge in the store and sends the receipt. True when the sidebar must reload.
+    /// In demo mode and for a personal account: clears the badge in the store and sends the
+    /// receipt. True when the sidebar must reload.
     fn read_chat(&mut self, conversation_id: &str, cx: &mut Context<Self>) -> bool {
         self.stop_keeping_unread(conversation_id);
         if self.mode.demo {
@@ -3187,12 +3296,6 @@ impl AppState {
             return true;
         }
         if self.mode.read_only {
-            return false;
-        }
-        let personal = self.personal_session.is_some()
-            || self.mode.context == crate::account_context::TeamsContext::Personal;
-        if !personal {
-            self.send_work_read_mark(conversation_id, cx);
             return false;
         }
         // Personal Teams Free lists no read state, so the local mark is all the badge has; the
@@ -3259,13 +3362,26 @@ impl AppState {
         true
     }
 
+    /// Clearing the badges walks the whole list, so it happens once for all marks.
+    fn send_work_read_marks(&mut self, conversation_ids: &[String], cx: &mut Context<Self>) {
+        let mut sent = false;
+        for conversation_id in conversation_ids {
+            sent |= self.send_work_read_mark(conversation_id, cx);
+        }
+        if sent {
+            self.clear_badges_of_read_marks_on_their_way();
+            cx.emit(AppEvent::Sidebar);
+            cx.notify();
+        }
+    }
+
     /// The badge goes at once, as in Teams, but the store keeps the conversation unread until
     /// Teams has the read mark (`mark_read` stores it then), so a failed one brings the badge
     /// back. Without a connection nothing is sent; the open conversation is read again when it
-    /// is back.
-    fn send_work_read_mark(&mut self, conversation_id: &str, cx: &mut Context<Self>) {
+    /// is back. True when the mark is on its way.
+    fn send_work_read_mark(&mut self, conversation_id: &str, cx: &mut Context<Self>) -> bool {
         let Some(engine) = self.engine.clone() else {
-            return;
+            return false;
         };
         if matches!(
             self.connection,
@@ -3274,11 +3390,8 @@ impl AppState {
             .work_read_marks
             .begin(conversation_id, std::time::Instant::now())
         {
-            return;
+            return false;
         }
-        self.clear_badges_of_read_marks_on_their_way();
-        cx.emit(AppEvent::Sidebar);
-        cx.notify();
         let conversation_id = conversation_id.to_owned();
         let request_id = conversation_id.clone();
         let reader = engine.clone();
@@ -3320,6 +3433,7 @@ impl AppState {
             .ok();
         })
         .detach();
+        true
     }
 
     fn clear_badges_of_read_marks_on_their_way(&mut self) {
@@ -3373,15 +3487,21 @@ impl AppState {
     }
 
     pub fn mark_channel_read(&mut self, channel_id: &str, cx: &mut Context<Self>) {
-        if self.mode.read_only {
+        self.read_channels(&[channel_id.to_owned()], cx);
+    }
+
+    fn read_channels(&mut self, channel_ids: &[String], cx: &mut Context<Self>) {
+        if self.mode.read_only || channel_ids.is_empty() {
             return;
         }
-        if !self.mode.demo {
-            self.send_work_read_mark(channel_id, cx);
+        if self.mode.demo {
+            for channel_id in channel_ids {
+                let _ = self.store.mark_channel_read(channel_id);
+            }
+            self.reload_sidebar(cx);
             return;
         }
-        let _ = self.store.mark_channel_read(channel_id);
-        self.reload_sidebar(cx);
+        self.send_work_read_marks(channel_ids, cx);
     }
 
     /// Reads the channels that sit in a chat folder, such as the favorite ones.
@@ -3397,9 +3517,7 @@ impl AppState {
             })
             .map(|channel| channel.id.clone())
             .collect();
-        for channel_id in unread {
-            self.mark_channel_read(&channel_id, cx);
-        }
+        self.read_channels(&unread, cx);
     }
 
     pub fn mark_all_channels_read(&mut self, cx: &mut Context<Self>) {
@@ -3433,7 +3551,11 @@ impl AppState {
         }
         self.new_chat = false;
         self.search_page = None;
+        self.organization = None;
+        self.all_teams = None;
+        self.contacts.open = false;
         self.document = None;
+        self.app_page = None;
         self.quick_view = Some(view);
         match view {
             QuickView::Saved => self.refresh_saved(cx),
@@ -3454,7 +3576,11 @@ impl AppState {
     pub fn start_new_chat(&mut self, cx: &mut Context<Self>) {
         self.quick_view = None;
         self.search_page = None;
+        self.organization = None;
+        self.all_teams = None;
+        self.contacts.open = false;
         self.document = None;
+        self.app_page = None;
         self.new_chat = true;
         self.pending_jump = None;
         cx.emit(AppEvent::Selection);
@@ -3802,6 +3928,7 @@ impl AppState {
         self.sidebar_load.local_change();
         if let Ok(sidebar) = self.store.sidebar() {
             self.sidebar = sidebar;
+            self.refresh_all_teams();
             name_general_channels(&mut self.sidebar);
             self.clear_badges_of_read_marks_on_their_way();
             self.apply_bot_titles();
@@ -3822,6 +3949,8 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.sidebar = loaded.sidebar;
+        self.moderated_channels = loaded.moderated_channels;
+        self.refresh_all_teams();
         name_general_channels(&mut self.sidebar);
         self.clear_badges_of_read_marks_on_their_way();
         self.apply_bot_titles();
@@ -3848,6 +3977,7 @@ impl AppState {
             BackendEvent::Connection(connection) => {
                 if matches!(connection, ConnectionState::LoginRequired) {
                     chatsvc::forget_skype_tokens();
+                    self.unsent_sounds_from = None;
                     // A stored Teams Free session would keep sending through a tab that no
                     // longer matches the expected account. Clones in the outbox and the
                     // realtime receiver share this revoke.
@@ -3916,6 +4046,10 @@ impl AppState {
                 cx.emit(AppEvent::Status);
                 cx.notify();
             }
+            BackendEvent::Workplace(workplace) => {
+                self.workplace = workplace;
+                cx.notify();
+            }
             BackendEvent::LoginEnded(ended) => {
                 self.diagnostics.record(if ended {
                     "session: Microsoft refuses new tokens, offering to sign in again"
@@ -3932,6 +4066,7 @@ impl AppState {
                     cx.notify();
                 }
             }
+            BackendEvent::BrowserRestart(restart) => self.set_browser_restart(restart, cx),
             BackendEvent::LiveRetry(retry) => {
                 self.live_retry = Some(retry);
                 cx.notify();
@@ -4343,6 +4478,7 @@ impl AppState {
                 self.refresh_own_status(cx);
                 self.follow_personal_status(cx);
                 self.refresh_chat_settings(cx);
+                self.refresh_sound_settings(cx);
                 self.refresh_personal_call_launcher(old_session_revoked, cx);
                 self.resend_outbox(cx);
                 cx.emit(AppEvent::Directory);
@@ -5669,10 +5805,17 @@ mod tests {
         app.update(cx, |state, cx| {
             state.selection = Some(Selection::Chat("chat".into()));
             state.quick_view = Some(super::QuickView::Saved);
+            let link = "https://teams.microsoft.com/l/entity/app-1/home";
+            state.app_page = Some(crate::app_page::AppPage {
+                id: 1,
+                link: crate::app_page::AppLink::parse(link).unwrap(),
+                page: None,
+            });
             state.jump_to_message(Selection::Chat("chat".into()), "message".into(), cx);
         });
         app.read_with(cx, |state, _| {
             assert_eq!(state.quick_view, None);
+            assert!(state.app_page.is_none());
             assert!(state.pending_jump.is_some());
         });
     }
@@ -5825,6 +5968,7 @@ mod tests {
                     crate::sidebar_load::LoadedSidebar {
                         sidebar: Sidebar::default(),
                         unread: Default::default(),
+                        moderated_channels: Default::default(),
                     },
                     cx,
                 )
@@ -5999,7 +6143,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_request_keeps_its_mark_until_teams_has_accepted_it(cx: &mut TestAppContext) {
-        // The engine answers from the network thread, maybe after the test.
+        // The request answers from the network thread.
         cx.executor().allow_parking();
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
@@ -6082,6 +6226,41 @@ mod tests {
             })
         });
         assert_eq!(badges(cx), (true, true));
+    }
+
+    #[gpui_kit::test]
+    fn marking_all_chats_read_clears_every_badge_in_one_update(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store
+            .upsert_chats(&[
+                chat("c1", "First", true),
+                chat("c2", "Second", true),
+                chat("c3", "Third", false),
+            ])
+            .unwrap();
+        let engine = super::test_engine(store.clone());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        let sidebar_events = Arc::new(AtomicUsize::new(0));
+        let counter = sidebar_events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&app, move |_, event: &AppEvent, _| {
+                if matches!(event, AppEvent::Sidebar) {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+            .detach();
+            app.update(cx, |state, cx| {
+                state.engine = Some(engine);
+                state.connection = crate::backend::ConnectionState::Online;
+                state.mark_all_chats_read(cx);
+                assert!(state.sidebar.chats.iter().all(|chat| !chat.unread));
+                for (id, sent) in [("c1", true), ("c2", true), ("c3", false)] {
+                    assert_eq!(state.work_read_marks.is_on_its_way(id), sent, "{id}");
+                }
+            });
+        });
+        assert_eq!(sidebar_events.load(Ordering::SeqCst), 1);
     }
 
     #[gpui_kit::test]
