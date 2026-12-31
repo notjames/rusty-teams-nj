@@ -7,7 +7,8 @@ use teams_core::{ChatSection, FolderChange};
 use crate::app_state::{AppEvent, AppState, Selection};
 use crate::data::PENDING_FOLDER_PREFIX;
 use crate::i18n::locale_test_lock;
-use crate::layout_guard::frames::{collect, mount};
+use crate::layout_guard::frames::{collect, mount_with_chat_list};
+use crate::views::shortcuts::FilterNonMeetingChats;
 
 const CUSTOMERS: &str = "demo-folder-customers";
 const PLATFORM_CHANNEL: &str = "demo-channel-1-1";
@@ -17,8 +18,9 @@ const HIDDEN_TEAM_CHANNEL: &str = "demo-channel-4-1";
 const MENTIONED_CHANNEL: &str = "demo-channel-4-2";
 
 /// The demo with teams below the chats and every folder open, in a window tall enough for all.
+/// This is upstream's chat list. The unified Inbox has no spoken rows yet.
 fn combined_list(cx: &mut TestAppContext) -> (VisualTestContext, Entity<AppState>) {
-    let (handle, app) = mount(cx);
+    let (handle, app) = mount_with_chat_list(cx);
     let mut visual = VisualTestContext::from_window(handle, cx);
     visual.simulate_resize(size(px(1280.), px(3000.)));
     visual.update(|window, cx| {
@@ -80,7 +82,7 @@ fn the_chat_list_and_the_app_bar_are_read_out(cx: &mut TestAppContext) {
     let _english = locale_test_lock();
     let (mut visual, app) = combined_list(cx);
 
-    let entry = node(&mut visual, "Tab", "Chat, Unread: ");
+    let entry = node(&mut visual, "Tab", "Inbox, Unread: ");
     assert_eq!(entry["selected"], true);
     assert_eq!(node(&mut visual, "Tab", "Activity")["selected"], false);
     assert_eq!(nodes(&mut visual, "Tree", "Chat").len(), 1);
@@ -263,7 +265,9 @@ fn a_filter_that_does_not_fit_the_others_is_reported_as_disabled(cx: &mut TestAp
     assert_eq!(meetings["disabled"], Value::Null);
     assert!(offers(&meetings, "Click"), "{meetings}");
 
-    press(&mut visual, "Chats", AccessibleAction::Click);
+    // This list shows no Chats button until the filter is on, so the shortcut turns it on.
+    visual.dispatch_action(FilterNonMeetingChats);
+    collect(&mut visual, None);
     let meetings = node(&mut visual, "Button", "Meeting chats");
     assert_eq!(meetings["disabled"], true);
     assert!(!offers(&meetings, "Click"), "{meetings}");

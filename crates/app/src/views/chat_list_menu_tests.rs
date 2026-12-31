@@ -121,6 +121,23 @@ fn open_menu(visual: &mut VisualTestContext, button: &'static str) -> Vec<String
     })
 }
 
+/// The Inbox menu. Only the item that closes or opens all sections changes its name.
+fn inbox_menu(collapse_or_expand: &str) -> [&str; 11] {
+    [
+        "Mark all as read",
+        collapse_or_expand,
+        "Show message previews",
+        "Unread first",
+        "Show favorites",
+        "Show Teams, Direct, and Meetings",
+        "Sort favorites by recent",
+        "Group by date: This month",
+        "Group by date: Last 30 days",
+        "Group by date: Off",
+        "Customize view",
+    ]
+}
+
 fn choose(visual: &mut VisualTestContext, label: &str) {
     let rows = menu_rows(visual);
     visual.update(|window, cx| {
@@ -153,19 +170,7 @@ fn the_chat_list_menu_holds_what_teams_has_there(cx: &mut TestAppContext) {
     let (mut visual, app) = shell(cx);
     assert_eq!(
         open_menu(&mut visual, "chat-list-more"),
-        [
-            "Mark all as read",
-            "Collapse all sections",
-            "Show message previews",
-            "Unread first",
-            "Show favorites",
-            "Show Teams, Direct, and Meetings",
-            "Sort favorites by recent",
-            "Group by date: This month",
-            "Group by date: Last 30 days",
-            "Group by date: Off",
-            "Customize view"
-        ]
+        inbox_menu("Collapse all sections")
     );
     let mut events = visual.events::<AppEvent, _>(&app);
     choose(&mut visual, "Customize view");
@@ -193,27 +198,19 @@ fn collapse_all_switches_to_expand_all_when_all_sections_are_collapsed(cx: &mut 
     let initial_collapsed = collapsed_sections(&mut visual);
     assert_eq!(
         open_menu(&mut visual, "chat-list-more"),
-        [
-            "Mark all as read",
-            "Collapse all sections",
-            "Customize view"
-        ]
+        inbox_menu("Collapse all sections")
     );
     choose(&mut visual, "Collapse all sections");
     assert!(collapsed_sections(&mut visual) > initial_collapsed);
     assert_eq!(
         open_menu(&mut visual, "chat-list-more"),
-        ["Mark all as read", "Expand all sections", "Customize view"]
+        inbox_menu("Expand all sections")
     );
     choose(&mut visual, "Expand all sections");
     assert_eq!(collapsed_sections(&mut visual), 0);
     assert_eq!(
         open_menu(&mut visual, "chat-list-more"),
-        [
-            "Mark all as read",
-            "Collapse all sections",
-            "Customize view"
-        ]
+        inbox_menu("Collapse all sections")
     );
 }
 
@@ -294,7 +291,7 @@ fn combined_view_filter_keeps_collapse_all_when_teams_section_is_collapsed(
     press(&mut visual, COLLAPSE_ALL);
     assert_eq!(
         open_menu(&mut visual, "chat-list-more"),
-        ["Mark all as read", "Expand all sections", "Customize view"]
+        inbox_menu("Expand all sections")
     );
     // Close the open menu, open the chat filter, and type a query so the Teams section
     // and matching teams are held open despite TEAMS_SECTION_ID being stored collapsed.
@@ -305,11 +302,7 @@ fn combined_view_filter_keeps_collapse_all_when_teams_section_is_collapsed(
     collect(&mut visual, None);
     assert_eq!(
         open_menu(&mut visual, "chat-list-more"),
-        [
-            "Mark all as read",
-            "Collapse all sections",
-            "Customize view"
-        ]
+        inbox_menu("Collapse all sections")
     );
 }
 
@@ -567,9 +560,14 @@ fn a_search_without_matches_keeps_hidden_sections_hidden(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn inline_toggle_hides_and_shows_the_bordered_conversations_group(cx: &mut TestAppContext) {
     let (mut visual, app) = shell(cx);
-    visual.simulate_resize(size(px(1280.), px(2000.)));
+    // Tall enough for the whole list: the toggle is its last row.
+    let height = px(4000.);
+    visual.simulate_resize(size(px(1280.), height));
     collect(&mut visual, None);
-    assert!(visual.debug_bounds("inbox/conversations-toggle").is_some());
+    let toggle = visual
+        .debug_bounds("inbox/conversations-toggle")
+        .expect("the toggle");
+    assert!(toggle.bottom() < height, "below the window: {toggle:?}");
     assert!(visual.debug_bounds("inbox/conversations-group").is_some());
     assert_eq!(listed_sections(&mut visual), CONVERSATION_SECTIONS);
 

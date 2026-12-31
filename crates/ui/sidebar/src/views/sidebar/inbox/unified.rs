@@ -18,13 +18,13 @@ use super::super::super::section_icon::section_icon_picture;
 use super::super::super::widgets::{count_badge, icon, menu_icon};
 use super::super::{
     NEW_CHAT_BUTTON_SIZE, NEW_ITEMS_BUTTON_WIDTH, SECTION_HEIGHT, SIDEBAR_SCROLL_DIVIDER,
-    SidebarTab, SidebarView, TEAMS_SECTION_ID, channel_menu, chat_row_selector,
-    customize_view_item, lists_channels,
+    SidebarTab, SidebarView, TEAMS_SECTION_ID, channel_menu, chat_row_selector, collapse_all_item,
+    customize_view_item, lists_channels, team_expanded,
 };
 use crate::app_state::{AppState, Selection, chat_title};
 use crate::channel_menu::ChannelMenuItem;
 use crate::chat_filter::{ChatFilterPill, name_matches};
-use crate::data::{FolderInfo, FolderKind, is_one_on_one};
+use crate::data::{FolderInfo, FolderKind, is_one_on_one, is_pending_folder};
 use crate::i18n::tr;
 use crate::sidebar_model::{DateGroupWindow, avatar_for, channel_shown, channel_shows_unread};
 use crate::theme;
@@ -3348,7 +3348,9 @@ impl SidebarView {
                 let date_group_window = self.inbox.date_group_window;
                 move |menu, _, cx| {
                     let read_state = state.clone();
-                    let collapse_view = view.clone();
+                    let all_collapsed = view
+                        .read_with(cx, |this, cx| this.all_sections_collapsed(cx))
+                        .unwrap_or(false);
                     let preview_state = state.clone();
                     let previews = state
                         .read(cx)
@@ -3370,13 +3372,7 @@ impl SidebarView {
                                 read_state.update(cx, |state, cx| state.mark_all_chats_read(cx));
                             }),
                     )
-                    .item(
-                        PopupMenuItem::new(tr("sidebar.collapse_all"))
-                            .icon(menu_icon(IconName::ChevronsDownUp))
-                            .on_click(move |_, _, cx| {
-                                let _ = collapse_view.update(cx, |this, cx| this.collapse_list(cx));
-                            }),
-                    )
+                    .item(collapse_all_item(&view, all_collapsed))
                     .item(
                         PopupMenuItem::new(tr("sidebar.show_message_previews"))
                             .checked(previews)
@@ -3538,11 +3534,50 @@ impl SidebarView {
         cx.notify();
     }
 
+    fn custom_section_ids(&self, cx: &App) -> Vec<String> {
+        let folders = &self.state.read(cx).directory.folders;
+        folders
+            .iter()
+            .filter(|folder| folder.kind == FolderKind::UserCreated)
+            .map(|folder| folder.id.clone())
+            .collect()
+    }
+
+    /// Whether the Inbox has nothing left to close. A search and the Unread filter hold rows open.
+    pub(in crate::views::sidebar) fn all_inbox_sections_collapsed(&self, cx: &App) -> bool {
+        if !self.chat_filter.text.trim().is_empty() || self.chat_filter.has(ChatFilterPill::Unread)
+        {
+            return false;
+        }
+        let state = self.state.read(cx);
+        let sections_closed = self.tab != SidebarTab::Chats
+            || (SECTION_KEYS
+                .iter()
+                .all(|key| self.inbox.collapsed_unified.contains(key))
+                && self
+                    .custom_section_ids(cx)
+                    .iter()
+                    .filter(|id| !is_pending_folder(id))
+                    .all(|id| state.collapsed.contains(id)));
+        let teams_closed = !lists_channels(self.tab, state)
+            || state
+                .sidebar
+                .teams
+                .iter()
+                .all(|entry| !team_expanded(&entry.team.id, &self.collapsed_teams));
+        sections_closed && teams_closed
+    }
+
     /// Collapses every section and team of the open list, or expands them when all are already collapsed.
     pub fn collapse_list(&mut self, cx: &mut Context<Self>) {
         if self.all_sections_collapsed(cx) {
             if self.tab == SidebarTab::Chats {
                 let mut section_ids = self.section_ids.borrow().clone();
+                if self.inbox.enabled() {
+                    self.inbox.collapsed_unified.clear();
+                    section_ids = self.custom_section_ids(cx);
+                    cx.notify();
+                }
                 if lists_channels(self.tab, self.state.read(cx)) {
                     section_ids.push(TEAMS_SECTION_ID.to_owned());
                 }
@@ -3556,15 +3591,7 @@ impl SidebarView {
         }
         if self.tab == SidebarTab::Chats {
             self.inbox.collapsed_unified.extend(SECTION_KEYS);
-            let folder_ids: Vec<String> = self
-                .state
-                .read(cx)
-                .directory
-                .folders
-                .iter()
-                .filter(|folder| folder.kind == FolderKind::UserCreated)
-                .map(|folder| folder.id.clone())
-                .collect();
+            let folder_ids = self.custom_section_ids(cx);
             if !folder_ids.is_empty() {
                 self.state
                     .update(cx, |state, cx| state.collapse_sections(&folder_ids, cx));

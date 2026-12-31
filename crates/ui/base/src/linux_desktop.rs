@@ -708,7 +708,7 @@ mod tests {
                 .lines()
                 .any(|line| { line == r#"TryExec=/home/a/my "$`\\test/rusty-teams/teams"# })
         );
-        assert!(entry.contains("Icon=rusty-teams\n"));
+        assert!(entry.contains("Icon=rusty-teams-nj\n"));
         assert!(entry.contains("StartupWMClass=rusty-teams-nj\n"));
         assert!(entry.contains("StartupNotify=false\n"));
     }
@@ -783,7 +783,7 @@ mod tests {
         for line in [
             "Exec=\"/opt/my apps/teams\" --account work",
             "NoDisplay=true",
-            "Icon=rusty-teams",
+            "Icon=rusty-teams-nj",
             "StartupWMClass=rusty-teams-nj-work",
         ] {
             assert!(entry.lines().any(|found| found == line), "{line}: {entry}");
