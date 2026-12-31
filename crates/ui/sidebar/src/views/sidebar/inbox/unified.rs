@@ -39,7 +39,7 @@ const COMPACT_AVATAR_SIZE: f32 = 20.;
 const SECTION_ORDER_META_KEY: &str = "sidebar_unified_section_order";
 
 /// Every section of the list that folds, by its key in `collapsed_unified`.
-pub(super) const SECTION_KEYS: [&str; 8] = [
+pub(super) const SECTION_KEYS: [&str; 10] = [
     "favorites",
     "recent",
     "channels",
@@ -48,6 +48,8 @@ pub(super) const SECTION_KEYS: [&str; 8] = [
     "groups",
     "meetings",
     "archive",
+    "archive-dms",
+    "archive-meetings",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1458,13 +1460,17 @@ impl SidebarView {
                     rendered_any = true;
 
                     if show_done {
+                        let archive_force =
+                            searching || (only_unread && done_list.iter().any(|c| c.unread));
+                        let archive_expanded =
+                            archive_force || !self.inbox.collapsed_unified.contains("archive");
                         list = list.child(self.unified_archive_section(
                             &done_list,
                             &selected,
                             &menu_context,
                             &sidebar_entity,
-                            true,
-                            searching || only_unread,
+                            archive_expanded,
+                            archive_force,
                             false,
                             cx,
                         ));
@@ -3543,6 +3549,14 @@ impl SidebarView {
             .collect()
     }
 
+    /// Whether the open list shows the teams: upstream's combined view, or the Inbox's Teams pill.
+    pub(in crate::views::sidebar) fn inbox_lists_teams(&self, cx: &App) -> bool {
+        lists_channels(self.tab, self.state.read(cx))
+            || self.inbox.enabled()
+                && (self.chat_filter.has(ChatFilterPill::Channels)
+                    || !self.chat_filter.text.trim().is_empty())
+    }
+
     /// Whether the Inbox has nothing left to close. A search and the Unread filter hold rows open.
     pub(in crate::views::sidebar) fn all_inbox_sections_collapsed(&self, cx: &App) -> bool {
         if !self.chat_filter.text.trim().is_empty() || self.chat_filter.has(ChatFilterPill::Unread)
@@ -3559,7 +3573,7 @@ impl SidebarView {
                     .iter()
                     .filter(|id| !is_pending_folder(id))
                     .all(|id| state.collapsed.contains(id)));
-        let teams_closed = !lists_channels(self.tab, state)
+        let teams_closed = !self.inbox_lists_teams(cx)
             || state
                 .sidebar
                 .teams
@@ -3575,6 +3589,7 @@ impl SidebarView {
                 let mut section_ids = self.section_ids.borrow().clone();
                 if self.inbox.enabled() {
                     self.inbox.collapsed_unified.clear();
+                    self.inbox.date_group_overrides.clear();
                     section_ids = self.custom_section_ids(cx);
                     cx.notify();
                 }
@@ -3584,7 +3599,7 @@ impl SidebarView {
                 self.state
                     .update(cx, |state, cx| state.expand_sections(&section_ids, cx));
             }
-            if lists_channels(self.tab, self.state.read(cx)) {
+            if self.inbox_lists_teams(cx) {
                 self.expand_all_teams(cx);
             }
             return;
@@ -3603,7 +3618,7 @@ impl SidebarView {
             }
             cx.notify();
         }
-        if lists_channels(self.tab, self.state.read(cx)) {
+        if self.inbox_lists_teams(cx) {
             self.collapse_all_teams(cx);
         }
     }

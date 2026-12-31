@@ -194,7 +194,7 @@ fn the_chat_list_menu_marks_as_read_and_collapses(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn collapse_all_switches_to_expand_all_when_all_sections_are_collapsed(cx: &mut TestAppContext) {
-    let (mut visual, _app) = shell(cx);
+    let (mut visual, app) = shell(cx);
     let initial_collapsed = collapsed_sections(&mut visual);
     assert_eq!(
         open_menu(&mut visual, "chat-list-more"),
@@ -202,12 +202,19 @@ fn collapse_all_switches_to_expand_all_when_all_sections_are_collapsed(cx: &mut 
     );
     choose(&mut visual, "Collapse all sections");
     assert!(collapsed_sections(&mut visual) > initial_collapsed);
+    // Every folding section is closed, the archive sub-sections included.
+    assert_eq!(collapsed_sections(&mut visual), 10);
+    assert_eq!(
+        stored_collapsed_teams(&visual, &app),
+        all_teams(&visual, &app)
+    );
     assert_eq!(
         open_menu(&mut visual, "chat-list-more"),
         inbox_menu("Expand all sections")
     );
     choose(&mut visual, "Expand all sections");
     assert_eq!(collapsed_sections(&mut visual), 0);
+    assert_eq!(stored_collapsed_teams(&visual, &app), BTreeSet::new());
     assert_eq!(
         open_menu(&mut visual, "chat-list-more"),
         inbox_menu("Collapse all sections")

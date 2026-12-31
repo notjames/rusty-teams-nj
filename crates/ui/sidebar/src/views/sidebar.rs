@@ -983,8 +983,10 @@ impl SidebarView {
             if let AppEvent::ChatRekeyed { old_id, new_id, .. } = event {
                 this.last_views.rekey_chat(old_id, new_id);
             }
+            // In the Unified Inbox the Channels pill is the section switch, so it stays.
             if matches!(event, AppEvent::Sidebar | AppEvent::Directory)
                 && !state.read(cx).combined_chat_view()
+                && !this.inbox.enabled()
             {
                 this.chat_filter
                     .pills
