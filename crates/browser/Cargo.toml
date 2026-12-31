@@ -30,8 +30,8 @@ uuid.workspace = true
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libproc = "0.14.11"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
-
 [dev-dependencies]
 tempfile.workspace = true
 
