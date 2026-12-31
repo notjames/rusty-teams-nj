@@ -5284,6 +5284,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_marked_chat_is_read_when_a_saved_message_opens_it(cx: &mut TestAppContext) {
+        // The engine answers from the network thread, maybe after the test.
+        cx.executor().allow_parking();
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
         crate::demo::seed(&store);
@@ -5319,6 +5321,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_reply_ends_the_mark_as_unread_of_the_open_chat(cx: &mut TestAppContext) {
+        // The engine answers from the network thread, maybe after the test.
+        cx.executor().allow_parking();
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
         crate::demo::seed(&store);

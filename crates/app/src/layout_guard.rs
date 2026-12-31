@@ -1185,7 +1185,7 @@ pub(crate) mod frames {
 
     #[gpui_kit::test]
     fn keys_walk_the_chat_list_and_open_a_chat(cx: &mut TestAppContext) {
-        let (window, state) = mount(cx);
+        let (window, state) = mount_with_chat_list(cx);
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window, cx);
         // The start screen fades by the real clock and keeps the keys until then.
@@ -1256,7 +1256,7 @@ pub(crate) mod frames {
     }
 
     fn walk_the_teams(cx: &mut TestAppContext, combined: bool) {
-        let (window, state) = mount(cx);
+        let (window, state) = mount_with_chat_list(cx);
         let mut visual = VisualTestContext::from_window(window, cx);
         state.update(&mut visual, |state, cx| {
             state.set_chat_section(teams_core::ChatSection::CombinedView, combined, cx)
@@ -5570,7 +5570,7 @@ pub(crate) mod frames {
     }
 
     /// Mounts with the unified inbox off, which shows upstream's chat list.
-    fn mount_with_chat_list(
+    pub(crate) fn mount_with_chat_list(
         cx: &mut TestAppContext,
     ) -> (gpui_kit::AnyWindowHandle, Entity<AppState>) {
         mount_prepared(cx, false, |app, cx| {

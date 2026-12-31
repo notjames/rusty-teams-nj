@@ -3325,6 +3325,9 @@ impl SidebarView {
     }
     /// Whether every visible section and team in the open list is already collapsed.
     fn all_sections_collapsed(&self, cx: &App) -> bool {
+        if self.inbox.enabled() {
+            return self.all_inbox_sections_collapsed(cx);
+        }
         let state = self.state.read(cx);
         let mut has_target = false;
         let teams_hidden = self.tab == SidebarTab::Chats
