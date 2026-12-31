@@ -70,8 +70,6 @@ Download the build for your platform from this fork's [Releases](https://github.
 - Starts from a local cache, then syncs live over the Teams realtime socket.
 - Never sees your password. The Microsoft session stays in the sign-in browser profile; Google Calendar refresh tokens go to the OS keyring.
 
-Nightly builds of `main` are pre-releases tagged `v<next version>-nightly.<date>`. A nightly updates to newer nightlies and then to the next release.
-
 ## Features
 
 **Chats and channels**
