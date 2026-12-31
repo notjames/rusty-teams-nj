@@ -97,6 +97,105 @@ pub fn matching_aliases(aliases: &[MentionAlias], query: &str) -> Vec<MentionAli
     exact
 }
 
+/// Executes a `/alias ...` composer command against `store` and returns a
+/// short status notice for the user. Returns `None` if `input` is not a
+/// `/alias` command.
+pub fn apply_alias_command(
+    store: &Store,
+    input: &str,
+    mentioned_people: &[AliasPerson],
+) -> Option<String> {
+    let trimmed = input.trim();
+    let rest = if trimmed == "/alias" {
+        ""
+    } else if let Some(after) = trimmed.strip_prefix("/alias ") {
+        after.trim()
+    } else {
+        return None;
+    };
+
+    let mut aliases = load_mention_aliases(store);
+    if rest.is_empty() || rest.eq_ignore_ascii_case("list") {
+        if aliases.is_empty() {
+            return Some("No @mention aliases configured.".to_owned());
+        }
+        let summary = aliases
+            .iter()
+            .map(|a| format!("@{} → {}", a.name, a.target.summary()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Some(format!("Aliases: {summary}"));
+    }
+
+    let mut parts = rest.split_whitespace();
+    let first = parts.next().unwrap_or_default();
+    if matches!(first.to_ascii_lowercase().as_str(), "remove" | "rm" | "delete") {
+        let Some(raw_name) = parts.next() else {
+            return Some("Usage: /alias remove <name>".to_owned());
+        };
+        let name = normalize_alias_name(raw_name);
+        if name.is_empty() {
+            return Some("Usage: /alias remove <name>".to_owned());
+        }
+        let before = aliases.len();
+        aliases.retain(|a| normalize_alias_name(&a.name) != name);
+        if aliases.len() == before {
+            return Some(format!("No alias named @{name}."));
+        }
+        save_mention_aliases(store, &aliases);
+        return Some(format!("Removed alias @{name}."));
+    }
+
+    let name = normalize_alias_name(first);
+    if name.is_empty() {
+        return Some(
+            "Usage: /alias <name> everyone|channel|team|@person... | /alias remove <name> | /alias list"
+                .to_owned(),
+        );
+    }
+
+    let target_arg = rest[first.len()..].trim();
+    let target = match target_arg.to_ascii_lowercase().as_str() {
+        "everyone" | "@everyone" => AliasTarget::Everyone,
+        "channel" | "@channel" => AliasTarget::Channel,
+        "team" | "@team" => AliasTarget::Team,
+        _ if !mentioned_people.is_empty() => {
+            let mut deduped = Vec::new();
+            for person in mentioned_people {
+                if !deduped
+                    .iter()
+                    .any(|p: &AliasPerson| p.user_id == person.user_id)
+                {
+                    deduped.push(person.clone());
+                }
+            }
+            AliasTarget::People { members: deduped }
+        }
+        _ => {
+            return Some(
+                "Usage: /alias <name> everyone|channel|team|@person... | /alias remove <name> | /alias list"
+                    .to_owned(),
+            );
+        }
+    };
+
+    let target_summary = target.summary();
+    if let Some(existing) = aliases
+        .iter_mut()
+        .find(|a| normalize_alias_name(&a.name) == name)
+    {
+        existing.name = name.clone();
+        existing.target = target;
+    } else {
+        aliases.push(MentionAlias {
+            name: name.clone(),
+            target,
+        });
+    }
+    save_mention_aliases(store, &aliases);
+    Some(format!("Saved alias @{name} → {target_summary}."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +258,48 @@ mod tests {
             .map(|a| a.name)
             .collect();
         assert_eq!(matched, vec!["here", "hereafter", "myhere"]);
+    }
+
+    #[test]
+    fn alias_command_creates_lists_updates_and_removes() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(apply_alias_command(&store, "hello world", &[]), None);
+
+        let list = apply_alias_command(&store, "/alias list", &[]).unwrap();
+        assert!(list.contains("@here"));
+
+        let added = apply_alias_command(&store, "/alias squad team", &[]).unwrap();
+        assert!(added.contains("@squad"));
+        assert!(
+            load_mention_aliases(&store)
+                .iter()
+                .any(|a| a.name == "squad" && a.target == AliasTarget::Team)
+        );
+
+        let people = vec![
+            AliasPerson {
+                user_id: "u1".to_owned(),
+                display_name: "Alice".to_owned(),
+            },
+            AliasPerson {
+                user_id: "u2".to_owned(),
+                display_name: "Bob".to_owned(),
+            },
+        ];
+        let oncall = apply_alias_command(&store, "/alias @oncall @Alice @Bob", &people).unwrap();
+        assert!(oncall.contains("@oncall"));
+        assert!(
+            load_mention_aliases(&store).iter().any(|a| {
+                a.name == "oncall"
+                    && a.target
+                        == AliasTarget::People {
+                            members: people.clone(),
+                        }
+            })
+        );
+
+        let removed = apply_alias_command(&store, "/alias remove squad", &[]).unwrap();
+        assert!(removed.contains("Removed alias @squad"));
+        assert!(!load_mention_aliases(&store).iter().any(|a| a.name == "squad"));
     }
 }

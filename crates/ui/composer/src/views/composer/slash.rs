@@ -34,6 +34,7 @@ pub const NO_RESULTS: &str = "composer.slash.no_results";
 pub enum SlashCommand {
     Presence(ForcedKind),
     ResetPresence,
+    Alias,
     CodeBlock,
     Gif,
     Goto,
@@ -69,7 +70,8 @@ pub struct SlashContext {
 }
 
 impl SlashCommand {
-    pub const ALL: [SlashCommand; 24] = [
+    pub const ALL: [SlashCommand; 25] = [
+        SlashCommand::Alias,
         SlashCommand::Presence(ForcedKind::Available),
         SlashCommand::Presence(ForcedKind::Away),
         SlashCommand::Presence(ForcedKind::BeRightBack),
@@ -98,6 +100,7 @@ impl SlashCommand {
 
     pub fn name(self) -> &'static str {
         match self {
+            SlashCommand::Alias => "alias",
             SlashCommand::Presence(ForcedKind::Available) => "available",
             SlashCommand::Presence(ForcedKind::Away) => "away",
             SlashCommand::Presence(ForcedKind::BeRightBack) => "brb",
@@ -127,6 +130,7 @@ impl SlashCommand {
 
     pub fn description(self) -> String {
         tr(match self {
+            SlashCommand::Alias => "composer.slash.desc_alias",
             SlashCommand::Presence(ForcedKind::Available) => "composer.slash.desc_available",
             SlashCommand::Presence(ForcedKind::Away) => "composer.slash.desc_away",
             SlashCommand::Presence(ForcedKind::BeRightBack) => "composer.slash.desc_brb",
@@ -454,6 +458,9 @@ impl Composer {
     ) {
         let chat_id = self.conversation_id.clone().unwrap_or_default();
         match command {
+            SlashCommand::Alias => {
+                self.replace_text(0..0, "/alias ", 7, window, cx);
+            }
             SlashCommand::Presence(kind) => self.set_presence(
                 Some(ForcedAvailability {
                     kind,

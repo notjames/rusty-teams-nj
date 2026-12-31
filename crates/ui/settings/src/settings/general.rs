@@ -417,7 +417,7 @@ fn mention_aliases_row(app: &Entity<AppState>, cx: &App) -> Div {
                             div()
                                 .text_size(px(12.))
                                 .text_color(theme::text_muted())
-                                .child("Default @here maps to @Everyone (or @Channel in channels). Stored in meta key `mention_aliases`."),
+                                .child("Use `/alias <name> everyone|channel|team|@person...`, `/alias remove <name>`, or `/alias list` in any chat. Default @here maps to @Everyone (or @Channel in channels)."),
                         ),
                 )
                 .child(
