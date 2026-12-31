@@ -332,7 +332,9 @@ impl ConversationView {
             self.pointer_on = PointerOn::default();
             self.sync_generation += 1;
             self.draft.update(cx, |draft, cx| draft.reset(window, cx));
-            let saved_draft = self.app.read(cx).new_chat_draft.clone();
+            let saved_draft = (!self.pinned)
+                .then(|| self.app.read(cx).new_chat_draft.clone())
+                .flatten();
             if let Some(saved) = saved_draft {
                 let chips: Vec<Pick> = saved
                     .people
@@ -354,8 +356,9 @@ impl ConversationView {
                     }
                 });
             }
+            let draft_id = self.new_chat_draft_id();
             self.composer.update(cx, |composer, cx| {
-                composer.set_conversation(state::new_chat_draft::NEW_CHAT_DRAFT_ID, window, cx)
+                composer.set_conversation(draft_id, window, cx)
             });
             self.on_draft_changed(window, cx);
             self.rebuild(true, cx);
@@ -419,11 +422,27 @@ impl ConversationView {
             }
         });
     }
+    /// The saved new chat belongs to the main window. A window of its own has no stored draft,
+    /// so it stays open while it holds text.
+    fn new_chat_draft_id(&self) -> &'static str {
+        match self.pinned {
+            true => "",
+            false => state::new_chat_draft::NEW_CHAT_DRAFT_ID,
+        }
+    }
+
+    fn save_new_chat_meta(&self, cx: &mut Context<Self>) {
+        if self.pinned {
+            return;
+        }
+        let meta = self.draft.read(cx).to_meta(cx);
+        self.app
+            .update(cx, |state, cx| state.save_new_chat_draft_meta(meta, cx));
+    }
+
     pub(super) fn leave_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.draft_active && self.draft_created.is_none() {
-            let meta = self.draft.read(cx).to_meta(cx);
-            self.app
-                .update(cx, |state, cx| state.save_new_chat_draft_meta(meta, cx));
+            self.save_new_chat_meta(cx);
         }
         self.keep_unsent_new_chat(cx);
         self.keep_started_new_chat(cx);
@@ -488,13 +507,10 @@ impl ConversationView {
                     self.open(Selection::Chat(chat_id), window, cx)
                 }
                 None => {
+                    let draft_id = self.new_chat_draft_id();
                     self.composer.update(cx, |composer, cx| {
-                        composer.follow_recipients(state::new_chat_draft::NEW_CHAT_DRAFT_ID, cx);
-                        composer.set_conversation(
-                            state::new_chat_draft::NEW_CHAT_DRAFT_ID,
-                            window,
-                            cx,
-                        );
+                        composer.follow_recipients(draft_id, cx);
+                        composer.set_conversation(draft_id, window, cx);
                     });
                     self.shared.cancel_bulk_delete();
                     self.current = None;
@@ -503,9 +519,7 @@ impl ConversationView {
                 }
             }
         }
-        let meta = self.draft.read(cx).to_meta(cx);
-        self.app
-            .update(cx, |state, cx| state.save_new_chat_draft_meta(meta, cx));
+        self.save_new_chat_meta(cx);
         let draft = self.draft.read(cx);
         let (chips, group_name) = (draft.chips().to_vec(), draft.group_name(cx));
         let placeholder = move || composer_placeholder(&chips, &group_name);

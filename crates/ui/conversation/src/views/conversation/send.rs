@@ -961,9 +961,11 @@ impl ConversationView {
                     });
                 }
                 self.draft_created = Some((user_ids, chat_id.clone()));
-                self.app.update(cx, |state, cx| {
-                    state.clear_new_chat_draft_state(cx);
-                });
+                if !self.pinned {
+                    self.app.update(cx, |state, cx| {
+                        state.clear_new_chat_draft_state(cx);
+                    });
+                }
                 self.show_started_chat(chat_id, window, cx);
             }
             NewChatResult::Failed {
