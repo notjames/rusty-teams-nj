@@ -56,6 +56,7 @@ fn main() {
         "src/apm.rs",
         "src/linux_dmabuf.rs",
         "src/noise_hook.rs",
+        "src/playout_hook.rs",
         "src/vaapi_probe.rs",
         "src/audio_mixer.rs",
         "src/packet_trailer.rs",
@@ -96,12 +97,14 @@ fn main() {
         "src/video_decoder_factory.cpp",
         "src/synthetic_audio_device.cpp",
         "src/adm_proxy.cpp",
+        "src/playout_gain.cpp",
         "src/audio_resampler.cpp",
         "src/frame_cryptor.cpp",
         "src/global_task_queue.cpp",
         "src/prohibit_libsrtp_initialization.cpp",
         "src/apm.cpp",
         "src/noise_hook.cpp",
+        "src/playout_hook.cpp",
         "src/vaapi_probe.cpp",
         "src/audio_mixer.cpp",
         "src/av1_bitstream.cpp",
@@ -165,8 +168,10 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib=mfplat");
             println!("cargo:rustc-link-lib=dylib=mfuuid");
             println!("cargo:rustc-link-lib=dylib=mf");
+            println!("cargo:rustc-link-lib=dylib=avrt");
 
             builder
+                .file("src/win_converted_playout.cpp")
                 .file("src/mf/mf_encoder_factory.cpp")
                 .file("src/mf/mf_h264_encoder_impl.cpp")
                 .define("USE_MF_VIDEO_CODEC", "1")
@@ -368,6 +373,7 @@ fn main() {
                 .file("src/objc_video_factory.mm")
                 .file("src/objc_video_frame_buffer.mm")
                 .file("src/mac_output_format_watcher.mm")
+                .file("src/mac_capture_buffer.mm")
                 .flag("-stdlib=libc++")
                 .flag("-std=c++20")
                 .flag("-Wno-nullability-completeness");

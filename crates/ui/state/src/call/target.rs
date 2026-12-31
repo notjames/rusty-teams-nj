@@ -18,10 +18,36 @@ pub fn plan_for_chat(chat: &ChatRecord, me: Option<&Person>) -> Option<CallPlan>
     {
         return None;
     }
+    let fallback_title =
+        Some(chat.title.trim()).filter(|title| !title.is_empty() && *title != "Unknown User");
     let callees: Vec<(String, String)> = others(chat, me)
         .into_iter()
         .filter(|(user_id, _)| !user_id.as_deref().is_some_and(is_bot_id))
-        .filter_map(|(user_id, name)| Some((format!("{ORGID_PREFIX}{}", user_id?), name)))
+        .filter_map(|(user_id, name)| {
+            let id = user_id?;
+            let mri = if id.starts_with("8:") {
+                id
+            } else if id.starts_with("live:") {
+                format!("8:{id}")
+            } else if id.starts_with(".cid.")
+                || (chat.id.starts_with("19:uni01_")
+                    && !id.contains(':')
+                    && uuid::Uuid::try_parse(&id).is_err())
+            {
+                chatsvc::personal::mri_for_user_id(&id)
+            } else {
+                format!("{ORGID_PREFIX}{id}")
+            };
+            let display = if is_one_on_one(chat)
+                && (name.trim().is_empty() || name.trim() == "Unknown User")
+                && let Some(title) = fallback_title
+            {
+                title.to_owned()
+            } else {
+                name
+            };
+            Some((mri, display))
+        })
         .collect();
     let title = match callees.as_slice() {
         [] => return None,
@@ -35,6 +61,26 @@ pub fn plan_for_chat(chat: &ChatRecord, me: Option<&Person>) -> Option<CallPlan>
 /// without anyone else to call has one too.
 pub fn has_group_room(chat: &ChatRecord) -> bool {
     chat.kind.eq_ignore_ascii_case(GROUP_KIND) && !is_notes_chat(&chat.id)
+}
+
+/// Teams' `maxRosterSizeInGroupChatChatServiceLimit`: a bigger group has only Meet now, which
+/// rings nobody.
+pub const MAX_RINGING_GROUP: usize = 20;
+
+pub fn too_big_to_ring(chat: &ChatRecord) -> bool {
+    has_group_room(chat) && chat.members.len() > MAX_RINGING_GROUP
+}
+
+pub fn too_big_to_ring_text() -> String {
+    app_base::ui_locale::tr_with(
+        "calls.chrome.group_too_big",
+        &[("count", &MAX_RINGING_GROUP.to_string())],
+    )
+}
+
+/// Teams asks before it rings a group of three or more.
+pub fn asks_before_ringing(chat: &ChatRecord) -> bool {
+    has_group_room(chat) && !too_big_to_ring(chat) && chat.members.len() > 2
 }
 
 /// Teams starts the Echo test call from the Echo chat's call buttons.
@@ -54,11 +100,26 @@ pub fn is_organizer(meeting: &LiveMeeting, me: Option<&Person>) -> bool {
     me.is_some_and(|me| organized_by(meeting, &me.user_id))
 }
 
+/// Whether two user ids name the same person: a bare id and the same id as an
+/// `8:orgid:` MRI name one user, as do ids that differ only in case.
+pub(super) fn same_user_id(left: &str, right: &str) -> bool {
+    bare_user_id(left).eq_ignore_ascii_case(bare_user_id(right))
+}
+
+fn bare_user_id(id: &str) -> &str {
+    let trimmed = id.trim();
+    trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ORGID_PREFIX))
+        .then(|| &trimmed[8..])
+        .unwrap_or(trimmed)
+}
+
 /// Whether `organizer_id` organizes the running meeting. A meeting without a known organizer
 /// belongs to nobody.
 pub fn organized_by(meeting: &LiveMeeting, organizer_id: &str) -> bool {
     meeting.organizer_id.as_deref().is_some_and(|organizer| {
-        !organizer.is_empty() && organizer.eq_ignore_ascii_case(organizer_id)
+        !organizer.trim().is_empty() && same_user_id(organizer, organizer_id)
     })
 }
 
@@ -180,6 +241,11 @@ mod tests {
             passcode: None,
         };
         assert!(is_organizer(&meeting, Some(&me())));
+        let mri = LiveMeeting {
+            organizer_id: Some("8:orgid:me-id".into()),
+            ..meeting.clone()
+        };
+        assert!(is_organizer(&mri, Some(&me())));
         let other = LiveMeeting {
             organizer_id: Some("someone".into()),
             ..meeting.clone()

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        File bugs on [danieldaeschle/rusty-teams](https://github.com/danieldaeschle/rusty-teams/issues). Prefer **Settings → Help → Create support package**, then attach those files. Do not paste tokens, cookies, or passwords.
+        File bugs on [notjames/rusty-teams-nj](https://github.com/notjames/rusty-teams-nj/issues). Prefer **Settings → Help → Create support package**, then attach those files. Do not paste tokens, cookies, or passwords.
         A hang dump can contain sign-in tokens and messages from memory, so share it only with people you trust.
   - type: textarea
     id: what-happened
@@ -40,6 +40,14 @@ body:
         - Linux
         - macOS
         - Windows
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: Operating system version
+      description: On Linux the distribution and its version, the desktop and the session (Wayland or X11). "Linux" alone is not enough.
+      placeholder: "Fedora 43, GNOME, Wayland / Windows 11 / macOS 26"
     validations:
       required: true
   - type: textarea

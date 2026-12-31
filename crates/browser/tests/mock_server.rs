@@ -1,3 +1,6 @@
+// The Windows app does not use this crate, and these tests take 97 s there, 5 s on Linux.
+#![cfg(not(windows))]
+
 mod common;
 
 use std::sync::atomic::Ordering;
@@ -698,6 +701,26 @@ async fn watchdog_restarts_a_hung_renderer_with_a_graceful_close() {
 }
 
 #[tokio::test]
+async fn a_restart_after_a_hang_leaves_one_teams_tab() {
+    let harness = harness().await;
+    harness.browser.ensure_running().await.unwrap();
+    let mut watchdog = Watchdog::spawn(harness.browser.clone(), fast_watchdog());
+    assert_eq!(
+        next_event(&mut watchdog.events).await,
+        BrowserEvent::Started
+    );
+
+    *harness.launcher.foreign.lock().unwrap() = Some(vec![TEAMS, TEAMS, TEAMS, FOREIGN]);
+    harness.mock.stop_answering(false);
+    assert_eq!(next_event(&mut watchdog.events).await, BrowserEvent::Hung);
+    assert_eq!(
+        next_event(&mut watchdog.events).await,
+        BrowserEvent::Restarted
+    );
+    assert_eq!(harness.mock.urls(), [TEAMS, FOREIGN]);
+}
+
+#[tokio::test]
 async fn hung_stop_falls_back_to_kill_when_close_is_ignored() {
     let harness = harness().await;
     harness.browser.ensure_running().await.unwrap();
@@ -715,6 +738,47 @@ async fn hung_stop_falls_back_to_kill_when_close_is_ignored() {
     );
     assert_eq!(*harness.launcher.kills.lock().unwrap(), 1);
     assert_eq!(harness.launcher.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn watchdog_backs_off_repeated_hung_restarts() {
+    let harness = harness().await;
+    harness.browser.ensure_running().await.unwrap();
+    let config = WatchdogConfig {
+        probe_interval: Duration::from_millis(600),
+        ..fast_watchdog()
+    };
+    let mut watchdog = Watchdog::spawn(harness.browser.clone(), config);
+    assert_eq!(
+        next_event(&mut watchdog.events).await,
+        BrowserEvent::Started
+    );
+
+    // Keep the mock hung across the relaunch so no slow-wakeup race can produce an Ok probe
+    // before the test re-arms the hang.
+    harness.mock.set_stay_hung(true);
+    assert_eq!(next_event(&mut watchdog.events).await, BrowserEvent::Hung);
+    assert_eq!(
+        next_event(&mut watchdog.events).await,
+        BrowserEvent::Restarted
+    );
+
+    let first_restart_seen = tokio::time::Instant::now();
+    assert_eq!(next_event(&mut watchdog.events).await, BrowserEvent::Hung);
+    let second_gap = first_restart_seen.elapsed();
+    // With 600 ms probe_interval and 200 ms probe timeout, two unbacked-off probes take ~1.6 s;
+    // the 4x cooldown waits at least 2.4 s from restart completion (2.1 s leaves scheduling slack).
+    assert!(
+        second_gap >= Duration::from_millis(2100),
+        "second hung restart happened too quickly: {second_gap:?}"
+    );
+    harness.mock.answer_again();
+    assert_eq!(
+        next_event(&mut watchdog.events).await,
+        BrowserEvent::Restarted
+    );
+    assert_eq!(harness.launcher.requests.lock().unwrap().len(), 3);
+    assert_eq!(harness.browser.probe_renderer().await, RendererState::Ok);
 }
 
 #[tokio::test]
@@ -908,6 +972,48 @@ async fn a_foreign_listener_during_start_returns_port_taken_instead_of_timeout()
         matches!(started, Err(BrowserError::PortTaken(_))),
         "{started:?}"
     );
+}
+
+/// Firefox still answers on its port then, so nothing else brings the session back.
+#[tokio::test]
+async fn a_firefox_that_refuses_a_new_session_counts_as_hung() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            // The port check connects without a handshake.
+            let Ok(mut stream) = tokio_tungstenite::accept_async(socket).await else {
+                continue;
+            };
+            while let Some(Ok(Message::Text(text))) = stream.next().await {
+                let call = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+                let answer = serde_json::json!({
+                    "id": call["id"], "type": "error", "error": "session not created",
+                    "message": "Maximum number of active sessions",
+                });
+                if stream
+                    .send(Message::text(answer.to_string()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
+    let harness = harness().await;
+    let mut config = harness.browser.config().clone().with_port(port);
+    config.engine = browser::Engine::Firefox;
+    let browser =
+        browser::Browser::with_launcher(config, harness.launcher.clone(), Default::default());
+    assert!(matches!(
+        browser.tabs().await,
+        Err(BrowserError::SessionTaken(_))
+    ));
+    assert_eq!(browser.probe_renderer().await, RendererState::Hung);
 }
 
 #[tokio::test]

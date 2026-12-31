@@ -20,6 +20,7 @@ use parking_lot::Mutex;
 use webrtc_sys::{peer_connection_factory as sys_pcf, rtc_error as sys_err, webrtc as sys_rtc};
 
 use crate::{
+    MediaType, RtcError,
     audio_source::native::NativeAudioSource,
     audio_track::RtcAudioTrack,
     imp::{audio_track as imp_at, peer_connection as imp_pc, video_track as imp_vt},
@@ -28,7 +29,6 @@ use crate::{
     rtp_parameters::RtpCapabilities,
     video_source::native::NativeVideoSource,
     video_track::RtcVideoTrack,
-    MediaType, RtcError,
 };
 
 lazy_static! {
@@ -39,7 +39,10 @@ fn ensure_log_sink() {
     let mut log_sink = LOG_SINK.lock();
     if log_sink.is_none() {
         *log_sink = Some(sys_rtc::ffi::new_log_sink(|msg, _| {
-            let msg = msg.strip_suffix("\r\n").or(msg.strip_suffix('\n')).unwrap_or(&msg);
+            let msg = msg
+                .strip_suffix("\r\n")
+                .or(msg.strip_suffix('\n'))
+                .unwrap_or(&msg);
             log::debug!(target: "libwebrtc", "{}", msg);
         }));
     }
@@ -92,7 +95,9 @@ impl PeerConnectionFactory {
         let observer = Arc::new(imp_pc::PeerObserver::default());
         let res = self.sys_handle.create_peer_connection(
             config.into(),
-            Box::new(sys_pcf::PeerConnectionObserverWrapper::new(observer.clone())),
+            Box::new(sys_pcf::PeerConnectionObserverWrapper::new(
+                observer.clone(),
+            )),
         );
 
         match res {
@@ -106,7 +111,8 @@ impl PeerConnectionFactory {
     pub fn create_video_track(&self, label: &str, source: NativeVideoSource) -> RtcVideoTrack {
         RtcVideoTrack {
             handle: imp_vt::RtcVideoTrack::new(
-                self.sys_handle.create_video_track(label.to_string(), source.handle.sys_handle()),
+                self.sys_handle
+                    .create_video_track(label.to_string(), source.handle.sys_handle()),
             ),
         }
     }
@@ -144,23 +150,25 @@ impl PeerConnectionFactory {
     ) -> RtcAudioTrack {
         RtcAudioTrack {
             handle: imp_at::RtcAudioTrack {
-                sys_handle: self
-                    .sys_handle
-                    .create_device_audio_track_with_options(
-                        label.to_string(),
-                        noise_suppression,
-                        auto_gain_control,
-                    ),
+                sys_handle: self.sys_handle.create_device_audio_track_with_options(
+                    label.to_string(),
+                    noise_suppression,
+                    auto_gain_control,
+                ),
             },
         }
     }
 
     pub fn get_rtp_sender_capabilities(&self, media_type: MediaType) -> RtpCapabilities {
-        self.sys_handle.rtp_sender_capabilities(media_type.into()).into()
+        self.sys_handle
+            .rtp_sender_capabilities(media_type.into())
+            .into()
     }
 
     pub fn get_rtp_receiver_capabilities(&self, media_type: MediaType) -> RtpCapabilities {
-        self.sys_handle.rtp_receiver_capabilities(media_type.into()).into()
+        self.sys_handle
+            .rtp_receiver_capabilities(media_type.into())
+            .into()
     }
 
     // ===== Device Management Methods =====
@@ -210,13 +218,17 @@ impl PeerConnectionFactory {
     /// Set the playout device by GUID
     /// This is preferred over index as GUIDs are stable across device hot-plug events.
     pub fn set_playout_device_by_guid(&self, guid: &str) -> bool {
-        self.sys_handle.audio_device().set_playout_device_by_guid(guid.to_string())
+        self.sys_handle
+            .audio_device()
+            .set_playout_device_by_guid(guid.to_string())
     }
 
     /// Set the recording device by GUID
     /// This is preferred over index as GUIDs are stable across device hot-plug events.
     pub fn set_recording_device_by_guid(&self, guid: &str) -> bool {
-        self.sys_handle.audio_device().set_recording_device_by_guid(guid.to_string())
+        self.sys_handle
+            .audio_device()
+            .set_recording_device_by_guid(guid.to_string())
     }
 
     /// Stop recording (clears initialized state, allowing device switch)
@@ -316,7 +328,9 @@ impl PeerConnectionFactory {
     /// Use this when only using NativeAudioSource (no microphone capture needed).
     /// This prevents the microphone from interfering with the audio pipeline.
     pub fn set_adm_recording_enabled(&self, enabled: bool) {
-        self.sys_handle.audio_device().set_adm_recording_enabled(enabled)
+        self.sys_handle
+            .audio_device()
+            .set_adm_recording_enabled(enabled)
     }
 
     /// Check if ADM recording (microphone) is enabled.
@@ -330,7 +344,14 @@ impl PeerConnectionFactory {
     /// delivered via FFI callbacks to the application (e.g., Unity AudioSource).
     /// When enabled, remote audio plays through the platform speakers with AEC.
     pub fn set_adm_playout_enabled(&self, enabled: bool) {
-        self.sys_handle.audio_device().set_adm_playout_enabled(enabled)
+        self.sys_handle
+            .audio_device()
+            .set_adm_playout_enabled(enabled)
+    }
+
+    /// Volume of what the platform speakers play, from 0 (silence) to 1.
+    pub fn set_adm_playout_gain(&self, gain: f32) {
+        self.sys_handle.audio_device().set_adm_playout_gain(gain)
     }
 
     /// Check if ADM playout (speakers) is enabled.
@@ -356,6 +377,14 @@ impl PeerConnectionFactory {
     /// and the proxy returns to synthetic mode.
     pub fn release_platform_adm(&self) {
         self.sys_handle.audio_device().release_platform_adm()
+    }
+
+    /// Terminates and re-inits the Platform ADM after its PulseAudio server went away.
+    ///
+    /// Nothing plays or records afterwards until the devices are selected again. Returns
+    /// false when the ADM is not in use, is not PulseAudio, or the server does not answer.
+    pub fn reinitialize_platform_adm(&self) -> bool {
+        self.sys_handle.audio_device().reinitialize_platform_adm()
     }
 
     /// Returns the current reference count for the Platform ADM.

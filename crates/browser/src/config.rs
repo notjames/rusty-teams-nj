@@ -1,12 +1,18 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use crate::error::BrowserError;
 
-pub const PROFILE_NAME: &str = "rusty-teams-chrome";
-pub const FIREFOX_PROFILE_NAME: &str = "rusty-teams-firefox";
-pub const DEFAULT_PORT: u16 = 9222;
+/// Not upstream's `rusty-teams-chrome`: two apps on one profile end each other's browser, and a
+/// sign-out in one deletes the session of the other. The `nj` sits before the browser, so no
+/// upstream `--account` name gives the same folder.
+pub const PROFILE_NAME: &str = "rusty-teams-nj-chrome";
+pub const FIREFOX_PROFILE_NAME: &str = "rusty-teams-nj-firefox";
+/// Upstream takes 9215 to 10230 (fallbacks, 9222 and its accounts); this range starts above it.
+pub const DEFAULT_PORT: u16 = 11222;
 /// Brings back the loopback debugging port of a Chromium sign-in browser for developer tools:
 /// `1` for [`DEFAULT_PORT`], or a port number.
 pub const DEBUG_PORT_ENV: &str = "TEAMS_DEBUG_PORT";
@@ -38,17 +44,20 @@ pub(crate) const LINUX_CHROME_NAMES: &[&str] = &[
 const MACOS_CHROME_NAMES: [&str; 3] = ["google-chrome", "chromium", "chrome"];
 /// Chromium-based browsers in order of preference; each one gets its own profile, so the user's
 /// everyday browser stays untouched.
-pub(crate) const MACOS_CHROME_APP_PATHS: [&str; 6] = [
+pub(crate) const MACOS_CHROME_APP_PATHS: [&str; 7] = [
     "Google Chrome.app/Contents/MacOS/Google Chrome",
     "Chromium.app/Contents/MacOS/Chromium",
     "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
     "Brave Browser.app/Contents/MacOS/Brave Browser",
+    "Brave Origin.app/Contents/MacOS/Brave Origin",
     "Helium.app/Contents/MacOS/Helium",
     "Vivaldi.app/Contents/MacOS/Vivaldi",
 ];
 /// Firefox-based browsers, tried only when no Chromium browser is installed.
-pub(crate) const MACOS_FIREFOX_APP_PATHS: [&str; 4] = [
+pub(crate) const MACOS_FIREFOX_APP_PATHS: [&str; 5] = [
     "Firefox.app/Contents/MacOS/firefox",
+    // Zen ships as "Zen Browser.app" on macOS; older builds used "Zen.app".
+    "Zen Browser.app/Contents/MacOS/zen",
     "Zen.app/Contents/MacOS/zen",
     "LibreWolf.app/Contents/MacOS/librewolf",
     "Floorp.app/Contents/MacOS/floorp",
@@ -82,10 +91,16 @@ pub(crate) fn flatpak_export_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Whether `path` sits in a directory shaped like a Flatpak export folder.
+pub(crate) fn looks_like_flatpak_export(path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|parent| parent.ends_with(FLATPAK_EXPORTS))
+}
+
 /// The app ID and engine of a Flatpak browser export such as
 /// `/var/lib/flatpak/exports/bin/org.mozilla.firefox`.
 pub(crate) fn flatpak_browser(path: &Path) -> Option<(&'static str, Engine)> {
-    if !path.parent()?.ends_with(FLATPAK_EXPORTS) {
+    if !looks_like_flatpak_export(path) {
         return None;
     }
     let name = path.file_name()?.to_str()?;
@@ -303,14 +318,54 @@ pub enum Engine {
 }
 
 impl Engine {
-    pub fn of_executable(path: &Path) -> Engine {
-        if let Some((_, engine)) = flatpak_browser(path) {
-            engine
-        } else if crate::process::is_firefox_image(&path.to_string_lossy()) {
-            Engine::Firefox
-        } else {
-            Engine::Chromium
+    /// The engine of `path` when it is one of the supported browsers, else `None`.
+    pub fn classify(path: &Path) -> Option<Engine> {
+        if let Some(engine) = Self::classify_executable(path) {
+            return Some(engine);
         }
+        let image = path.to_string_lossy();
+        if crate::process::is_firefox_image(&image) {
+            return Some(Engine::Firefox);
+        }
+        if crate::process::is_chrome_image(&image) {
+            return Some(Engine::Chromium);
+        }
+        None
+    }
+
+    /// The engine of an executable the user picked by path. Exact executable names only:
+    /// process-image prefixes such as `zen` or `chrome` also match `zenity` and `chromedriver`.
+    pub fn classify_executable(path: &Path) -> Option<Engine> {
+        if let Some((_, engine)) = flatpak_browser(path) {
+            return Some(engine);
+        }
+        if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+            let lower = name.to_ascii_lowercase();
+            let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+            if LINUX_FIREFOX_NAMES.contains(&base)
+                || matches!(base, "firefox-esr" | "firefox-bin" | "waterfox")
+            {
+                return Some(Engine::Firefox);
+            }
+            if LINUX_CHROME_NAMES.contains(&base)
+                || matches!(
+                    base,
+                    "google chrome"
+                        | "brave browser"
+                        | "brave origin"
+                        | "microsoft edge"
+                        | "msedge"
+                        | "vivaldi"
+                )
+            {
+                return Some(Engine::Chromium);
+            }
+        }
+        crate::sign_in_choice::bundle_engine(path)
+    }
+
+    pub fn of_executable(path: &Path) -> Engine {
+        Engine::classify(path).unwrap_or(Engine::Chromium)
     }
 }
 
@@ -357,11 +412,27 @@ pub(crate) enum BrowserSearch {
     },
 }
 
+/// The debugging port, the same one for every clone: a new number reaches all of them.
+#[derive(Debug, Clone)]
+pub struct Port(Arc<AtomicU16>);
+
+impl Port {
+    pub fn get(&self) -> u16 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl From<u16> for Port {
+    fn from(port: u16) -> Self {
+        Port(Arc::new(AtomicU16::new(port)))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub platform: Platform,
     pub engine: Engine,
-    pub port: u16,
+    port: Port,
     pub profile: String,
     pub mode_file: PathBuf,
     profile_parent: String,
@@ -532,7 +603,7 @@ impl Config {
                 Config {
                     platform,
                     engine: Engine::Chromium,
-                    port,
+                    port: port.into(),
                     debug_port_forced: false,
                     // Built with the platform's '/' like with_profile_name, not the
                     // host's separator: the string is a Linux path whoever builds it.
@@ -558,7 +629,7 @@ impl Config {
                 Config {
                     platform,
                     engine: Engine::Chromium,
-                    port,
+                    port: port.into(),
                     debug_port_forced: false,
                     profile: format!("{}/{}", path_text(&data_dir), PROFILE_NAME),
                     mode_file: data_dir.join(format!("{PROFILE_NAME}.mode")),
@@ -586,7 +657,7 @@ impl Config {
                 Config {
                     platform,
                     engine: Engine::Chromium,
-                    port,
+                    port: port.into(),
                     debug_port_forced: false,
                     profile: format!("{local}\\{PROFILE_NAME}"),
                     mode_file: PathBuf::from(to_local(&format!("{local}\\{PROFILE_NAME}.mode"))),
@@ -599,8 +670,27 @@ impl Config {
         Ok(config)
     }
 
+    pub fn port(&self) -> u16 {
+        self.port.get()
+    }
+
+    pub(crate) fn shared_port(&self) -> Port {
+        self.port.clone()
+    }
+
+    /// Call right before the browser starts. A Firefox can be driven by any program that knows the
+    /// port and is faster than the app, and the number of an earlier start can be known.
+    pub(crate) fn renew_port(&self) {
+        let ours = matches!(self.platform, Platform::Linux | Platform::Macos)
+            && self.engine == Engine::Firefox
+            && !self.debug_port_forced;
+        if ours && let Some(port) = crate::launch::random_free_port() {
+            self.port.0.store(port, Ordering::Release);
+        }
+    }
+
     pub fn with_port(mut self, port: u16) -> Config {
-        self.port = port;
+        self.port = port.into();
         self
     }
 
@@ -608,7 +698,7 @@ impl Config {
     /// Any program on the computer can drive a browser through that port, so only a developer
     /// asks for it ([`DEBUG_PORT_ENV`]).
     pub fn with_debug_port(mut self, port: u16) -> Config {
-        self.port = port;
+        self.port = port.into();
         self.debug_port_forced = true;
         self
     }
@@ -826,11 +916,11 @@ mod tests {
         let config = Config::resolve(Platform::Wsl, 9222, &windows_inputs(&to_local)).unwrap();
         assert_eq!(
             config.profile,
-            r"C:\Users\me\AppData\Local\rusty-teams-chrome"
+            r"C:\Users\me\AppData\Local\rusty-teams-nj-chrome"
         );
         assert_eq!(
             config.mode_file,
-            PathBuf::from("/mnt/c/Users/me/AppData/Local/rusty-teams-chrome.mode")
+            PathBuf::from("/mnt/c/Users/me/AppData/Local/rusty-teams-nj-chrome.mode")
         );
         let BrowserSearch::Files(files) = &config.search else {
             panic!("expected files")
@@ -848,7 +938,7 @@ mod tests {
         let config = Config::resolve(Platform::Windows, 9222, &windows_inputs(&to_local)).unwrap();
         assert_eq!(
             config.mode_file,
-            PathBuf::from(r"C:\Users\me\AppData\Local\rusty-teams-chrome.mode")
+            PathBuf::from(r"C:\Users\me\AppData\Local\rusty-teams-nj-chrome.mode")
         );
     }
 
@@ -858,7 +948,7 @@ mod tests {
         let config = Config::resolve(Platform::Windows, 9222, &windows_inputs(&to_local)).unwrap();
         assert_eq!(
             config.profile,
-            r"C:\Users\me\AppData\Local\rusty-teams-chrome"
+            r"C:\Users\me\AppData\Local\rusty-teams-nj-chrome"
         );
         let BrowserSearch::Files(files) = &config.search else {
             panic!("expected files")
@@ -915,10 +1005,10 @@ mod tests {
             to_local: &to_local,
         };
         let config = Config::resolve(Platform::Linux, 9222, &inputs).unwrap();
-        assert_eq!(config.profile, "/home/u/.local/share/rusty-teams-chrome");
+        assert_eq!(config.profile, "/home/u/.local/share/rusty-teams-nj-chrome");
         assert_eq!(
             config.mode_file,
-            PathBuf::from("/home/u/.local/share/rusty-teams-chrome.mode")
+            PathBuf::from("/home/u/.local/share/rusty-teams-nj-chrome.mode")
         );
     }
 
@@ -934,11 +1024,11 @@ mod tests {
         let config = Config::resolve(Platform::Macos, 9222, &inputs).unwrap();
         assert_eq!(
             config.profile,
-            "/Users/joe/Library/Application Support/rusty-teams-chrome"
+            "/Users/joe/Library/Application Support/rusty-teams-nj-chrome"
         );
         assert_eq!(
             config.mode_file,
-            PathBuf::from("/Users/joe/Library/Application Support/rusty-teams-chrome.mode")
+            PathBuf::from("/Users/joe/Library/Application Support/rusty-teams-nj-chrome.mode")
         );
         let BrowserSearch::FilesThenNamed { files, names } = &config.search else {
             panic!("expected files then named")
@@ -953,6 +1043,9 @@ mod tests {
         );
         assert!(files.contains(&PathBuf::from(
             "/Applications/Helium.app/Contents/MacOS/Helium"
+        )));
+        assert!(files.contains(&PathBuf::from(
+            "/Applications/Brave Origin.app/Contents/MacOS/Brave Origin"
         )));
         assert!(names.iter().any(|name| name == "google-chrome"));
         assert_eq!(
@@ -994,18 +1087,44 @@ mod tests {
     }
 
     #[test]
+    fn every_start_of_a_firefox_has_a_new_port_that_all_clones_see() {
+        let firefox = Config {
+            engine: Engine::Firefox,
+            ..resolved(Platform::Linux)
+        }
+        .with_port(9333);
+        let clone = firefox.clone();
+        let mut seen = std::collections::HashSet::from([9333]);
+        for _ in 0..3 {
+            firefox.renew_port();
+            assert_eq!(clone.port(), firefox.port());
+            seen.insert(clone.port());
+        }
+        assert!(seen.len() > 2, "{seen:?}");
+        let asked_for = firefox.clone().with_debug_port(9444);
+        asked_for.renew_port();
+        let chromium = resolved(Platform::Linux).with_port(9555);
+        chromium.renew_port();
+        assert_eq!((asked_for.port(), chromium.port()), (9444, 9555));
+    }
+
+    #[test]
     fn overrides_port_and_profile_name() {
         let to_local = |path: &str| windows_path_to_wsl(path);
         let config = Config::resolve(Platform::Wsl, 9222, &windows_inputs(&to_local))
             .unwrap()
             .with_port(9333)
-            .with_profile_name("rusty-teams-chrome-test");
-        assert_eq!(config.port, 9333);
+            .with_profile_name("rusty-teams-nj-chrome-test");
+        assert_eq!(config.port(), 9333);
         assert_eq!(
             config.profile,
-            r"C:\Users\me\AppData\Local\rusty-teams-chrome-test"
+            r"C:\Users\me\AppData\Local\rusty-teams-nj-chrome-test"
         );
-        assert!(config.mode_file.ends_with("rusty-teams-chrome-test.mode"));
+        assert!(
+            config
+                .mode_file
+                .ends_with("rusty-teams-nj-chrome-test.mode")
+        );
     }
 
     #[test]
@@ -1086,8 +1205,19 @@ mod tests {
         assert_eq!(config.engine, Engine::Firefox);
         assert_eq!(
             config.profile,
-            "/Users/joe/Library/Application Support/rusty-teams-firefox"
+            "/Users/joe/Library/Application Support/rusty-teams-nj-firefox"
         );
+        let found = find_browser(&config.search, &OsString::new(), &|path| {
+            path == Path::new(zen)
+        });
+        assert_eq!(found.unwrap(), PathBuf::from(zen));
+    }
+
+    #[test]
+    fn zen_browser_app_is_found_as_the_firefox_fallback() {
+        let zen = "/Applications/Zen Browser.app/Contents/MacOS/zen";
+        let config = select(&[zen], None);
+        assert_eq!(config.engine, Engine::Firefox);
         let found = find_browser(&config.search, &OsString::new(), &|path| {
             path == Path::new(zen)
         });
@@ -1136,7 +1266,7 @@ mod tests {
         assert_eq!(chromium.engine, Engine::Chromium);
         assert_eq!(
             Path::new(&chromium.profile),
-            Path::new("/home/joe/.local/share/rusty-teams-chrome")
+            Path::new("/home/joe/.local/share/rusty-teams-nj-chrome")
         );
         let BrowserSearch::Files(files) = &chromium.search else {
             panic!("expected the chosen path")
@@ -1155,7 +1285,7 @@ mod tests {
         assert_eq!(firefox.engine, Engine::Firefox);
         assert_eq!(
             Path::new(&firefox.profile),
-            Path::new("/home/joe/.local/share/rusty-teams-firefox")
+            Path::new("/home/joe/.local/share/rusty-teams-nj-firefox")
         );
     }
 
@@ -1165,11 +1295,11 @@ mod tests {
         assert_eq!(chromium.engine, Engine::Chromium);
         assert_eq!(
             Path::new(&chromium.profile),
-            Path::new("/home/joe/.var/app/org.chromium.Chromium/data/rusty-teams-chrome")
+            Path::new("/home/joe/.var/app/org.chromium.Chromium/data/rusty-teams-nj-chrome")
         );
         assert_eq!(
             chromium.mode_file,
-            PathBuf::from("/home/joe/.local/share/rusty-teams-chrome.mode")
+            PathBuf::from("/home/joe/.local/share/rusty-teams-nj-chrome.mode")
         );
 
         let firefox =
@@ -1177,12 +1307,12 @@ mod tests {
         assert_eq!(firefox.engine, Engine::Firefox);
         assert_eq!(
             Path::new(&firefox.profile),
-            Path::new("/home/joe/.var/app/org.mozilla.firefox/data/rusty-teams-firefox")
+            Path::new("/home/joe/.var/app/org.mozilla.firefox/data/rusty-teams-nj-firefox")
         );
-        let second_account = firefox.with_profile_name("rusty-teams-firefox-2");
+        let second_account = firefox.with_profile_name("rusty-teams-nj-firefox-2");
         assert_eq!(
             Path::new(&second_account.profile),
-            Path::new("/home/joe/.var/app/org.mozilla.firefox/data/rusty-teams-firefox-2")
+            Path::new("/home/joe/.var/app/org.mozilla.firefox/data/rusty-teams-nj-firefox-2")
         );
     }
 
@@ -1207,7 +1337,7 @@ mod tests {
                 &|_| false,
             );
         assert!(matches!(config.search, BrowserSearch::Named(_)));
-        assert_eq!(config.profile, "/data/rusty-teams-chrome");
+        assert_eq!(config.profile, "/data/rusty-teams-nj-chrome");
     }
 
     #[test]
@@ -1216,27 +1346,27 @@ mod tests {
         assert_eq!(firefox.engine, Engine::Firefox);
         assert_eq!(
             Path::new(&firefox.profile),
-            Path::new("/home/joe/snap/firefox/common/rusty-teams-firefox")
+            Path::new("/home/joe/snap/firefox/common/rusty-teams-nj-firefox")
         );
         assert_eq!(
             firefox.mode_file,
-            PathBuf::from("/home/joe/.local/share/rusty-teams-firefox.mode")
+            PathBuf::from("/home/joe/.local/share/rusty-teams-nj-firefox.mode")
         );
-        let second_account = firefox.with_profile_name("rusty-teams-firefox-2");
+        let second_account = firefox.with_profile_name("rusty-teams-nj-firefox-2");
         assert_eq!(
             Path::new(&second_account.profile),
-            Path::new("/home/joe/snap/firefox/common/rusty-teams-firefox-2")
+            Path::new("/home/joe/snap/firefox/common/rusty-teams-nj-firefox-2")
         );
         let under_snap = select_on_linux("/snap/firefox/current/usr/lib/firefox/firefox");
         assert_eq!(
             Path::new(&under_snap.profile),
-            Path::new("/home/joe/snap/firefox/common/rusty-teams-firefox")
+            Path::new("/home/joe/snap/firefox/common/rusty-teams-nj-firefox")
         );
         let other = select_on_linux("/snap/bin/firefox-test");
         assert_eq!(other.engine, Engine::Firefox);
         assert_eq!(
             Path::new(&other.profile),
-            Path::new("/home/joe/snap/firefox-test/common/rusty-teams-firefox")
+            Path::new("/home/joe/snap/firefox-test/common/rusty-teams-nj-firefox")
         );
     }
 
@@ -1279,7 +1409,7 @@ mod tests {
         assert_eq!(config.engine, Engine::Firefox);
         assert_eq!(
             Path::new(&config.profile),
-            Path::new("/home/joe/snap/firefox/common/rusty-teams-firefox")
+            Path::new("/home/joe/snap/firefox/common/rusty-teams-nj-firefox")
         );
     }
 
@@ -1292,14 +1422,14 @@ mod tests {
         assert_eq!(firefox.engine, Engine::Firefox);
         assert_eq!(
             Path::new(&firefox.profile),
-            Path::new("/home/joe/snap/firefox/common/rusty-teams-firefox")
+            Path::new("/home/joe/snap/firefox/common/rusty-teams-nj-firefox")
         );
         let distro = directory.path().join("firefox-distro");
         std::fs::write(&distro, "#!/bin/sh\nexec /usr/lib/firefox/firefox \"$@\"\n").unwrap();
         let distro = select_on_linux(distro.to_str().unwrap());
         assert_eq!(
             Path::new(&distro.profile),
-            Path::new("/home/joe/.local/share/rusty-teams-firefox")
+            Path::new("/home/joe/.local/share/rusty-teams-nj-firefox")
         );
 
         let commented = directory.path().join("firefox-commented");
@@ -1312,7 +1442,7 @@ mod tests {
         let commented = select_on_linux(commented.to_str().unwrap());
         assert_eq!(
             Path::new(&commented.profile),
-            Path::new("/home/joe/.local/share/rusty-teams-firefox")
+            Path::new("/home/joe/.local/share/rusty-teams-nj-firefox")
         );
 
         let quoted_hash = directory.path().join("firefox-quoted-hash");
@@ -1352,7 +1482,7 @@ mod tests {
         let firefox = select_on_linux(selected.to_str().unwrap());
         assert_eq!(
             Path::new(&firefox.profile),
-            Path::new("/home/joe/snap/firefox/common/rusty-teams-firefox")
+            Path::new("/home/joe/snap/firefox/common/rusty-teams-nj-firefox")
         );
     }
 
@@ -1362,7 +1492,7 @@ mod tests {
         assert_eq!(firefox.engine, Engine::Firefox);
         assert_eq!(
             Path::new(&firefox.profile),
-            Path::new("/home/joe/.local/share/rusty-teams-firefox")
+            Path::new("/home/joe/.local/share/rusty-teams-nj-firefox")
         );
         assert_eq!(snap_browser(Path::new("/usr/lib/firefox/firefox")), None);
         assert_eq!(
@@ -1390,14 +1520,17 @@ mod tests {
                 &|_| true,
             );
         assert_eq!(config.engine, Engine::Firefox);
-        assert_eq!(config.profile, "/data/rusty-teams-firefox");
+        assert_eq!(config.profile, "/data/rusty-teams-nj-firefox");
     }
 
     #[test]
     fn only_a_flatpak_export_counts_as_a_flatpak_browser() {
         let renamed = select_on_linux("/opt/bin/org.mozilla.firefox");
         assert_eq!(renamed.engine, Engine::Chromium);
-        assert_eq!(renamed.profile, "/home/joe/.local/share/rusty-teams-chrome");
+        assert_eq!(
+            renamed.profile,
+            "/home/joe/.local/share/rusty-teams-nj-chrome"
+        );
         assert_eq!(
             flatpak_browser(Path::new("/var/lib/flatpak/exports/bin/org.gnome.Epiphany")),
             None
@@ -1433,7 +1566,7 @@ mod tests {
         assert!(!resolved(Platform::Windows).uses_pipe());
         let forced = resolved(Platform::Linux).with_debug_port(9333);
         assert!(!forced.uses_pipe());
-        assert_eq!(forced.port, 9333);
+        assert_eq!(forced.port(), 9333);
         // A later account port keeps the developer's request for a port.
         assert!(!forced.clone().with_port(9444).uses_pipe());
         assert!(forced.debug_port_requested());

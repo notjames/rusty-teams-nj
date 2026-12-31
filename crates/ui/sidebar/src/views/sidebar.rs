@@ -1,24 +1,46 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use chrono::{Local, Utc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{
+    Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use store::{ChannelNotificationLevel, ChannelNotifications, Store};
-use teams_core::ChatSection;
+use store::{
+    ChannelNotificationLevel, ChannelNotifications, ChannelRecord, MessageImportance, SidebarTeam,
+    Store,
+};
+use teams_core::{ChatSection, FolderSort, TeamChange, team_avatar_key};
 
 use super::activity_panel::ActivityPanel;
+use super::avatar::{collect_missing_faces, spec_avatar, team_avatar, with_presence};
 use super::channel_admin_dialogs::{confirm_delete_channel, open_edit_channel_dialog};
+use super::channel_menu::channel_menu;
+use super::chat_menu::{ChatMenuTarget, MenuContext, chat_menu};
+use super::create_channel_dialog::open_create_channel_dialog;
 use super::last_views::LastViews;
+use super::leave_team_dialog::confirm_leave_team;
 use super::profile_card::previews_profile;
 use super::scroll_edge::{scroll_offset, with_top_edge};
 use super::section_dialog::{SectionNameTarget, open_section_name_dialog};
-use super::shortcuts::{COLLAPSE_ALL_LABEL, MARK_ALL_READ_LABEL, keys_for_label};
+use super::section_icon::section_icon_picture;
+use super::shortcuts::{
+    COLLAPSE_ALL_LABEL, MARK_ALL_READ_LABEL, keys_for_label, with_current_keys,
+};
+use super::team_dialogs::{confirm_end_team, open_edit_team_dialog};
 use super::widgets::{
-    count_badge, icon, menu_hint_row, menu_icon, page_header, symbol, unread_marker,
+    Unread, count_badge, icon, menu_hint_row, menu_icon, page_header, page_header_with_note,
+    symbol, unread_marker,
 };
 use crate::agents::AgentsPanel;
 use crate::app_state::{AppEvent, AppState, QuickView, Selection};
@@ -29,32 +51,104 @@ use crate::channel_menu::{
 };
 use crate::chat_actions::TITLE_LIMIT;
 use crate::chat_filter::{ChatFilter, ChatFilterPill, filtered_sections, has_no_matches};
-use crate::data::{AvatarState, Directory, is_pending_folder};
+use crate::data::{AvatarState, Directory, FAVORITES_PLACEHOLDER_ID, is_pending_folder};
 use crate::format;
-use crate::i18n::{tr, tr_args};
+use crate::i18n::{tr, tr_args, tr_shortcut};
 use crate::local_previews::LocalPreview;
 use crate::notice::truncated;
+use crate::quick_view_display::QuickViewDisplay;
 use crate::settings_section::SettingsSection;
 use crate::sidebar_model::{
-    ChannelOrderInput, DateGroupWindow, Step, step_id, visible_channel_ids,
+    AvatarSpec, ChannelOrderInput, ChatItem, DateGroupWindow, MentionBadge, NameStyle, NameWeight,
+    Preview, Section, SectionInput, SectionKind, Step, build_sections, channel_badge,
+    channel_hoisted, channel_name_style, channel_shown, channel_shows_unread, chat_name_style,
+    deleted_chat_preview, empty_folder_hint, older_chats_trigger_resets, step_id,
+    step_id_from_removed, team_badge, team_channel_rows, team_hoisted, team_name_style,
+    teams_badge, teams_have_unread, visible_channel_ids, visible_chat_ids, wants_older_chats,
 };
-use crate::theme;
+use crate::theme::{self, ElevatedSurface as _};
+use app_ui_kit::render::elements::{emoji_label, emoji_text};
 
+mod channel_filter_bar;
+mod chat_drop;
 pub mod chat_filter_bar;
-mod unified;
+pub mod list_cursor;
+pub(super) mod spoken;
+pub mod sync_line;
+
+use app_ui_kit::spoken::{SpokenControl as _, counted, joined};
+use list_cursor::{PINNED_GROUP, Place, Row, cursor_ring, team_group};
+use spoken::{
+    CHANNEL_LEVEL, Fold, ROW_LEVEL, SECTION_LEVEL, SpokenRow as _, channel_label, chat_label,
+    group_label, live_words,
+};
+use sync_line::SyncDisplay;
+mod inbox;
 
 pub const SIDEBAR_SCROLL_DIVIDER: &str = "shell/islands/sidebar/divider-scroll";
 const COLLAPSED_TEAMS_META_KEY: &str = "sidebar_collapsed_teams";
-const CHAT_FILTER_PILLS_META_KEY: &str = "sidebar_unified_filter_pills";
-pub(super) const DEFAULT_SCOPE_PILLS: [crate::chat_filter::ChatFilterPill; 4] = [
-    crate::chat_filter::ChatFilterPill::Channels,
-    crate::chat_filter::ChatFilterPill::Direct,
-    crate::chat_filter::ChatFilterPill::Groups,
-    crate::chat_filter::ChatFilterPill::Meetings,
-];
+const ROW_HEIGHT: f32 = 54.;
+const ROW_MORE_TOP: f32 = 6.;
+const ROW_MORE_RIGHT: f32 = 6.;
+const PROPOSAL_DOT_SIZE: f32 = 8.;
+const PINNED_CHANNEL_HEIGHT: f32 = 48.;
 const SECTION_HEIGHT: f32 = 30.;
+const SECTION_GAP: f32 = 4.;
+/// Teams draws it a little over half as tall as the avatars of the rows.
+const SECTION_ICON_SIZE: f32 = 20.;
+const QUICK_VIEWS_SECTION_ID: &str = "quick-views";
+pub const TEAMS_SECTION_ID: &str = "teams-and-channels";
+pub const MARK_ALL_READ_CONFIRM_TAG: &str = "mark-all-read-confirm";
+const SKIP_MARK_ALL_READ_QUESTION: &str = "sidebar.mark_all_read.dont_ask";
+const QUICK_ROW_HEIGHT: f32 = 32.;
+const QUICK_ICON_SIZE: f32 = 18.;
+pub const SEE_ALL_CHANNELS_TAG: &str = "sidebar/see-all-channels";
+pub const CHANNEL_ROW_TAG: &str = "sidebar/channel-row";
+const HINT_HEIGHT: f32 = 26.;
+const SEE_MORE_HEIGHT: f32 = 28.;
+const FALLBACK_VIEWPORT: f32 = 900.;
+const VIEWPORT_MARGIN: f32 = 300.;
+const AVATAR_SIZE: f32 = 36.;
+const TEAM_ROW_HEIGHT: f32 = 36.;
+const CHANNEL_ROW_HEIGHT: f32 = 32.;
+const TEAM_ICON_SIZE: f32 = 20.;
+const TEAM_ICON_RADIUS: f32 = 4.;
+const CHANNEL_INDENT: f32 = 60.;
+pub const TEAM_ROW_TAG: &str = "sidebar/team-row";
+const PRIVATE_MEMBERSHIP: &str = "private";
+
+fn is_shared_channel(channel: &ChannelRecord) -> bool {
+    channel
+        .membership_type
+        .as_deref()
+        .is_some_and(|membership| membership.eq_ignore_ascii_case(SHARED_MEMBERSHIP))
+}
+const SHARED_MEMBERSHIP: &str = "shared";
+const REVEAL_ROW_HEIGHT: f32 = 32.;
+const QUICK_VIEWS: [(QuickView, &str); 4] = [
+    (QuickView::Mentions, "alternate_email"),
+    (QuickView::Drafts, "edit_note"),
+    (QuickView::Saved, "bookmark"),
+    (QuickView::Reminders, "alarm"),
+];
 const NEW_CHAT_BUTTON_SIZE: f32 = 32.;
-const NEW_ITEMS_BUTTON_WIDTH: f32 = 20.;
+pub const NEW_ITEMS_TAG: &str = "chat-list-new-items";
+const NEW_ITEMS_BUTTON_WIDTH: f32 = 24.;
+const NOTIFICATION_ICON_SIZE: f32 = 13.;
+const MENTION_ICON_SIZE: f32 = 15.;
+const IMPORTANCE_MARKER_SIZE: f32 = 16.;
+
+fn proposal_label(agent: &str) -> String {
+    tr_args(
+        "sidebar.proposal_from",
+        &HashMap::from([("agent".to_owned(), agent.to_owned())]),
+    )
+}
+
+fn chat_row_height(compact: bool) -> f32 {
+    if compact { 32. } else { ROW_HEIGHT }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarTab {
     Activity,
@@ -66,7 +160,7 @@ pub enum SidebarTab {
 }
 
 impl SidebarTab {
-    fn title(self) -> String {
+    pub fn title(self) -> String {
         match self {
             SidebarTab::Activity => tr("rail.activity"),
             SidebarTab::Chats => tr("rail.chat"),
@@ -107,6 +201,71 @@ pub fn chat_row_selector(chat_id: &str) -> String {
     format!("chat-row/{chat_id}")
 }
 
+pub fn channel_row_selector(channel_id: &str) -> String {
+    format!("channel-row/{channel_id}")
+}
+
+/// Whether the event changes the picture of a section's org emoji: it came in, or it can be fetched
+/// now that the engine is there.
+fn updates_section_icons(event: &AppEvent, directory: &Directory) -> bool {
+    let mut icons = directory
+        .folders
+        .iter()
+        .filter_map(|folder| chatsvc::custom_emoji(folder.emoji.as_deref()?));
+    match event {
+        AppEvent::EngineReady => icons.next().is_some(),
+        AppEvent::Images(urls) => icons.any(|emoji| urls.contains(&emoji.image_url())),
+        _ => false,
+    }
+}
+
+pub fn section_header_selector(section_id: &str) -> String {
+    format!("section-header/{section_id}")
+}
+
+/// The header of a section that is no chat folder: nothing can be dropped on it.
+fn section_head(id: &'static str, label: String, collapsed: bool, color: Hsla) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .debug_selector(|| section_header_selector(id))
+        .h(px(SECTION_HEIGHT))
+        .flex_none()
+        .mt(px(SECTION_GAP))
+        .mx(px(6.))
+        .px(px(10.))
+        .gap(px(6.))
+        .items_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|header| header.bg(theme::row_hover()))
+        .child(icon(
+            if collapsed {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            },
+            12.,
+            theme::text_muted(),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(theme::text_small())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+                .child(label),
+        )
+}
+
+#[derive(Clone)]
+struct DraggedChat {
+    id: String,
+    title: String,
+    folder_id: Option<String>,
+}
+
 struct DragGhost {
     title: String,
 }
@@ -120,30 +279,128 @@ impl Render for DragGhost {
             .bg(theme::surface_raised())
             .border_1()
             .border_color(theme::accent())
-            .text_size(px(13.))
+            .text_size(theme::text_label())
             .text_color(theme::text())
             .child(self.title.clone())
     }
 }
 
-/// Teams are listed in their own tab, or below the chats in the combined view.
-fn lists_channels(tab: SidebarTab, state: &AppState) -> bool {
-    match tab {
-        SidebarTab::Channels => true,
-        SidebarTab::Chats => state.combined_chat_view(),
-        _ => false,
-    }
+#[derive(Clone)]
+struct SectionMenuTarget {
+    id: String,
+    name: String,
+    emoji: Option<String>,
+    user_created: bool,
+    previous_id: Option<String>,
+    next_id: Option<String>,
+    movable: bool,
+    sort: Option<FolderSort>,
+    unread_only: Option<bool>,
+    read_only: bool,
 }
 
-fn customize_view_item(state: &Entity<AppState>) -> PopupMenuItem {
-    let state = state.clone();
-    PopupMenuItem::new(tr("settings.chats.customize_view"))
-        .icon(menu_icon(IconName::Settings))
-        .on_click(move |_, _, cx| {
-            state.update(cx, |state, cx| {
-                state.open_settings(SettingsSection::Chats, cx)
-            });
+const SECTION_SORTS: [(&str, FolderSort); 2] = [
+    ("sidebar.sort_custom", FolderSort::Custom),
+    ("sidebar.sort_most_recent", FolderSort::MostRecent),
+];
+
+const SECTION_VIEWS: [(&str, bool); 2] = [
+    ("sidebar.view_all", false),
+    ("sidebar.view_unread_only", true),
+];
+
+fn section_menu_targets(
+    sections: &[Section],
+    directory: &Directory,
+    read_only: bool,
+) -> Vec<SectionMenuTarget> {
+    let movable_ids: HashSet<&str> = directory
+        .folders
+        .iter()
+        .map(|folder| folder.id.as_str())
+        .filter(|folder_id| !is_pending_folder(folder_id))
+        .collect();
+    let movable = |section: &Section| movable_ids.contains(section.id.as_str());
+    let sort = |section: &Section| {
+        matches!(section.kind, SectionKind::Favorites | SectionKind::Folder)
+            .then(|| {
+                directory
+                    .folders
+                    .iter()
+                    .find(|folder| folder.id == section.id)
+                    .map(|folder| folder.sort)
+            })
+            .flatten()
+            .filter(|_| movable(section) && section.id != FAVORITES_PLACEHOLDER_ID)
+    };
+    let unread_only = |section: &Section| {
+        (section.kind != SectionKind::Muted
+            && movable(section)
+            && section.id != FAVORITES_PLACEHOLDER_ID)
+            .then_some(section.unread_only)
+    };
+    sections
+        .iter()
+        .enumerate()
+        .map(|(index, section)| SectionMenuTarget {
+            id: section.id.clone(),
+            name: section.name.clone(),
+            emoji: section.emoji.clone(),
+            user_created: section.kind == SectionKind::Folder && movable(section),
+            previous_id: sections[..index]
+                .iter()
+                .rev()
+                .find(|other| movable(other))
+                .map(|other| other.id.clone()),
+            next_id: sections[index + 1..]
+                .iter()
+                .find(|other| movable(other))
+                .map(|other| other.id.clone()),
+            movable: movable(section),
+            sort: sort(section),
+            unread_only: unread_only(section),
+            read_only,
         })
+        .collect()
+}
+
+fn drop_target(section: &Section) -> Option<Option<String>> {
+    if is_pending_folder(&section.id) {
+        return None;
+    }
+    Some(
+        matches!(section.kind, SectionKind::Favorites | SectionKind::Folder)
+            .then(|| section.id.clone()),
+    )
+}
+
+fn quick_view_menu(
+    popup: PopupMenu,
+    state: &Entity<AppState>,
+    view: QuickView,
+    cx: &App,
+) -> PopupMenu {
+    let current = state.read(cx).quick_view_displays.of(view);
+    let item = |display: QuickViewDisplay| {
+        let state = state.clone();
+        PopupMenuItem::new(display.label()).on_click(move |_, _, cx| {
+            state.update(cx, |state, cx| {
+                state.set_quick_view_display(view, display, cx)
+            })
+        })
+    };
+    let shown = view
+        .displays()
+        .iter()
+        .copied()
+        .filter(|display| *display != QuickViewDisplay::Hidden);
+    shown
+        .fold(
+            popup.label(tr("sidebar.show_quick_view")),
+            |popup, display| popup.item(item(display).checked(display == current)),
+        )
+        .separator()
+        .item(item(QuickViewDisplay::Hidden))
 }
 
 fn new_section_item(state: &Entity<AppState>, read_only: bool) -> PopupMenuItem {
@@ -163,9 +420,478 @@ fn new_chat_item(state: &Entity<AppState>) -> PopupMenuItem {
         .on_click(move |_, _, cx| state.update(cx, |state, cx| state.start_new_chat(cx)))
 }
 
+/// Teams are listed in their own tab, or below the chats in the combined view.
+fn lists_channels(tab: SidebarTab, state: &AppState) -> bool {
+    match tab {
+        SidebarTab::Channels => true,
+        SidebarTab::Chats => state.combined_chat_view(),
+        _ => false,
+    }
+}
+
+/// The filter button above a list. The same kind of button as its neighbours, so that they
+/// all react to the pointer alike.
+fn filter_button(id: &'static str, glyph: IconName, active: bool, label: String) -> Button {
+    Button::new(id)
+        .icon(Icon::new(glyph).when(active, |icon| icon.text_color(theme::accent_text())))
+        .ghost()
+        .size(px(NEW_CHAT_BUTTON_SIZE))
+        .rounded(px(8.))
+        .selected(active)
+        .accessibility_label(label)
+}
+
+fn list_menu_button(id: &'static str) -> Button {
+    Button::new(id)
+        .icon(IconName::Ellipsis)
+        .ghost()
+        .size(px(NEW_CHAT_BUTTON_SIZE))
+        .rounded(px(8.))
+        .accessibility_label(tr("sidebar.more_options"))
+        .tooltip(tr("sidebar.more_options"))
+}
+
+/// A menu item that shows the shortcut doing the same.
+fn shortcut_item(label: String, shortcut: &'static str) -> PopupMenuItem {
+    let row_label = label.clone();
+    PopupMenuItem::element(move |_, _| {
+        menu_hint_row(
+            row_label.clone(),
+            keys_for_label(shortcut).unwrap_or_default(),
+        )
+    })
+    .aria_label(label)
+}
+
+fn mark_all_read_item(sidebar: &WeakEntity<SidebarView>, read_only: bool) -> PopupMenuItem {
+    let sidebar = sidebar.clone();
+    shortcut_item(tr("sidebar.mark_all_read"), MARK_ALL_READ_LABEL)
+        .icon(menu_icon(IconName::Glasses))
+        .disabled(read_only)
+        .on_click(move |_, window, cx| {
+            sidebar
+                .update(cx, |sidebar, cx| sidebar.ask_mark_list_read(window, cx))
+                .ok();
+        })
+}
+
+fn collapse_all_item(sidebar: &WeakEntity<SidebarView>, all_collapsed: bool) -> PopupMenuItem {
+    let sidebar = sidebar.clone();
+    let (label, icon) = if all_collapsed {
+        (tr("sidebar.expand_all"), IconName::ChevronsUpDown)
+    } else {
+        (tr("sidebar.collapse_all"), IconName::ChevronsDownUp)
+    };
+    shortcut_item(label, COLLAPSE_ALL_LABEL)
+        .icon(menu_icon(icon))
+        .on_click(move |_, _, cx| {
+            sidebar
+                .update(cx, |sidebar, cx| sidebar.collapse_list(cx))
+                .ok();
+        })
+}
+
+fn customize_view_item(state: &Entity<AppState>) -> PopupMenuItem {
+    let state = state.clone();
+    PopupMenuItem::new(tr("settings.chats.customize_view"))
+        .icon(menu_icon(IconName::Settings))
+        .on_click(move |_, _, cx| {
+            state.update(cx, |state, cx| {
+                state.open_settings(SettingsSection::Chats, cx)
+            });
+        })
+}
+
+fn section_menu(
+    popup: PopupMenu,
+    state: &Entity<AppState>,
+    target: &SectionMenuTarget,
+) -> PopupMenu {
+    let mut popup = popup;
+    if let Some(current) = target.unread_only {
+        popup = SECTION_VIEWS
+            .iter()
+            .fold(popup.label(tr("sidebar.view")), |popup, (label, view)| {
+                let (state, folder_id, view) = (state.clone(), target.id.clone(), *view);
+                popup.item(
+                    PopupMenuItem::new(tr(label))
+                        .checked(view == current)
+                        .disabled(target.read_only)
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |state, cx| {
+                                state.show_section_unread_only(&folder_id, view, cx)
+                            });
+                        }),
+                )
+            })
+            .separator();
+    }
+    if let Some(current) = target.sort {
+        popup = SECTION_SORTS
+            .iter()
+            .fold(popup.label(tr("sidebar.sort")), |popup, (label, sort)| {
+                let (sort_state, folder_id, sort) = (state.clone(), target.id.clone(), *sort);
+                popup.item(
+                    PopupMenuItem::new(tr(label))
+                        .checked(sort == current)
+                        .disabled(target.read_only)
+                        .on_click(move |_, _, cx| {
+                            sort_state
+                                .update(cx, |state, cx| state.sort_section(&folder_id, sort, cx));
+                        }),
+                )
+            })
+            .separator();
+    }
+    if target.user_created {
+        let rename_state = state.clone();
+        let rename_target = SectionNameTarget::Rename {
+            folder_id: target.id.clone(),
+            name: target.name.clone(),
+            emoji: target.emoji.clone(),
+        };
+        popup = popup.item(
+            PopupMenuItem::new(tr("sidebar.rename_section"))
+                .icon(menu_icon(IconName::Pencil))
+                .disabled(target.read_only)
+                .on_click(move |_, window, cx| {
+                    open_section_name_dialog(
+                        rename_state.clone(),
+                        rename_target.clone(),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    }
+    if target.movable {
+        popup = popup
+            .item(move_section_item(
+                state,
+                tr("sidebar.move_up"),
+                IconName::ArrowUp,
+                &target.id,
+                target.previous_id.as_ref(),
+                target.read_only,
+            ))
+            .item(move_section_item(
+                state,
+                tr("sidebar.move_down"),
+                IconName::ArrowDown,
+                &target.id,
+                target.next_id.as_ref(),
+                target.read_only,
+            ))
+            .separator();
+    }
+    popup = popup.item(new_section_item(state, target.read_only));
+    if target.user_created {
+        let delete_state = state.clone();
+        let (folder_id, name) = (target.id.clone(), target.name.clone());
+        popup = popup.separator().item(
+            PopupMenuItem::element(|_, _| {
+                div()
+                    .text_color(theme::red_soft())
+                    .child(tr("sidebar.delete_section"))
+            })
+            .aria_label(tr("sidebar.delete_section"))
+            .icon(menu_icon(IconName::Trash).text_color(theme::red_soft()))
+            .disabled(target.read_only)
+            .on_click(move |_, window, cx| {
+                confirm_delete_section(&delete_state, &folder_id, &name, window, cx);
+            }),
+        );
+    }
+    popup
+}
+
+fn confirm_delete_section(
+    state: &Entity<AppState>,
+    folder_id: &str,
+    name: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state = state.clone();
+    let folder_id = folder_id.to_owned();
+    let mut args = HashMap::new();
+    args.insert("name".to_owned(), truncated(name, TITLE_LIMIT));
+    let heading = tr_args("sidebar.delete_section_title", &args);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let state = state.clone();
+        let folder_id = folder_id.clone();
+        let cancel = Button::new("delete-section-cancel")
+            .label(tr("common.cancel"))
+            .on_click(|_, window, cx| window.close_dialog(cx));
+        let delete = Button::new("delete-section-confirm")
+            .label(tr("common.delete"))
+            .danger()
+            .on_click(move |_, window, cx| {
+                state.update(cx, |state, cx| state.delete_section(&folder_id, cx));
+                window.close_dialog(cx);
+            });
+        alert
+            .title(heading.clone())
+            .description(tr("sidebar.delete_section_detail"))
+            .footer(DialogFooter::new().child(cancel).child(delete))
+            .on_ok(|_, _, _| false)
+    });
+}
+
+fn name_weight(style: NameStyle) -> FontWeight {
+    match style.weight {
+        NameWeight::Regular => FontWeight::NORMAL,
+        NameWeight::Semibold => FontWeight::SEMIBOLD,
+        NameWeight::Bold => FontWeight::BOLD,
+    }
+}
+
+fn name_color(style: NameStyle) -> Hsla {
+    if style.highlighted {
+        theme::text()
+    } else {
+        theme::text_muted()
+    }
+}
+
+fn live_camera() -> impl IntoElement {
+    symbol("meeting_live", 15., theme::accent_text())
+}
+
+/// Teams chat list: red Important / AlertUrgent glyph while the last unread message is marked.
+fn mention_badge(badge: MentionBadge) -> AnyElement {
+    match badge {
+        MentionBadge::Count(count) => count_badge(count, false).into_any_element(),
+        MentionBadge::Channel => {
+            icon(IconName::Hash, MENTION_ICON_SIZE, theme::accent_text()).into_any_element()
+        }
+        MentionBadge::Team => {
+            icon(IconName::Users, MENTION_ICON_SIZE, theme::accent_text()).into_any_element()
+        }
+    }
+}
+
+fn importance_marker(importance: MessageImportance) -> Option<Icon> {
+    let name = match importance {
+        MessageImportance::Normal => return None,
+        MessageImportance::High => "priority_high",
+        MessageImportance::Urgent => "notification_important_fill",
+    };
+    Some(symbol(name, IMPORTANCE_MARKER_SIZE, theme::red()))
+}
+
+fn notification_badge(level: ChannelNotificationLevel) -> Option<impl IntoElement> {
+    let name = match level {
+        ChannelNotificationLevel::BannerAndFeed => IconName::Bell,
+        ChannelNotificationLevel::Off => IconName::BellOff,
+        ChannelNotificationLevel::Feed => return None,
+    };
+    Some(icon(name, NOTIFICATION_ICON_SIZE, theme::text_muted()))
+}
+
+fn channel_activity(channel: &ChannelRecord) -> String {
+    channel
+        .last_message_at
+        .map(|time| {
+            format::channel_time_label(
+                time,
+                Local::now().date_naive(),
+                app_base::format::Zone::Local,
+            )
+        })
+        .unwrap_or_default()
+}
+
+fn is_private_channel(channel: &ChannelRecord) -> bool {
+    channel
+        .membership_type
+        .as_deref()
+        .is_some_and(|membership| membership.eq_ignore_ascii_case(PRIVATE_MEMBERSHIP))
+}
+
+fn team_holds(entry: &SidebarTeam, selected: Option<&Selection>) -> bool {
+    entry
+        .channels
+        .iter()
+        .any(|channel| selected == Some(&Selection::Channel(channel.id.clone())))
+}
+
+fn team_expanded(team_id: &str, collapsed_teams: &HashSet<String>) -> bool {
+    !collapsed_teams.contains(team_id)
+}
+
+fn team_block_height(
+    entry: &SidebarTeam,
+    expanded: bool,
+    hoisted_only: bool,
+    revealed: bool,
+    selected: Option<&Selection>,
+) -> f32 {
+    if !expanded {
+        return TEAM_ROW_HEIGHT;
+    }
+    let rows = if hoisted_only {
+        entry
+            .channels
+            .iter()
+            .filter(|channel| channel_hoisted(entry, &channel.id))
+            .count()
+    } else {
+        let mut shown = 0usize;
+        let mut hidden = 0usize;
+        for channel in &entry.channels {
+            let is_selected = matches!(selected, Some(Selection::Channel(id)) if id == &channel.id);
+            if is_selected || channel_shown(entry, &channel.id) {
+                shown += 1;
+            } else {
+                hidden += 1;
+            }
+        }
+        shown
+            + if hidden > 0 {
+                1 + if revealed { hidden } else { 0 }
+            } else {
+                0
+            }
+    };
+    TEAM_ROW_HEIGHT + rows as f32 * CHANNEL_ROW_HEIGHT
+}
+
+struct ChannelWindow {
+    from: f32,
+    to: f32,
+    y: f32,
+    skipped: f32,
+    list: Div,
+    cursor: Option<Place>,
+    cursor_spot: Option<(f32, f32)>,
+}
+
+struct CachedChatSections {
+    minute: i64,
+    /// Section titles and previews are built with `tr`, so a language change must rebuild them.
+    locale: &'static str,
+    sections: Vec<Section>,
+    section_menus: Vec<SectionMenuTarget>,
+}
+
+fn team_menu(
+    popup: PopupMenu,
+    state: Entity<AppState>,
+    team_id: &str,
+    flags: TeamMenuState,
+) -> PopupMenu {
+    let mut popup = popup;
+    for entry in team_menu_entries(flags) {
+        let MenuEntry::Item(item) = entry else {
+            popup = popup.separator();
+            continue;
+        };
+        let (action_state, action_id) = (state.clone(), team_id.to_owned());
+        popup = popup.item(
+            PopupMenuItem::new(item.label())
+                .icon(menu_icon(match item {
+                    TeamMenuItem::AddChannel => IconName::Plus,
+                    TeamMenuItem::Show => IconName::Eye,
+                    TeamMenuItem::Hide => IconName::EyeOff,
+                    TeamMenuItem::ManageTeam => IconName::Settings,
+                    TeamMenuItem::ManageTags => IconName::Tag,
+                    TeamMenuItem::CopyLink => IconName::Link,
+                    TeamMenuItem::Leave => IconName::LogOut,
+                    TeamMenuItem::Edit => IconName::Pencil,
+                    TeamMenuItem::Archive => IconName::Archive,
+                    TeamMenuItem::Restore => IconName::ArchiveRestore,
+                    TeamMenuItem::Delete => IconName::Trash,
+                }))
+                .on_click(move |_, window, cx| {
+                    if item == TeamMenuItem::AddChannel {
+                        open_create_channel_dialog(action_state.clone(), &action_id, window, cx);
+                        return;
+                    }
+                    if item == TeamMenuItem::Leave {
+                        confirm_leave_team(action_state.clone(), &action_id, window, cx);
+                        return;
+                    }
+                    if item == TeamMenuItem::Edit {
+                        open_edit_team_dialog(action_state.clone(), &action_id, window, cx);
+                        return;
+                    }
+                    if matches!(item, TeamMenuItem::Archive | TeamMenuItem::Delete) {
+                        let delete = item == TeamMenuItem::Delete;
+                        confirm_end_team(action_state.clone(), &action_id, delete, window, cx);
+                        return;
+                    }
+                    action_state.update(cx, |state, cx| match item {
+                        TeamMenuItem::AddChannel
+                        | TeamMenuItem::Leave
+                        | TeamMenuItem::Edit
+                        | TeamMenuItem::Archive
+                        | TeamMenuItem::Delete => {}
+                        TeamMenuItem::Restore => {
+                            state.change_team(&action_id, TeamChange::Restore, cx)
+                        }
+                        TeamMenuItem::Show => state.set_team_shown(&action_id, true, cx),
+                        TeamMenuItem::Hide => state.set_team_shown(&action_id, false, cx),
+                        TeamMenuItem::ManageTeam => state.open_manage_team(&action_id, cx),
+                        TeamMenuItem::ManageTags => state.open_manage_tags(&action_id, cx),
+                        TeamMenuItem::CopyLink => state.copy_team_link(&action_id, cx),
+                    });
+                }),
+        );
+    }
+    popup
+}
+
+fn move_section_item(
+    state: &Entity<AppState>,
+    label: String,
+    glyph: IconName,
+    folder_id: &str,
+    target_id: Option<&String>,
+    read_only: bool,
+) -> PopupMenuItem {
+    let state = state.clone();
+    let folder_id = folder_id.to_owned();
+    let target_id = target_id.cloned();
+    PopupMenuItem::new(label)
+        .icon(menu_icon(glyph))
+        .disabled(read_only || target_id.is_none())
+        .on_click(move |_, _, cx| {
+            if let Some(target_id) = &target_id {
+                state.update(cx, |state, cx| {
+                    state.move_section(&folder_id, target_id, cx)
+                });
+            }
+        })
+}
+
+fn quick_view_selector(view: QuickView) -> String {
+    format!("quick-view/{view:?}")
+}
+
+fn quick_view_button_id(view: QuickView) -> SharedString {
+    SharedString::from(format!("quick-view-{view:?}"))
+}
+
+impl ChannelWindow {
+    fn place_with<E: IntoElement>(&mut self, height: f32, build: impl FnOnce() -> E) {
+        let start = self.y;
+        self.y += height;
+        if start < self.to && self.y > self.from {
+            let list = std::mem::replace(&mut self.list, div());
+            let list = with_spacer(list, &mut self.skipped);
+            self.list = list.child(build());
+        } else {
+            self.skipped += height;
+        }
+    }
+}
+
 pub enum SidebarEvent {
     RestoreFocus,
+    FocusConversation,
     TabChanged,
+    NewChannelPost,
 }
 
 impl EventEmitter<SidebarEvent> for SidebarView {}
@@ -176,32 +902,74 @@ pub struct SidebarView {
     activity_panel: Entity<ActivityPanel>,
     agents_panel: Option<Entity<AgentsPanel>>,
     collapsed_teams: HashSet<String>,
+    section_ids: RefCell<Vec<String>>,
+    sections_cache: RefCell<Option<CachedChatSections>>,
+    older_chats_trigger_top: Cell<Option<f32>>,
+    older_chats_seen: Cell<(bool, bool)>,
+    channels_scroll: ScrollHandle,
+    channel_filter: crate::channel_filter::ChannelFilter,
+    channel_filter_open: bool,
+    channel_filter_input: Option<Entity<InputState>>,
+    channel_filter_subscription: Option<Subscription>,
     revealed_channel_teams: HashSet<String>,
     hidden_teams_open: bool,
+    list_focus: FocusHandle,
+    cursor: Option<Place>,
+    cursor_unseen: Cell<bool>,
     chats_scroll: ScrollHandle,
     chat_filter: ChatFilter,
-    done_chats: HashSet<String>,
-    hidden_channels: HashSet<String>,
-    collapsed_unified: HashSet<&'static str>,
-    unified_section_order: Vec<unified::InboxSection>,
-    selecting_month: Option<String>,
-    selected_days: HashSet<String>,
-    long_press_task: Option<Task<()>>,
-    unread_first: bool,
-    show_favorites: bool,
-    /// Teams, Direct and Meetings, shown or hidden together.
-    show_conversations: bool,
-    sort_favorites_by_recent: bool,
-    date_group_window: DateGroupWindow,
-    date_group_overrides: HashMap<String, bool>,
+    inbox: inbox::InboxState,
     filter_box_open: bool,
     filter_input: Option<Entity<InputState>>,
     filter_subscription: Option<Subscription>,
     last_views: LastViews,
+    chat_drop: Option<chat_drop::ChatDropSpot>,
+    sync: SyncDisplay,
     _activity_observation: Subscription,
     _subscription: Subscription,
     _agent_observation: Option<Subscription>,
     _runs_observation: Option<Subscription>,
+}
+
+fn preview_text(preview: &Preview) -> Option<(String, bool)> {
+    match preview {
+        Preview::Empty => None,
+        Preview::Deleted => Some((deleted_chat_preview(), true)),
+        Preview::Event(text) => Some((text.clone(), true)),
+        Preview::Typing(text) => Some((text.clone(), true)),
+        Preview::Text {
+            prefix: Some(prefix),
+            text,
+        } => Some((format!("{prefix}: {text}"), false)),
+        Preview::Text { prefix: None, text } => Some((text.clone(), false)),
+    }
+}
+
+fn local_preview_row(preview: &LocalPreview, color: Hsla) -> Div {
+    let row = h_flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .gap(px(4.))
+        .items_center()
+        .text_size(theme::text_small())
+        .text_color(color);
+    match preview {
+        LocalPreview::Draft(text) => row
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme::accent_text())
+                    .child(tr("sidebar.draft_prefix")),
+            )
+            .child(div().truncate().child(emoji_text(text.clone()))),
+        LocalPreview::NotSent => row.child(
+            div()
+                .flex_none()
+                .text_color(theme::red_soft())
+                .child(tr("sidebar.not_sent")),
+        ),
+    }
 }
 
 impl SidebarView {
@@ -212,6 +980,27 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscription = cx.subscribe(&state, |this, state, event: &AppEvent, cx| {
+            if let AppEvent::ChatRekeyed { old_id, new_id, .. } = event {
+                this.last_views.rekey_chat(old_id, new_id);
+            }
+            // In the Unified Inbox the Channels pill is the section switch, so it stays.
+            if matches!(event, AppEvent::Sidebar | AppEvent::Directory)
+                && !state.read(cx).combined_chat_view()
+                && !this.inbox.enabled()
+            {
+                this.chat_filter
+                    .pills
+                    .retain(|pill| *pill != ChatFilterPill::Channels);
+            }
+            if matches!(event, AppEvent::Sidebar | AppEvent::Directory)
+                && this.tab == SidebarTab::Channels
+                && state.read(cx).combined_chat_view()
+            {
+                this.open_tab(SidebarTab::Chats, cx);
+            }
+            if matches!(event, AppEvent::SyncProgress) {
+                this.follow_sync(cx);
+            }
             if matches!(event, AppEvent::Selection) {
                 if let Some(selection) = &state.read(cx).selection {
                     this.last_views.remember(selection);
@@ -221,6 +1010,20 @@ impl SidebarView {
                 }
                 this.expand_team_of_selection(cx);
             }
+            let changes_sections = match event {
+                AppEvent::Sidebar | AppEvent::Directory | AppEvent::Typing | AppEvent::Refresh => {
+                    true
+                }
+                // Only a section that lists unread chats depends on the open chat and the drafts.
+                AppEvent::Selection | AppEvent::LocalPreviews => {
+                    let folders = &state.read(cx).directory.folders;
+                    folders.iter().any(|folder| folder.unread_only)
+                }
+                _ => false,
+            };
+            if changes_sections {
+                this.sections_cache.borrow_mut().take();
+            }
             if matches!(
                 event,
                 AppEvent::Sidebar
@@ -229,11 +1032,14 @@ impl SidebarView {
                     | AppEvent::Directory
                     | AppEvent::Typing
                     | AppEvent::LocalPreviews
+                    | AppEvent::StoredDrafts
                     | AppEvent::Messages(_)
                     | AppEvent::Saved
+                    | AppEvent::Reminders
                     | AppEvent::Pins(_)
                     | AppEvent::Refresh
-            ) {
+            ) || updates_section_icons(event, &state.read(cx).directory)
+            {
                 cx.notify();
             }
         });
@@ -254,9 +1060,8 @@ impl SidebarView {
             SidebarTab::Chats
         };
         let collapsed_teams = load_collapsed_teams(&state.read(cx).store);
-        let chat_filter = load_chat_filter(&state.read(cx).store);
-        let done_chats = load_done_chats(&state.read(cx).store);
-        let hidden_channels = load_hidden_channels(&state.read(cx).store);
+        let chat_filter = inbox::load_chat_filter(&state.read(cx).store);
+        let inbox = inbox::InboxState::load(&state.read(cx).store);
         let activity = activity_panel.read(cx).activity();
         let activity_observation = cx.observe(&activity, |view, _, cx| {
             if view
@@ -266,21 +1071,7 @@ impl SidebarView {
                 cx.notify();
             }
         });
-        let show_conversations = load_bool_meta(
-            &state.read(cx).store,
-            SIDEBAR_SHOW_CONVERSATIONS_META_KEY,
-            true,
-        );
-        let (unread_first, show_favorites, sort_favorites_by_recent, date_group_window) = {
-            let store = &state.read(cx).store;
-            (
-                load_bool_meta(store, SIDEBAR_UNREAD_FIRST_META_KEY, true),
-                load_bool_meta(store, SIDEBAR_SHOW_FAVORITES_META_KEY, false),
-                load_bool_meta(store, SIDEBAR_SORT_FAVORITES_RECENT_META_KEY, true),
-                load_date_group_window(store),
-            )
-        };
-        let unified_section_order = unified::load_section_order(&state.read(cx).store);
+        let sync_progress = state.read(cx).sync_progress;
         SidebarView {
             state,
             tab,
@@ -289,25 +1080,30 @@ impl SidebarView {
             collapsed_teams,
             revealed_channel_teams: HashSet::new(),
             hidden_teams_open: false,
+            list_focus: cx.focus_handle(),
+            cursor: None,
+            cursor_unseen: Cell::new(false),
             chats_scroll: ScrollHandle::new(),
             chat_filter,
-            done_chats,
-            hidden_channels,
-            collapsed_unified: HashSet::from(["meetings", "archive", "hidden-channels"]),
-            unified_section_order,
-            selecting_month: None,
-            selected_days: HashSet::new(),
-            long_press_task: None,
-            unread_first,
-            show_favorites,
-            show_conversations,
-            sort_favorites_by_recent,
-            date_group_window,
-            date_group_overrides: HashMap::new(),
+            section_ids: RefCell::new(Vec::new()),
+            sections_cache: RefCell::new(None),
+            older_chats_trigger_top: Cell::new(None),
+            older_chats_seen: Cell::new((false, false)),
+            channels_scroll: ScrollHandle::new(),
+            channel_filter: Default::default(),
+            channel_filter_open: false,
+            channel_filter_input: None,
+            channel_filter_subscription: None,
+            inbox,
             filter_box_open: false,
             filter_input: None,
             filter_subscription: None,
             last_views: LastViews::default(),
+            chat_drop: None,
+            sync: SyncDisplay {
+                shown: sync_progress,
+                fading: None,
+            },
             _activity_observation: activity_observation,
             _subscription: subscription,
             _agent_observation: agent_observation,
@@ -379,6 +1175,10 @@ impl SidebarView {
         if !self.tab_available(tab, cx) {
             return;
         }
+        self.state.update(cx, |state, cx| {
+            state.close_search_page(cx);
+            state.close_document(cx);
+        });
         let changed = self.tab != tab;
         self.tab = tab;
         if changed {
@@ -409,6 +1209,13 @@ impl SidebarView {
     }
 
     fn restore_last_view(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        if tab == SidebarTab::Chats && state.combined_chat_view() && state.selection.is_some() {
+            return;
+        }
+        if tab == SidebarTab::Chats && state.new_chat && state.selection.is_none() {
+            return;
+        }
         let first_channel_id = self.first_channel_id(cx);
         let state = self.state.read(cx);
         if let Some(current) = &state.selection {
@@ -478,17 +1285,7 @@ impl SidebarView {
         let Some(Selection::Channel(channel_id)) = state.selection.clone() else {
             return;
         };
-        let team_id = state
-            .sidebar
-            .teams
-            .iter()
-            .find(|entry| {
-                entry
-                    .channels
-                    .iter()
-                    .any(|channel| channel.id == channel_id)
-            })
-            .map(|entry| entry.team.id.clone());
+        let team_id = (state.channel_team(&channel_id)).map(|entry| entry.team.id.clone());
         if let Some(team_id) = team_id
             && self.collapsed_teams.remove(&team_id)
         {
@@ -500,6 +1297,8 @@ impl SidebarView {
         let active = self.state.read(cx).new_chat;
         div()
             .id("new-chat")
+            .role(Role::Button)
+            .aria_label(tr("sidebar.new_chat"))
             .size(px(NEW_CHAT_BUTTON_SIZE))
             .flex_none()
             .flex()
@@ -510,267 +1309,40 @@ impl SidebarView {
             .cursor_pointer()
             .when(active, |button| button.bg(theme::popup_hover()))
             .hover(|button| button.bg(theme::popup_hover()))
-            .tooltip(|window, cx| Tooltip::new(tr("sidebar.new_chat_shortcut")).build(window, cx))
+            .tooltip(|window, cx| {
+                Tooltip::new(with_current_keys(
+                    tr_shortcut("sidebar.new_chat_shortcut"),
+                    "New chat",
+                ))
+                .build(window, cx)
+            })
             .child(icon(IconName::Pencil, 16., theme::text_soft()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.state.update(cx, |state, cx| state.start_new_chat(cx));
             }))
     }
 
-    fn new_chat_draft_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (has_draft, active, title, preview) = {
-            let state = self.state.read(cx);
-            (
-                state.has_new_chat_draft(),
-                state.new_chat,
-                state.new_chat_draft_title(),
-                state.new_chat_draft_preview().map(str::to_owned),
-            )
-        };
-        if !has_draft {
-            return None;
-        }
-        let subtitle = match preview {
-            Some(text) => format!("{}: {text}", tr("sidebar.quick_view.drafts")),
-            None => tr("sidebar.quick_view.drafts"),
-        };
-        Some(
-            h_flex()
-                .id("new-chat-draft-row")
-                .mx(px(8.))
-                .mb(px(4.))
-                .px(px(10.))
-                .py(px(7.))
-                .gap(px(8.))
-                .items_center()
-                .rounded(px(8.))
-                .cursor_pointer()
-                .bg(if active {
-                    theme::popup_hover()
-                } else {
-                    theme::surface_raised()
-                })
-                .hover(|row| row.bg(theme::row_hover()))
-                .child(icon(IconName::Pencil, 14., theme::accent_text()))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text())
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(theme::accent_text())
-                                .child(subtitle),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("discard-new-chat-draft")
-                        .size(px(22.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|btn| btn.bg(theme::popup_hover()))
-                        .child(icon(IconName::X, 12., theme::text_muted()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.state
-                                .update(cx, |state, cx| state.discard_new_chat_draft(cx));
-                        })),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |state, cx| state.start_new_chat(cx));
-                }))
-                .into_any_element(),
-        )
-    }
-
+    /// "New section" sits here, next to New chat, as in Teams' New items menu.
     fn chat_list_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.clone();
         let read_only = self.state.read(cx).mode.read_only;
-        Button::new("chat-list-more")
-            .icon(IconName::Ellipsis)
-            .ghost()
-            .w(px(NEW_ITEMS_BUTTON_WIDTH))
-            .h(px(NEW_CHAT_BUTTON_SIZE))
-            .rounded(px(8.))
-            .tooltip(tr("sidebar.more_options"))
-            .dropdown_menu({
-                let view = cx.entity().downgrade();
-                let unread_first = self.unread_first;
-                let show_favorites = self.show_favorites;
-                let show_conversations = self.show_conversations;
-                let sort_favorites_by_recent = self.sort_favorites_by_recent;
-                let date_group_window = self.date_group_window;
-                move |menu, _, cx| {
-                    let read_state = state.clone();
-                    let collapse_view = view.clone();
-                    let preview_state = state.clone();
-                    let previews = state
-                        .read(cx)
-                        .directory
-                        .section_settings
-                        .enabled(ChatSection::MessagePreviews);
-                    let unread_view = view.clone();
-                    let show_fav_view = view.clone();
-                    let show_conversations_view = view.clone();
-                    let fav_view = view.clone();
-                    let month_view = view.clone();
-                    let days_view = view.clone();
-                    let off_view = view.clone();
-                    menu.item(
-                        PopupMenuItem::new(tr("sidebar.mark_all_read"))
-                            .icon(menu_icon(IconName::CheckCheck))
-                            .disabled(read_only)
-                            .on_click(move |_, _, cx| {
-                                read_state.update(cx, |state, cx| state.mark_all_chats_read(cx));
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new(tr("sidebar.collapse_all"))
-                            .icon(menu_icon(IconName::ChevronsDownUp))
-                            .on_click(move |_, _, cx| {
-                                let _ = collapse_view.update(cx, |this, cx| this.collapse_list(cx));
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new(tr("sidebar.show_message_previews"))
-                            .checked(previews)
-                            .disabled(read_only)
-                            .on_click(move |_, _, cx| {
-                                preview_state.update(cx, |state, cx| {
-                                    state.set_chat_section(
-                                        ChatSection::MessagePreviews,
-                                        !previews,
-                                        cx,
-                                    )
-                                });
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Unread first")
-                            .checked(unread_first)
-                            .on_click(move |_, _, cx| {
-                                let _ = unread_view.update(cx, |this, cx| {
-                                    this.unread_first = !this.unread_first;
-                                    save_bool_meta(
-                                        &this.state.read(cx).store,
-                                        SIDEBAR_UNREAD_FIRST_META_KEY,
-                                        this.unread_first,
-                                    );
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Show favorites")
-                            .checked(show_favorites)
-                            .on_click(move |_, _, cx| {
-                                let _ = show_fav_view.update(cx, |this, cx| {
-                                    this.show_favorites = !this.show_favorites;
-                                    save_bool_meta(
-                                        &this.state.read(cx).store,
-                                        SIDEBAR_SHOW_FAVORITES_META_KEY,
-                                        this.show_favorites,
-                                    );
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Show Teams, Direct, and Meetings")
-                            .checked(show_conversations)
-                            .on_click(move |_, _, cx| {
-                                let _ = show_conversations_view
-                                    .update(cx, |this, cx| this.toggle_show_conversations(cx));
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Sort favorites by recent")
-                            .checked(sort_favorites_by_recent)
-                            .on_click(move |_, _, cx| {
-                                let _ = fav_view.update(cx, |this, cx| {
-                                    this.sort_favorites_by_recent = !this.sort_favorites_by_recent;
-                                    save_bool_meta(
-                                        &this.state.read(cx).store,
-                                        SIDEBAR_SORT_FAVORITES_RECENT_META_KEY,
-                                        this.sort_favorites_by_recent,
-                                    );
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .separator()
-                    .item(
-                        PopupMenuItem::new("Group by date: This month")
-                            .checked(date_group_window == DateGroupWindow::ThisMonth)
-                            .on_click(move |_, _, cx| {
-                                let _ = month_view.update(cx, |this, cx| {
-                                    this.date_group_window = DateGroupWindow::ThisMonth;
-                                    this.date_group_overrides.clear();
-                                    save_date_group_window(
-                                        &this.state.read(cx).store,
-                                        this.date_group_window,
-                                    );
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Group by date: Last 30 days")
-                            .checked(date_group_window == DateGroupWindow::Last30Days)
-                            .on_click(move |_, _, cx| {
-                                let _ = days_view.update(cx, |this, cx| {
-                                    this.date_group_window = DateGroupWindow::Last30Days;
-                                    this.date_group_overrides.clear();
-                                    save_date_group_window(
-                                        &this.state.read(cx).store,
-                                        this.date_group_window,
-                                    );
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Group by date: Off")
-                            .checked(date_group_window == DateGroupWindow::Off)
-                            .on_click(move |_, _, cx| {
-                                let _ = off_view.update(cx, |this, cx| {
-                                    this.date_group_window = DateGroupWindow::Off;
-                                    this.date_group_overrides.clear();
-                                    save_date_group_window(
-                                        &this.state.read(cx).store,
-                                        this.date_group_window,
-                                    );
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .separator()
-                    .item(customize_view_item(&state))
-                }
-            })
+        let sidebar = cx.entity().downgrade();
+        list_menu_button("chat-list-more").dropdown_menu(move |menu, _, cx| {
+            let all_collapsed = sidebar
+                .read_with(cx, |sidebar, cx| sidebar.all_sections_collapsed(cx))
+                .unwrap_or(false);
+            menu.item(mark_all_read_item(&sidebar, read_only))
+                .item(collapse_all_item(&sidebar, all_collapsed))
+                .separator()
+                .item(customize_view_item(&state))
+        })
     }
 
-
-    /// "New section" sits here, next to New chat, as in Teams' New items menu.
     fn new_items_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.clone();
         let read_only = self.state.read(cx).mode.read_only;
-        Button::new("chat-list-new-items")
+        Button::new(NEW_ITEMS_TAG)
+            .debug_selector(|| NEW_ITEMS_TAG.into())
             .icon(IconName::ChevronDown)
             .ghost()
             .w(px(NEW_ITEMS_BUTTON_WIDTH))
@@ -784,20 +1356,11 @@ impl SidebarView {
             })
     }
 
-    pub(super) fn toggle_show_conversations(&mut self, cx: &mut Context<Self>) {
-        self.show_conversations = !self.show_conversations;
-        save_bool_meta(
-            &self.state.read(cx).store,
-            SIDEBAR_SHOW_CONVERSATIONS_META_KEY,
-            self.show_conversations,
-        );
-        cx.notify();
-    }
-
     pub fn shows_list(&self) -> bool {
         matches!(self.tab, SidebarTab::Chats | SidebarTab::Channels)
     }
 
+    /// Marks everything in the open list as read.
     pub fn mark_list_read(&mut self, cx: &mut Context<Self>) {
         let tab = self.tab;
         self.state.update(cx, |state, cx| {
@@ -815,21 +1378,6 @@ impl SidebarView {
         });
     }
 
-    /// Collapses every section and team of the open list.
-    pub fn collapse_list(&mut self, cx: &mut Context<Self>) {
-        if self.tab == SidebarTab::Chats {
-            self.collapsed_unified.extend(unified::SECTION_KEYS);
-            cx.notify();
-        }
-        if lists_channels(self.tab, self.state.read(cx)) {
-            self.collapse_all_teams(cx);
-        }
-    }
-
-    pub fn collapsed_section_count(&self) -> usize {
-        self.collapsed_unified.len()
-    }
-
     fn collapse_all_teams(&mut self, cx: &mut Context<Self>) {
         let teams = &self.state.read(cx).sidebar.teams;
         self.collapsed_teams
@@ -838,281 +1386,1739 @@ impl SidebarView {
         cx.notify();
     }
 
-    fn date_group_header(
+    fn section_header(
         &self,
-        key: String,
-        label: String,
-        expanded: bool,
-        unread_chats: u32,
-        indented: bool,
+        section: &Section,
+        menu: SectionMenuTarget,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let toggle_key = key.clone();
-        let chevron = if expanded {
-            IconName::ChevronDown
+        let drop_target = drop_target(section);
+        let live = section.collapsed
+            && section.items.iter().any(|item| {
+                item.team_id.is_some() && self.state.read(cx).running_meeting(&item.id).is_some()
+            });
+        let unread = if section.collapsed && section.unread_chats > 0 {
+            Unread::Count(section.unread_chats)
         } else {
-            IconName::ChevronRight
+            Unread::None
         };
+        let label = group_label(&section.name, !section.collapsed, unread, None, live);
+        let toggle_id = section.id.clone();
+        let menu_state = self.state.clone();
         h_flex()
-            .id(SharedString::from(format!("date-group-{key}")))
+            .id(SharedString::from(format!("section-{}", section.id)))
+            .tree_row(SECTION_LEVEL, label)
+            .debug_selector(|| section_header_selector(&section.id))
             .h(px(SECTION_HEIGHT))
-            .pl(px(if indented { 24. } else { 14. }))
-            .pr(px(14.))
+            .mt(px(SECTION_GAP))
+            .mx(px(6.))
+            .px(px(10.))
             .gap(px(6.))
             .items_center()
-            .cursor_pointer()
             .rounded(px(6.))
-            .hover(|row| row.bg(theme::popup_hover()))
-            .child(icon(chevron, 12., theme::text_muted()))
+            .cursor_pointer()
+            .hover(|header| header.bg(theme::row_hover()))
+            .when_some(drop_target, |header, drop_target| {
+                header
+                    .drag_over::<DraggedChat>(|style, _, _, _| {
+                        style
+                            .bg(theme::drop_background())
+                            .border_1()
+                            .border_color(theme::accent())
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &DraggedChat, _, cx| {
+                        // Already in this section: moving would only push it to the end of the order.
+                        if dragged.folder_id == drop_target {
+                            return;
+                        }
+                        let target = drop_target.clone();
+                        this.state.update(cx, |state, cx| {
+                            state.move_chat(&dragged.id, target.as_deref(), cx)
+                        });
+                    }))
+            })
+            .child(icon(
+                if section.collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                },
+                12.,
+                theme::text_muted(),
+            ))
+            .children(section_icon_picture(
+                section.emoji.as_deref(),
+                SECTION_ICON_SIZE,
+                &self.state.read(cx).directory,
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(if indented { 12. } else { 12.5 }))
-                    .font_weight(if indented {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::SEMIBOLD
-                    })
-                    .text_color(if indented {
-                        theme::text_soft()
-                    } else {
-                        theme::text()
-                    })
-                    .child(label),
+                    .text_size(theme::text_small())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_soft())
+                    .child(emoji_label(
+                        section.name.clone().into(),
+                        FontWeight::SEMIBOLD,
+                        theme::text_soft(),
+                    )),
             )
-            .when(!expanded && unread_chats > 0, |row| {
-                row.child(count_badge(unread_chats, false))
+            .when(section.collapsed && section.unread_chats > 0, |header| {
+                header.child(count_badge(section.unread_chats, false))
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.date_group_overrides.insert(toggle_key.clone(), !expanded);
-                cx.notify();
+            .when(live, |header| header.child(live_camera()))
+            .on_toggle(
+                Fold::new(!section.collapsed).fixed(is_pending_folder(&section.id)),
+                section_open(&self.state, &section.id),
+                cx.listener(move |this, _, _, cx| {
+                    let id = toggle_id.clone();
+                    this.state
+                        .update(cx, |state, cx| state.toggle_collapsed(&id, cx));
+                }),
+            )
+            .context_menu(move |popup, _, _| section_menu(popup, &menu_state, &menu))
+    }
+
+    fn quick_views_section(&self, cx: &mut Context<Self>) -> Option<(Div, f32)> {
+        let state = self.state.read(cx);
+        let collapsed = state.collapsed.contains(QUICK_VIEWS_SECTION_ID);
+        let open_view = state.quick_view;
+        let views = self.shown_quick_views(cx);
+        if views.is_empty() {
+            return None;
+        }
+        let mut header = section_head(
+            QUICK_VIEWS_SECTION_ID,
+            tr("sidebar.quick_views"),
+            collapsed,
+            theme::text_soft(),
+        );
+        if collapsed {
+            for (view, glyph) in views.iter().copied() {
+                header =
+                    header.child(self.quick_view_shortcut(view, glyph, open_view == Some(view)));
+            }
+        }
+        let label = group_label(
+            &tr("sidebar.quick_views"),
+            !collapsed,
+            Unread::None,
+            None,
+            false,
+        );
+        let header = header.tree_row(SECTION_LEVEL, label).on_toggle(
+            Fold::new(!collapsed),
+            section_open(&self.state, QUICK_VIEWS_SECTION_ID),
+            cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.toggle_collapsed(QUICK_VIEWS_SECTION_ID, cx)
+                });
+            }),
+        );
+        let mut section = v_flex().w_full().child(header);
+        let mut height = SECTION_GAP + SECTION_HEIGHT;
+        if !collapsed {
+            for (view, glyph) in views.iter().copied() {
+                section =
+                    section.child(self.quick_view_row(view, glyph, open_view == Some(view), cx));
+                height += QUICK_ROW_HEIGHT;
+            }
+        }
+        Some((section, height))
+    }
+
+    fn quick_view_shortcut(
+        &self,
+        view: QuickView,
+        glyph: &'static str,
+        selected: bool,
+    ) -> impl IntoElement {
+        let state = self.state.clone();
+        let label = view.title();
+        Button::new(quick_view_button_id(view))
+            .ghost()
+            .h(px(QUICK_ROW_HEIGHT - 8.))
+            .rounded(px(6.))
+            .flex_none()
+            .debug_selector(move || quick_view_selector(view))
+            .accessibility_label(label.clone())
+            .tooltip(label.clone())
+            .toggled(selected)
+            .when(selected, |button| {
+                button.bg(theme::surface_raised()).contrast_outline()
+            })
+            .child(symbol(glyph, QUICK_ICON_SIZE, theme::text_soft()))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                state.update(cx, |state, cx| state.open_quick_view(view, cx));
+            })
+    }
+
+    fn quick_view_row(
+        &self,
+        view: QuickView,
+        glyph: &'static str,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let menu_state = self.state.clone();
+        let due = match view {
+            QuickView::Reminders => (self.state.read(cx).reminders).due_count(chrono::Utc::now()),
+            _ => 0,
+        };
+        let label = if due > 0 {
+            counted(&view.title(), due as u32)
+        } else {
+            view.title()
+        };
+        h_flex()
+            .id(quick_view_button_id(view))
+            .tree_row(ROW_LEVEL, label)
+            .aria_selected(selected)
+            .debug_selector(move || quick_view_selector(view))
+            .h(px(QUICK_ROW_HEIGHT))
+            .flex_none()
+            .mx(px(6.))
+            .px(px(10.))
+            .gap(px(10.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(selected, |row| {
+                row.bg(theme::surface_raised()).contrast_outline()
+            })
+            .when(!selected, |row| row.hover(|row| row.bg(theme::row_hover())))
+            .child(symbol(glyph, QUICK_ICON_SIZE, theme::text_soft()))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(theme::text_label())
+                    .text_color(theme::text())
+                    .child(view.title()),
+            )
+            .when(due > 0, |row| row.child(count_badge(due as u32, false)))
+            .on_press(cx.listener(move |this, _, _, cx| {
+                this.state
+                    .update(cx, |state, cx| state.open_quick_view(view, cx));
+            }))
+            .context_menu(move |popup, _, cx| quick_view_menu(popup, &menu_state, view, cx))
+    }
+
+    fn see_more_row(&self, section: &Section, cx: &mut Context<Self>) -> impl IntoElement {
+        let toggle_id = section.id.clone();
+        let label = if section.hidden_count > 0 && section.unread_only {
+            tr("sidebar.see_read")
+        } else if section.hidden_count > 0 {
+            let mut args = HashMap::new();
+            args.insert("count".to_owned(), section.hidden_count.to_string());
+            tr_args("sidebar.see_more", &args)
+        } else {
+            tr("sidebar.see_less")
+        };
+        div()
+            .id(SharedString::from(format!("see-more-{}", section.id)))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .mx(px(6.))
+            .pl(px(10. + AVATAR_SIZE + 12.))
+            .h(px(SEE_MORE_HEIGHT))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(theme::text_small())
+            .text_color(theme::accent_text())
+            .hover(|row| row.bg(theme::row_hover()))
+            .child(label)
+            .on_press(cx.listener(move |this, _, _, cx| {
+                let id = toggle_id.clone();
+                this.state
+                    .update(cx, |state, cx| state.toggle_list_expanded(&id, cx));
             }))
     }
 
-    fn toggle_done_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        if !self.done_chats.remove(chat_id) {
-            self.done_chats.insert(chat_id.to_owned());
-        }
-        save_done_chats(&self.state.read(cx).store, &self.done_chats);
-        cx.notify();
-    }
-
-    pub(super) fn set_done_chats(
-        &mut self,
-        chat_ids: &[String],
-        archived: bool,
-        cx: &mut Context<Self>,
-    ) {
-        for chat_id in chat_ids {
-            if archived {
-                self.done_chats.insert(chat_id.clone());
-            } else {
-                self.done_chats.remove(chat_id);
-            }
-        }
-        save_done_chats(&self.state.read(cx).store, &self.done_chats);
-        cx.notify();
-    }
-
-    pub(super) fn toggle_hidden_channel(&mut self, channel_id: &str, cx: &mut Context<Self>) {
-        if !self.hidden_channels.remove(channel_id) {
-            self.hidden_channels.insert(channel_id.to_owned());
-        }
-        save_hidden_channels(&self.state.read(cx).store, &self.hidden_channels);
-        cx.notify();
-    }
-
-    pub(super) fn set_hidden_channels(
-        &mut self,
-        channel_ids: &[String],
-        hidden: bool,
-        cx: &mut Context<Self>,
-    ) {
-        for channel_id in channel_ids {
-            if hidden {
-                self.hidden_channels.insert(channel_id.clone());
-            } else {
-                self.hidden_channels.remove(channel_id);
-            }
-        }
-        save_hidden_channels(&self.state.read(cx).store, &self.hidden_channels);
-        cx.notify();
-    }
-
-}
-
-pub(crate) fn channel_menu(
-    popup: PopupMenu,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-    state: Entity<AppState>,
-    channel_id: &str,
-    notifications: ChannelNotifications,
-) -> PopupMenu {
-    let menu_state = state.read(cx).channel_menu_state(channel_id);
-    let mut popup = popup;
-    for entry in channel_menu_entries(menu_state) {
-        let item = match entry {
-            MenuEntry::Separator => {
-                popup = popup.separator();
-                continue;
-            }
-            MenuEntry::Item(ChannelMenuItem::Notifications) => {
-                popup = notifications_submenu(popup, window, cx, &state, channel_id, notifications);
-                continue;
-            }
-            MenuEntry::Item(ChannelMenuItem::MoveTo) => {
-                popup = move_to_submenu(popup, window, cx, &state, channel_id);
-                continue;
-            }
-            MenuEntry::Item(item) => item,
+    fn chat_row(
+        &self,
+        item: &ChatItem,
+        selected: bool,
+        compact: bool,
+        local_preview: Option<&LocalPreview>,
+        proposal_agent: Option<&'static str>,
+        directory: &Directory,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let ring = if selected {
+            theme::surface_raised()
+        } else {
+            theme::surface()
         };
-        let (action_state, action_id) = (state.clone(), channel_id.to_owned());
-        popup = popup.item(
-            PopupMenuItem::new(item.label())
-                .icon(menu_icon(channel_menu_icon(item)))
-                .disabled(menu_state.disables(item))
-                .on_click(move |_, window, cx| {
-                    match item {
-                        ChannelMenuItem::EditChannel => {
-                            open_edit_channel_dialog(action_state.clone(), &action_id, window, cx);
-                            return;
-                        }
-                        ChannelMenuItem::DeleteChannel => {
-                            confirm_delete_channel(action_state.clone(), &action_id, window, cx);
-                            return;
-                        }
-                        _ => {}
-                    }
-                    action_state.update(cx, |state, cx| match item {
-                        ChannelMenuItem::Pin => state.set_channel_pinned(&action_id, true, cx),
-                        ChannelMenuItem::Unpin => state.set_channel_pinned(&action_id, false, cx),
-                        ChannelMenuItem::RemoveFromSection => state.move_chat(&action_id, None, cx),
-                        ChannelMenuItem::Show => state.set_channel_shown(&action_id, true, cx),
-                        ChannelMenuItem::Hide => state.set_channel_shown(&action_id, false, cx),
-                        ChannelMenuItem::ManageChannel => {
-                            state.manage_channel_in_browser(&action_id, cx)
-                        }
-                        ChannelMenuItem::CopyLink => state.copy_channel_link(&action_id, cx),
-                        ChannelMenuItem::Notifications
-                        | ChannelMenuItem::MoveTo
-                        | ChannelMenuItem::EditChannel
-                        | ChannelMenuItem::DeleteChannel => {}
-                    });
-                }),
+        let unread = item.unread.is_unread();
+        let presence = item
+            .presence_user
+            .as_deref()
+            .map(|user_id| directory.badge_presence_of(user_id));
+        let label = chat_label(
+            item,
+            presence.map(|presence| presence.kind()),
+            local_preview,
+            proposal_agent,
+            compact,
         );
-    }
-    popup
-}
-
-/// Teams channel menu: Move to, then the user's chat sections, like the chat menu.
-fn move_to_submenu(
-    popup: PopupMenu,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-    state: &Entity<AppState>,
-    channel_id: &str,
-) -> PopupMenu {
-    let folders = state.read(cx).channel_move_targets(channel_id);
-    let (state, channel_id) = (state.clone(), channel_id.to_owned());
-    popup.submenu_with_icon(
-        Some(menu_icon(channel_menu_icon(ChannelMenuItem::MoveTo))),
-        ChannelMenuItem::MoveTo.label(),
-        window,
-        cx,
-        move |submenu, _, _| {
-            folders.iter().fold(submenu, |submenu, (folder_id, name)| {
-                let (state, channel_id, folder_id) =
-                    (state.clone(), channel_id.clone(), folder_id.clone());
-                submenu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
-                    state.update(cx, |state, cx| {
-                        state.move_chat(&channel_id, Some(&folder_id), cx)
-                    });
-                }))
+        let avatar_size = if compact { 20. } else { AVATAR_SIZE };
+        let avatar = spec_avatar(directory, &item.avatar, avatar_size, ring);
+        let avatar = match presence {
+            Some(kind) => with_presence(avatar, kind, avatar_size, ring).into_any_element(),
+            None => avatar,
+        };
+        let profile_user = match &item.avatar {
+            AvatarSpec::Single(face) if !item.is_group && item.team_id.is_none() => {
+                face.user_id.as_deref()
+            }
+            _ => None,
+        };
+        let avatar = if let Some(user_id) = profile_user {
+            previews_profile(
+                div()
+                    .id(format!("chat-profile-avatar-{}", item.id))
+                    .flex_none(),
+                &self.state,
+                user_id,
+            )
+            .child(avatar)
+            .into_any_element()
+        } else {
+            avatar
+        };
+        let name_style = chat_name_style(unread, selected);
+        let name = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(theme::text_body())
+            .font_weight(name_weight(name_style))
+            .text_color(name_color(name_style))
+            .child(emoji_label(
+                item.title.clone().into(),
+                name_weight(name_style),
+                name_color(name_style),
+            ));
+        let row_group = SharedString::from(format!("chat-row-{}", item.id));
+        let time = h_flex()
+            .flex_none()
+            .gap(px(4.))
+            .items_center()
+            .text_size(theme::text_caption())
+            .text_color(if unread {
+                theme::accent_text()
+            } else {
+                theme::text_muted()
             })
-        },
-    )
-}
-
-fn channel_menu_icon(item: ChannelMenuItem) -> IconName {
-    match item {
-        ChannelMenuItem::Notifications => IconName::Bell,
-        ChannelMenuItem::Pin => IconName::Pin,
-        ChannelMenuItem::Unpin => IconName::PinOff,
-        ChannelMenuItem::MoveTo => IconName::Folder,
-        ChannelMenuItem::RemoveFromSection => IconName::FolderMinus,
-        ChannelMenuItem::Show => IconName::Eye,
-        ChannelMenuItem::Hide => IconName::EyeOff,
-        ChannelMenuItem::EditChannel => IconName::Pencil,
-        ChannelMenuItem::ManageChannel => IconName::Settings,
-        ChannelMenuItem::CopyLink => IconName::Link,
-        ChannelMenuItem::DeleteChannel => IconName::Trash,
-    }
-}
-
-fn notifications_submenu(
-    popup: PopupMenu,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-    state: &Entity<AppState>,
-    channel_id: &str,
-    notifications: ChannelNotifications,
-) -> PopupMenu {
-    let (state, channel_id) = (state.clone(), channel_id.to_owned());
-    popup.submenu_with_icon(
-        Some(menu_icon(IconName::Bell)),
-        tr("sidebar.notifications"),
-        window,
-        cx,
-        move |submenu, _, _| {
-            let level_item = |label: String, level: ChannelNotificationLevel| {
-                let (state, channel_id) = (state.clone(), channel_id.clone());
-                PopupMenuItem::new(label)
-                    .checked(notifications.level == level)
-                    .on_click(move |_, _, cx| {
-                        let changed = ChannelNotifications {
-                            level,
-                            include_replies: notifications.include_replies
-                                && level != ChannelNotificationLevel::Off,
-                        };
-                        state.update(cx, |state, cx| {
-                            state.set_channel_notifications(&channel_id, changed, cx)
-                        });
-                    })
-            };
-            let (replies_state, replies_id) = (state.clone(), channel_id.clone());
-            submenu
-                .item(level_item(
-                    tr("sidebar.notify_banner_activity"),
-                    ChannelNotificationLevel::BannerAndFeed,
-                ))
-                .item(level_item(
-                    tr("sidebar.notify_activity_only"),
-                    ChannelNotificationLevel::Feed,
-                ))
-                .item(level_item(
-                    tr("sidebar.notify_off"),
-                    ChannelNotificationLevel::Off,
-                ))
-                .separator()
-                .item(
-                    PopupMenuItem::new(tr("sidebar.include_thread_replies"))
-                        .checked(notifications.include_replies)
-                        .disabled(notifications.level == ChannelNotificationLevel::Off)
-                        .on_click(move |_, _, cx| {
-                            let changed = ChannelNotifications {
-                                level: notifications.level,
-                                include_replies: !notifications.include_replies,
-                            };
-                            replies_state.update(cx, |state, cx| {
-                                state.set_channel_notifications(&replies_id, changed, cx)
-                            });
-                        }),
+            .group_hover(row_group.clone(), |time| time.invisible())
+            .child(item.time_label.clone());
+        let marker = match proposal_agent {
+            Some(_) => Some(
+                div()
+                    .size(px(PROPOSAL_DOT_SIZE))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(theme::accent())
+                    .into_any_element(),
+            ),
+            None => unread_marker(item.unread, item.muted).map(IntoElement::into_any_element),
+        };
+        let title = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(8.))
+            .items_baseline()
+            .child(name)
+            .child(time);
+        let lines = if compact {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.))
+                .items_center()
+                .child(title)
+                .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .items_center()
+                        .group_hover(row_group.clone(), |markers| markers.invisible())
+                        .children(importance_marker(item.importance))
+                        .children(marker),
                 )
-        },
-    )
+                .into_any_element()
+        } else {
+            let preview_color = if matches!(item.preview, Preview::Typing(_)) {
+                theme::accent_text()
+            } else if unread {
+                theme::text_strong()
+            } else {
+                theme::text_muted()
+            };
+            let preview = match (proposal_agent, local_preview) {
+                (Some(agent), _) => Some(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_size(theme::text_small())
+                        .text_color(theme::accent_text())
+                        .child(div().truncate().child(proposal_label(agent))),
+                ),
+                (None, Some(local)) => Some(local_preview_row(local, preview_color)),
+                (None, None) => preview_text(&item.preview).map(|(text, italic)| {
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .gap(px(4.))
+                        .items_center()
+                        .text_size(theme::text_small())
+                        .when(italic, |preview| preview.italic())
+                        .text_color(preview_color)
+                        .child(div().truncate().child(emoji_text(text)))
+                }),
+            };
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(title)
+                .child(
+                    h_flex()
+                        .h(px(18.))
+                        .gap(px(8.))
+                        .items_center()
+                        .child(preview.unwrap_or_else(|| div().flex_1()))
+                        .children(importance_marker(item.importance))
+                        .children(marker),
+                )
+                .into_any_element()
+        };
+        let state = self.state.clone();
+        let chat_id = item.id.clone();
+        let (warm_state, warm_chat_id) = (self.state.clone(), item.id.clone());
+        let dragged = DraggedChat {
+            id: item.id.clone(),
+            title: item.title.clone(),
+            folder_id: item.folder_id.clone(),
+        };
+        let reorder_folder = chat_drop::reorder_folder(item);
+        let target = ChatMenuTarget {
+            id: item.id.clone(),
+            title: item.title.clone(),
+            folder_id: item.folder_id.clone(),
+            unread,
+            muted: item.muted,
+            is_group: item.is_group,
+            member_count: item.member_count,
+        };
+        let more_state = self.state.clone();
+        let more_target = target.clone();
+        let context_state = self.state.clone();
+        let more_button = div()
+            .absolute()
+            .top(px(ROW_MORE_TOP))
+            .right(px(ROW_MORE_RIGHT))
+            .invisible()
+            .group_hover(row_group.clone(), |button| button.visible())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Button::new(SharedString::from(format!("chat-more-{}", item.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Ellipsis)
+                    // Shows only under the mouse, and a screen reader's press would not open it.
+                    .role(None::<Role>)
+                    .tooltip(tr("sidebar.more_options"))
+                    .dropdown_menu(move |popup, window, cx| {
+                        let menu_context = MenuContext::new(&more_state, cx);
+                        chat_menu(popup, window, cx, &menu_context, &more_target)
+                    }),
+            );
+        h_flex()
+            .id(SharedString::from(format!("chat-{}", item.id)))
+            .tree_row(ROW_LEVEL, label)
+            .aria_selected(selected)
+            .debug_selector(|| chat_row_selector(&item.id))
+            .group(row_group)
+            .relative()
+            .mx(px(6.))
+            .h(px(chat_row_height(compact)))
+            .flex_none()
+            .px(px(10.))
+            .gap(px(12.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(selected, |row| {
+                row.bg(theme::surface_raised()).contrast_outline()
+            })
+            .when(!selected, |row| row.hover(|row| row.bg(theme::row_hover())))
+            .on_drag(dragged, |dragged, _, _, cx| {
+                let title = dragged.title.clone();
+                cx.new(|_| DragGhost { title })
+            })
+            .when_some(reorder_folder, |row, folder_id| {
+                Self::with_chat_drop_zone(row, item, folder_id, cx)
+            })
+            .child(avatar)
+            .child(lines)
+            .child(more_button)
+            .children(self.chat_drop_line(&item.id, cx))
+            .on_hover(move |hovered, _, cx| {
+                if *hovered {
+                    warm_state.update(cx, |state, _| state.warm_chat(&warm_chat_id));
+                }
+            })
+            .on_press(move |_, _, cx| {
+                let selection = Selection::Chat(chat_id.clone());
+                state.update(cx, |state, cx| state.select(selection, cx));
+            })
+            .context_menu(move |popup, window, cx| {
+                let menu_context = MenuContext::new(&context_state, cx);
+                chat_menu(popup, window, cx, &menu_context, &target)
+            })
+            .into_any_element()
+    }
+
+    fn chat_sections(&self, cx: &App) -> Vec<Section> {
+        if self.chat_filter.has(ChatFilterPill::Channels) {
+            return Vec::new();
+        }
+        let state = self.state.read(cx);
+        let now = Utc::now();
+        let offset = app_base::format::Zone::Local;
+        let kept_when_read = state.chats_kept_when_read();
+        let input = SectionInput {
+            chats: &state.sidebar.chats,
+            teams: &state.sidebar.teams,
+            directory: &state.directory,
+            collapsed: &state.collapsed,
+            expanded_lists: &state.expanded_lists,
+            kept_when_read: &kept_when_read,
+            typing: &state.typing,
+            now,
+            offset,
+        };
+        if self.chat_filter.is_active() {
+            let mentioned = self.mentioned_chats(cx);
+            let selected_id = self.selected_chat_id(cx);
+            filtered_sections(
+                &input,
+                &self.chat_filter,
+                &mentioned,
+                selected_id.as_deref(),
+            )
+        } else {
+            build_sections(&input)
+        }
+    }
+
+    fn chats_body(
+        &self,
+        window_height: f32,
+        cursor: Option<&Place>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let proposal_agents = if crate::agent_api::owns_store(&self.state.read(cx).store, cx) {
+            crate::agent_api::pending_agents(cx)
+        } else {
+            Default::default()
+        };
+        let filtered_sections_buf: Option<(Vec<Section>, Vec<SectionMenuTarget>)>;
+        let cached_guard: Option<std::cell::Ref<'_, Option<CachedChatSections>>>;
+        let build = |cx: &App| {
+            let state = self.state.read(cx);
+            let sections = self.chat_sections(cx);
+            let section_menus =
+                section_menu_targets(&sections, &state.directory, state.mode.read_only);
+            *self.section_ids.borrow_mut() =
+                sections.iter().map(|section| section.id.clone()).collect();
+            (sections, section_menus)
+        };
+        let (sections, section_menus): (&[Section], &[SectionMenuTarget]) =
+            if self.chat_filter.is_active() {
+                self.sections_cache.borrow_mut().take();
+                filtered_sections_buf = Some(build(cx));
+                cached_guard = None;
+                let (sections, section_menus) = filtered_sections_buf.as_ref().unwrap();
+                (sections.as_slice(), section_menus.as_slice())
+            } else {
+                let minute = Utc::now().timestamp() / 60;
+                let locale = app_base::ui_locale::effective_locale(
+                    app_widgets::active_locale::current_preference(cx),
+                );
+                let needs_rebuild = self
+                    .sections_cache
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|cached| cached.minute != minute || cached.locale != locale);
+                if needs_rebuild {
+                    let (sections, section_menus) = build(cx);
+                    *self.sections_cache.borrow_mut() = Some(CachedChatSections {
+                        minute,
+                        locale,
+                        sections,
+                        section_menus,
+                    });
+                }
+                cached_guard = Some(self.sections_cache.borrow());
+                let cached = cached_guard.as_ref().unwrap().as_ref().unwrap();
+                (cached.sections.as_slice(), cached.section_menus.as_slice())
+            };
+
+        let top = -f32::from(scroll_offset(&self.chats_scroll).y);
+        let measured: f32 = f32::from(self.chats_scroll.bounds().size.height);
+        let height = if measured > 1. {
+            measured
+        } else {
+            window_height.max(FALLBACK_VIEWPORT)
+        };
+        let (visible_from, visible_to) = (top - VIEWPORT_MARGIN, top + height + VIEWPORT_MARGIN);
+
+        let (selected, drafting) = {
+            let state = self.state.read(cx);
+            (
+                state
+                    .selection
+                    .clone()
+                    .filter(|_| !state.new_chat && state.quick_view.is_none()),
+                state.new_chat || state.new_chat_kept,
+            )
+        };
+        let mut faces: Vec<String> = Vec::new();
+        let mut presence_users: Vec<String> = Vec::new();
+        let mut y = 0.;
+        let mut list = v_flex().w_full().pb(px(12.));
+        let mut skipped_height = 0.;
+        let mut others_end = None;
+        let mut cursor_spot = None;
+        let compact = !self
+            .state
+            .read(cx)
+            .directory
+            .section_settings
+            .enabled(ChatSection::MessagePreviews);
+        let row_height = chat_row_height(compact);
+        let directory_state = self.state.clone();
+        if drafting {
+            list = list.child(self.draft_row(cx));
+            y += ROW_HEIGHT;
+        }
+        if !self.chat_filter.is_active()
+            && let Some((quick_views, quick_height)) = self.quick_views_section(cx)
+        {
+            list = list.child(quick_views);
+            cursor_spot = cursor.and_then(|cursor| self.quick_view_spot(cursor, y, cx));
+            y += quick_height;
+        }
+        let org_icons: Vec<String> = sections
+            .iter()
+            .filter_map(|section| section.emoji.clone())
+            .filter(|key| chatsvc::custom_emoji(key).is_some())
+            .collect();
+        if !org_icons.is_empty() {
+            let app = self.state.clone();
+            cx.defer(move |cx| {
+                app.update(cx, |state, cx| {
+                    state.request_custom_emoji_images(&org_icons, cx)
+                })
+            });
+        }
+        let presence_now = std::time::Instant::now();
+        let header_height = SECTION_GAP + SECTION_HEIGHT;
+        for (section, section_menu) in sections.iter().zip(section_menus) {
+            let cursor = (cursor.filter(|cursor| cursor.group == section.id)).map(|at| &at.row);
+            if cursor == Some(&Row::Section) {
+                cursor_spot = Some((y + SECTION_GAP, SECTION_HEIGHT));
+            }
+            if y + header_height >= visible_from && y <= visible_to {
+                list = with_spacer(list, &mut skipped_height);
+                list = list.child(self.section_header(section, section_menu.clone(), cx));
+            } else {
+                skipped_height += header_height;
+            }
+            y += header_height;
+            if section.collapsed {
+                continue;
+            }
+            if let Some(Row::Conversation(selection)) = cursor {
+                let id = selection.conversation_id();
+                let at = section.items.iter().position(|item| item.id == id);
+                cursor_spot = at.map(|at| (y + at as f32 * row_height, row_height));
+            }
+            let items_height = section.items.len() as f32 * row_height;
+            if y + items_height < visible_from || y > visible_to {
+                skipped_height += items_height;
+                y += items_height;
+            } else {
+                for item in &section.items {
+                    let on_screen = y + row_height >= visible_from && y <= visible_to;
+                    if on_screen && let Some(team_id) = item.team_id.as_deref() {
+                        list = with_spacer(list, &mut skipped_height);
+                        let is_selected = matches!(
+                            selected.as_ref(),
+                            Some(Selection::Channel(id)) if id == &item.id
+                        );
+                        let state = directory_state.read(cx);
+                        let row = state
+                            .sidebar
+                            .teams
+                            .iter()
+                            .find(|entry| entry.team.id == team_id)
+                            .and_then(|entry| {
+                                let channel = entry.channels.iter().find(|c| c.id == item.id)?;
+                                let avatar_key = team_avatar_key(team_id);
+                                let photo = state.directory.avatar(&avatar_key);
+                                if state.directory.needs_avatar(&avatar_key) {
+                                    faces.push(avatar_key);
+                                }
+                                Some(self.channel_row(
+                                    &item.id,
+                                    entry,
+                                    channel,
+                                    is_selected,
+                                    state.running_meeting(&channel.id).is_some(),
+                                    photo,
+                                    row_height,
+                                    compact,
+                                ))
+                            });
+                        let row = row.map(|row| self.with_channel_drop_zone(row, item, cx));
+                        list = list.child(
+                            row.unwrap_or_else(|| div().h(px(row_height)).into_any_element()),
+                        );
+                    } else if on_screen {
+                        list = with_spacer(list, &mut skipped_height);
+                        let is_selected = matches!(
+                            selected.as_ref(),
+                            Some(Selection::Chat(id)) if id == &item.id
+                        );
+                        let state = directory_state.read(cx);
+                        let directory = &state.directory;
+                        let pushed = state.presence_pushed();
+                        collect_missing_faces(&item.avatar, directory, &mut faces);
+                        if let Some(user_id) = item.presence_user.as_deref()
+                            && directory.needs_presence(user_id, presence_now, pushed)
+                        {
+                            presence_users.push(user_id.to_owned());
+                        }
+                        let local_preview =
+                            state.local_previews.get(&item.id).filter(|_| !is_selected);
+                        list = list.child(self.chat_row(
+                            item,
+                            is_selected,
+                            compact,
+                            local_preview,
+                            proposal_agents.get(&item.id).copied(),
+                            directory,
+                            cx,
+                        ));
+                    } else {
+                        skipped_height += row_height;
+                    }
+                    y += row_height;
+                }
+            }
+            // A list of unread chats is short: its end says nothing about how far the user scrolled.
+            if section.kind == SectionKind::Others
+                && (!section.unread_only || section.list_expanded)
+            {
+                others_end = Some(y);
+            }
+            if section.hidden_count > 0 || section.list_expanded {
+                if cursor == Some(&Row::More) {
+                    cursor_spot = Some((y, SEE_MORE_HEIGHT));
+                }
+                if y + SEE_MORE_HEIGHT >= visible_from && y <= visible_to {
+                    list = with_spacer(list, &mut skipped_height);
+                    list = list.child(self.see_more_row(section, cx));
+                } else {
+                    skipped_height += SEE_MORE_HEIGHT;
+                }
+                y += SEE_MORE_HEIGHT;
+            }
+            if section.show_empty_hint {
+                if y + HINT_HEIGHT >= visible_from && y <= visible_to {
+                    list = with_spacer(list, &mut skipped_height);
+                    list = list.child(
+                        div()
+                            .ml(px(16.))
+                            .mr(px(16.))
+                            .h(px(HINT_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .text_size(theme::text_small())
+                            .italic()
+                            .text_color(theme::text_faint())
+                            .child(empty_folder_hint()),
+                    );
+                } else {
+                    skipped_height += HINT_HEIGHT;
+                }
+                y += HINT_HEIGHT;
+            }
+        }
+        let (has_older, loading_older) = self.state.read(cx).older_chats();
+        let previous = self.older_chats_seen.replace((has_older, loading_older));
+        if older_chats_trigger_resets(previous, (has_older, loading_older)) {
+            self.older_chats_trigger_top.set(None);
+        }
+        if has_older
+            && wants_older_chats(
+                others_end,
+                top + height * 2.,
+                top,
+                self.older_chats_trigger_top.get(),
+                loading_older,
+            )
+        {
+            self.older_chats_trigger_top.set(Some(top));
+            let state = self.state.clone();
+            cx.defer(move |cx| state.read(cx).request_older_chats());
+        }
+        if loading_older {
+            y += SEE_MORE_HEIGHT;
+            list = with_spacer(list, &mut skipped_height);
+            list = list.child(
+                div()
+                    .pl(px(16. + AVATAR_SIZE + 12.))
+                    .h(px(SEE_MORE_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .text_size(theme::text_small())
+                    .italic()
+                    .text_color(theme::text_faint())
+                    .child(tr("sidebar.loading_older")),
+            );
+        }
+        list = with_spacer(list, &mut skipped_height);
+        self.request_lazy_data(faces, presence_users, cx);
+        let mut has_channels = false;
+        if let Some(filter) = self.combined_channel_filter(cx) {
+            let mut band = ChannelWindow {
+                from: visible_from,
+                to: visible_to,
+                y,
+                skipped: 0.,
+                list,
+                cursor: cursor.cloned(),
+                cursor_spot,
+            };
+            has_channels = self.append_channels(&mut band, true, &filter, cx);
+            list = with_spacer(band.list, &mut band.skipped);
+            cursor_spot = band.cursor_spot;
+        }
+        let selected_chat_id = self.selected_chat_id(cx);
+        if self.chat_filter.is_active()
+            && !has_channels
+            && has_no_matches(sections, selected_chat_id.as_deref())
+        {
+            list = list.child(self.filter_empty_state(cx));
+        }
+        drop(cached_guard);
+        self.reveal_cursor(cursor_spot, &self.chats_scroll, cx);
+        let list = cursor_ring(cursor_spot, list);
+        let scroll_area =
+            self.takes_list_keys(cursor.is_some(), cx)
+                .id("chats-scroll")
+                .role(Role::Tree)
+                .aria_label(self.tab.title())
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .track_scroll(&self.chats_scroll)
+                .on_scroll_wheel(cx.listener(|this, _: &ScrollWheelEvent, _, cx| {
+                    this.forget_chat_drop_on_scroll(cx)
+                }))
+                .child(list);
+        with_top_edge(scroll_area, &self.chats_scroll, SIDEBAR_SCROLL_DIVIDER).into_any_element()
+    }
+
+    /// Adds the teams and channels below what `band` already holds. False when there are none.
+    fn append_channels(
+        &self,
+        band: &mut ChannelWindow,
+        combined: bool,
+        filter: &ChannelFilter,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let view = cx.entity();
+        let filtering = filter.is_active();
+        let collapsed = combined && self.teams_section_collapsed(cx);
+        let mut team_keys = Vec::new();
+        let has_teams = {
+            let state = self.state.read(cx);
+            let filtered_teams = filtering.then(|| filter.apply(&state.sidebar.teams));
+            let teams: &[SidebarTeam] = filtered_teams.as_deref().unwrap_or(&state.sidebar.teams);
+            if combined && filtering && teams.is_empty() {
+                return false;
+            }
+            let pinned_ids: &[String] = if combined || filtering {
+                &[]
+            } else {
+                &state.directory.pinned_channels
+            };
+            let selected = state.selection.as_ref().filter(|_| !state.new_chat);
+            let directory = &state.directory;
+            if !pinned_ids.is_empty() {
+                if band.to <= 0. {
+                    let mut pinned_count = 0usize;
+                    for id in pinned_ids {
+                        if teams
+                            .iter()
+                            .any(|entry| entry.channels.iter().any(|channel| &channel.id == id))
+                        {
+                            pinned_count += 1;
+                        }
+                    }
+                    if pinned_count > 0 {
+                        let pinned_height = SECTION_GAP
+                            + SECTION_HEIGHT
+                            + pinned_count as f32 * PINNED_CHANNEL_HEIGHT;
+                        band.y += pinned_height;
+                        band.skipped += pinned_height;
+                    }
+                } else {
+                    let by_channel: HashMap<&str, (&SidebarTeam, &ChannelRecord)> = teams
+                        .iter()
+                        .flat_map(|entry| {
+                            entry
+                                .channels
+                                .iter()
+                                .map(move |channel| (channel.id.as_str(), (entry, channel)))
+                        })
+                        .collect();
+                    let pinned: Vec<(&SidebarTeam, &ChannelRecord)> = pinned_ids
+                        .iter()
+                        .filter_map(|id| by_channel.get(id.as_str()).copied())
+                        .collect();
+                    if !pinned.is_empty() {
+                        band.mark_section(PINNED_GROUP);
+                        band.place_with(SECTION_GAP + SECTION_HEIGHT, || {
+                            self.plain_header(tr("sidebar.pinned"), false)
+                        });
+                        for (entry, channel) in pinned {
+                            band.mark_channel(PINNED_GROUP, &channel.id, PINNED_CHANNEL_HEIGHT);
+                            band.place_with(PINNED_CHANNEL_HEIGHT, || {
+                                let avatar_key = team_avatar_key(&entry.team.id);
+                                let team_photo = directory.avatar(&avatar_key);
+                                if directory.needs_avatar(&avatar_key) {
+                                    team_keys.push(avatar_key);
+                                }
+                                let is_selected = matches!(
+                                    selected,
+                                    Some(Selection::Channel(id)) if id == &channel.id
+                                );
+                                self.channel_row(
+                                    &channel.id,
+                                    entry,
+                                    channel,
+                                    is_selected,
+                                    state.running_meeting(&channel.id).is_some(),
+                                    team_photo,
+                                    PINNED_CHANNEL_HEIGHT,
+                                    false,
+                                )
+                            });
+                        }
+                    }
+                }
+            }
+            band.mark_section(TEAMS_SECTION_ID);
+            band.place_with(SECTION_GAP + SECTION_HEIGHT, || {
+                let live = teams
+                    .iter()
+                    .flat_map(|team| &team.channels)
+                    .any(|channel| state.running_meeting(&channel.id).is_some());
+                // Alone in its tab, or filtered, the list has nothing to close.
+                if combined && !self.chat_filter.is_active() {
+                    self.teams_section_header(teams, live, collapsed)
+                        .into_any_element()
+                } else {
+                    self.plain_header(tr("settings.notifications.teams_channels"), live)
+                        .into_any_element()
+                }
+            });
+            if collapsed {
+                return !teams.is_empty();
+            }
+            let hidden_teams: Vec<&SidebarTeam> =
+                teams.iter().filter(|entry| entry.hidden).collect();
+            for entry in teams
+                .iter()
+                .filter(|entry| !entry.hidden || team_hoisted(entry))
+            {
+                self.team_block(
+                    band,
+                    entry,
+                    entry.hidden,
+                    filtering,
+                    selected,
+                    state,
+                    &mut team_keys,
+                    &view,
+                );
+            }
+            if !hidden_teams.is_empty() {
+                let holds_selection = hidden_teams.iter().any(|entry| team_holds(entry, selected));
+                let fold = Fold::held_open(self.hidden_teams_open, holds_selection);
+                band.mark(REVEAL_ROW_HEIGHT, |at| at.row == Row::HiddenTeams);
+                band.place_with(REVEAL_ROW_HEIGHT, || {
+                    let (open_view, toggle_view) = (view.clone(), view.clone());
+                    self.reveal_row(
+                        "hidden-teams".into(),
+                        format!("{} ({})", tr("sidebar.hidden_teams"), hidden_teams.len()),
+                        fold,
+                        10.,
+                        move |cx| open_view.read(cx).hidden_teams_open,
+                        move |_, _, cx| {
+                            toggle_view.update(cx, |this, cx| {
+                                this.hidden_teams_open = !this.hidden_teams_open;
+                                cx.notify();
+                            });
+                        },
+                    )
+                });
+                if fold.is_open() {
+                    for entry in hidden_teams {
+                        self.team_block(
+                            band,
+                            entry,
+                            false,
+                            filtering,
+                            selected,
+                            state,
+                            &mut team_keys,
+                            &view,
+                        );
+                    }
+                }
+            }
+            !teams.is_empty()
+        };
+        self.request_lazy_data(team_keys, Vec::new(), cx);
+        has_teams
+    }
+
+    fn channel_list_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let read_only = self.state.read(cx).mode.read_only;
+        let sidebar = cx.entity().downgrade();
+        list_menu_button("channel-list-more").dropdown_menu(move |menu, _, cx| {
+            let all_collapsed = sidebar
+                .read_with(cx, |sidebar, cx| sidebar.all_sections_collapsed(cx))
+                .unwrap_or(false);
+            menu.item(mark_all_read_item(&sidebar, read_only))
+                .item(collapse_all_item(&sidebar, all_collapsed))
+        })
+    }
+
+    fn channel_row(
+        &self,
+        channel_id: &str,
+        entry: &SidebarTeam,
+        channel: &ChannelRecord,
+        selected: bool,
+        live: bool,
+        team_photo: Option<&AvatarState>,
+        height: f32,
+        compact: bool,
+    ) -> AnyElement {
+        let team = &entry.team;
+        let unread = channel_shows_unread(entry, channel);
+        let notifications = entry.channel_notifications(channel_id);
+        let badge = channel_badge(entry, channel_id);
+        let name_style = channel_name_style(unread, true, selected);
+        let state = self.state.clone();
+        let menu_state = self.state.clone();
+        let menu_channel_id = channel_id.to_owned();
+        let selection = Selection::Channel(channel_id.to_owned());
+        let time = channel_activity(channel);
+        let team_name = (!compact).then_some(team.name.as_str());
+        let label = channel_label(
+            channel,
+            team_name,
+            unread,
+            badge,
+            notifications.level,
+            live,
+            time.clone(),
+        );
+        h_flex()
+            .id(SharedString::from(format!("pinned-{channel_id}")))
+            .tree_row(ROW_LEVEL, label)
+            .aria_selected(selected)
+            .debug_selector(|| channel_row_selector(channel_id))
+            .mx(px(6.))
+            .h(px(height))
+            .px(px(10.))
+            .gap(px(12.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(selected, |row| {
+                row.bg(theme::surface_raised()).contrast_outline()
+            })
+            .when(!selected, |row| row.hover(|row| row.bg(theme::row_hover())))
+            .child(if compact {
+                team_avatar(team_photo, &team.name, &team.id, 20., 5.)
+            } else {
+                team_avatar(team_photo, &team.name, &team.id, 28., 7.)
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .items_baseline()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(theme::text_label())
+                                    .font_weight(name_weight(name_style))
+                                    .text_color(name_color(name_style))
+                                    .child(emoji_label(
+                                        channel.name.clone().into(),
+                                        name_weight(name_style),
+                                        name_color(name_style),
+                                    )),
+                            )
+                            .children(notification_badge(notifications.level))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(theme::text_caption())
+                                    .text_color(if unread {
+                                        theme::accent_text()
+                                    } else {
+                                        theme::text_muted()
+                                    })
+                                    .child(time),
+                            )
+                            // A compact row has one line, like a compact chat row.
+                            .when(compact, |line| line.children(badge.map(mention_badge))),
+                    )
+                    .when(!compact, |lines| {
+                        lines.child(
+                            h_flex()
+                                .gap(px(8.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(theme::text_small())
+                                        .text_color(theme::text_muted())
+                                        .child(team.name.clone()),
+                                )
+                                .children(badge.map(mention_badge)),
+                        )
+                    }),
+            )
+            .when(live, |row| row.child(live_camera()))
+            .on_press(move |_, _, cx| {
+                let channel_id = selection.conversation_id();
+                state.update(cx, |state, cx| {
+                    state.select_channel_from_sidebar(channel_id, cx)
+                });
+            })
+            .context_menu(move |popup, window, cx| {
+                channel_menu(
+                    popup,
+                    window,
+                    cx,
+                    menu_state.clone(),
+                    &menu_channel_id,
+                    notifications,
+                )
+            })
+            .into_any_element()
+    }
+
+    fn channels_body(
+        &self,
+        window_height: f32,
+        cursor: Option<&Place>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let top = -f32::from(scroll_offset(&self.channels_scroll).y);
+        let measured: f32 = f32::from(self.channels_scroll.bounds().size.height);
+        let height = if measured > 1. {
+            measured
+        } else {
+            window_height.max(FALLBACK_VIEWPORT)
+        };
+        let mut band = ChannelWindow {
+            from: top - VIEWPORT_MARGIN,
+            to: top + height + VIEWPORT_MARGIN,
+            y: 0.,
+            skipped: 0.,
+            list: v_flex().w_full().pb(px(12.)),
+            cursor: cursor.cloned(),
+            cursor_spot: None,
+        };
+        self.append_channels(&mut band, false, &self.channel_filter, cx);
+        self.reveal_cursor(band.cursor_spot, &self.channels_scroll, cx);
+        let list = cursor_ring(band.cursor_spot, with_spacer(band.list, &mut band.skipped));
+        let scroll_area = self
+            .takes_list_keys(cursor.is_some(), cx)
+            .id("channels-scroll")
+            .role(Role::Tree)
+            .aria_label(self.tab.title())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .track_scroll(&self.channels_scroll)
+            .child(list);
+        with_top_edge(scroll_area, &self.channels_scroll, SIDEBAR_SCROLL_DIVIDER).into_any_element()
+    }
+
+    fn combined_channel_filter(&self, cx: &App) -> Option<ChannelFilter> {
+        (self.state.read(cx).combined_chat_view()
+            && self
+                .chat_filter
+                .pills
+                .iter()
+                .all(|pill| matches!(pill, ChatFilterPill::Unread | ChatFilterPill::Channels)))
+        .then(|| ChannelFilter {
+            text: self.chat_filter.text.clone(),
+            unread_only: self.chat_filter.has(ChatFilterPill::Unread),
+        })
+    }
+
+    fn draft_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.state.read(cx).new_chat;
+        let pencil = match theme::shade() {
+            theme::Shade::HighContrast => theme::background(),
+            theme::Shade::Dark | theme::Shade::Light => theme::text(),
+        };
+        h_flex()
+            .id("new-chat-draft")
+            .group("new-chat-draft")
+            .tree_row(
+                SECTION_LEVEL,
+                joined([tr("sidebar.new_chat"), tr("sidebar.draft")]),
+            )
+            .aria_selected(selected)
+            .mx(px(6.))
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .px(px(10.))
+            .gap(px(12.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(selected, |row| {
+                row.bg(theme::surface_raised()).contrast_outline()
+            })
+            .when(!selected, |row| {
+                row.hover(|row| row.bg(theme::row_hover()))
+                    .on_press(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |state, cx| state.start_new_chat(cx))
+                    }))
+            })
+            .child(
+                div()
+                    .size(px(AVATAR_SIZE))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme::border_strong())
+                    .child(icon(IconName::Pencil, 16., pencil)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme::text_body())
+                            .text_color(theme::text())
+                            .child(tr("sidebar.new_chat")),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme::text_small())
+                            .text_color(theme::text_muted())
+                            .child(tr("sidebar.draft")),
+                    ),
+            )
+            .child(
+                div()
+                    .invisible()
+                    .group_hover("new-chat-draft", |button| button.visible())
+                    .child(
+                        Button::new("new-chat-discard")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .tooltip(tr("proposal.discard"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.state
+                                    .update(cx, |state, cx| state.discard_new_chat(cx))
+                            })),
+                    ),
+            )
+    }
+
+    fn request_lazy_data(
+        &self,
+        faces: Vec<String>,
+        presence_users: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if faces.is_empty() && presence_users.is_empty() {
+            return;
+        }
+        let state = self.state.clone();
+        cx.defer(move |cx| {
+            state.update(cx, |state, cx| {
+                state.request_avatars(faces, cx);
+                state.request_presence(presence_users, cx);
+            });
+        });
+    }
+
+    /// The channels in the chat list, all closed at once. A filter looks into them anyway.
+    fn teams_section_collapsed(&self, cx: &App) -> bool {
+        !self.chat_filter.is_active() && self.state.read(cx).collapsed.contains(TEAMS_SECTION_ID)
+    }
+
+    /// Closed, it tells what the rows of closed teams would tell.
+    fn teams_section_header(
+        &self,
+        teams: &[SidebarTeam],
+        live: bool,
+        collapsed: bool,
+    ) -> impl IntoElement {
+        let badge = teams_badge(teams).filter(|_| collapsed);
+        let (color, unread) = if collapsed && teams_have_unread(teams) {
+            (theme::text(), Unread::Dot)
+        } else {
+            (theme::text_soft(), Unread::None)
+        };
+        let state = self.state.clone();
+        let name = tr("settings.notifications.teams_channels");
+        let label = group_label(&name, !collapsed, unread, badge, live);
+        section_head(TEAMS_SECTION_ID, name, collapsed, color)
+            .tree_row(SECTION_LEVEL, label)
+            .children(badge.map(mention_badge))
+            .when(live, |header| header.child(live_camera()))
+            .on_toggle(
+                Fold::new(!collapsed),
+                section_open(&self.state, TEAMS_SECTION_ID),
+                move |_, _, cx| {
+                    state.update(cx, |state, cx| state.toggle_collapsed(TEAMS_SECTION_ID, cx))
+                },
+            )
+    }
+
+    fn plain_header(&self, label: String, live: bool) -> impl IntoElement {
+        div()
+            .id(SharedString::from(format!("header-{label}")))
+            .tree_row(SECTION_LEVEL, joined([label.clone(), live_words(live)]))
+            .h(px(SECTION_HEIGHT))
+            .mt(px(SECTION_GAP))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .text_size(theme::text_small())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::text_soft())
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .when(live, |row| row.child(live_camera()))
+    }
+
+    fn team_block(
+        &self,
+        band: &mut ChannelWindow,
+        entry: &SidebarTeam,
+        hoisted_only: bool,
+        filtering: bool,
+        selected: Option<&Selection>,
+        state: &AppState,
+        team_keys: &mut Vec<String>,
+        view: &Entity<Self>,
+    ) {
+        let directory = &state.directory;
+        let team_id = &entry.team.id;
+        let fold = Fold::held_open(team_expanded(team_id, &self.collapsed_teams), filtering);
+        let expanded = fold.is_open();
+        let revealed = self.revealed_channel_teams.contains(team_id);
+        let total_height = team_block_height(entry, expanded, hoisted_only, revealed, selected);
+        let group = team_group(team_id, hoisted_only);
+        let holds_cursor = (band.cursor.as_ref()).is_some_and(|cursor| cursor.group == group);
+        if !holds_cursor && (band.y >= band.to || band.y + total_height <= band.from) {
+            band.y += total_height;
+            band.skipped += total_height;
+            return;
+        }
+        band.mark(TEAM_ROW_HEIGHT, |at| {
+            at.group == group && matches!(at.row, Row::Team(_))
+        });
+        band.place_with(TEAM_ROW_HEIGHT, || {
+            let avatar_key = team_avatar_key(team_id);
+            let team_photo = directory.avatar(&avatar_key);
+            if directory.needs_avatar(&avatar_key) {
+                team_keys.push(avatar_key);
+            }
+            let name_style = team_name_style(entry, expanded);
+            let badge = team_badge(entry, expanded);
+            let live = !expanded
+                && entry
+                    .channels
+                    .iter()
+                    .any(|channel| state.running_meeting(&channel.id).is_some());
+            let unread = if name_style.highlighted {
+                Unread::Dot
+            } else {
+                Unread::None
+            };
+            let label = group_label(&entry.team.name, expanded, unread, badge, live);
+            let toggle_id = team_id.clone();
+            let toggle_view = view.clone();
+            let (open_view, open_id) = (view.clone(), team_id.clone());
+            let is_open =
+                move |cx: &App| team_expanded(&open_id, &open_view.read(cx).collapsed_teams);
+            let (team_menu_state, team_menu_id) = (self.state.clone(), team_id.clone());
+            let team_menu_flags = TeamMenuState {
+                hidden: entry.hidden,
+                can_add_channel: entry.rights.add_channel,
+                can_leave: entry.rights.leave,
+                tags_off: !state.offers_tags(),
+                owner: state.owner_menu(&team_id),
+            };
+            h_flex()
+                .id(SharedString::from(format!(
+                    "{}team-{team_id}",
+                    id_prefix(hoisted_only)
+                )))
+                .tree_row(ROW_LEVEL, label)
+                .debug_selector(|| TEAM_ROW_TAG.into())
+                .mx(px(6.))
+                .h(px(TEAM_ROW_HEIGHT))
+                .flex_none()
+                .px(px(10.))
+                .gap(px(8.))
+                .items_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|row| row.bg(theme::row_hover()))
+                .child(icon(
+                    if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    },
+                    14.,
+                    theme::text_muted(),
+                ))
+                .child(team_avatar(
+                    team_photo,
+                    &entry.team.name,
+                    &entry.team.id,
+                    TEAM_ICON_SIZE,
+                    TEAM_ICON_RADIUS,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme::text_label())
+                        .font_weight(name_weight(name_style))
+                        .text_color(name_color(name_style))
+                        .child(emoji_label(
+                            entry.team.name.clone().into(),
+                            name_weight(name_style),
+                            name_color(name_style),
+                        )),
+                )
+                .children(badge.map(mention_badge))
+                .when(live, |row| row.child(live_camera()))
+                .on_toggle(fold, is_open, move |_, _, cx| {
+                    toggle_view.update(cx, |this, cx| this.toggle_team(&toggle_id, cx));
+                })
+                .context_menu(move |popup, _, _| {
+                    team_menu(
+                        popup,
+                        team_menu_state.clone(),
+                        &team_menu_id,
+                        team_menu_flags,
+                    )
+                })
+        });
+        if !expanded {
+            return;
+        }
+        // A channel listed under several teams is highlighted in one of them.
+        let shown_in = match selected {
+            Some(Selection::Channel(id)) => {
+                (state.channel_team(id)).map(|team| team.team.id == entry.team.id)
+            }
+            _ => None,
+        };
+        let is_selected = |channel: &ChannelRecord| {
+            shown_in != Some(false)
+                && matches!(selected, Some(Selection::Channel(id)) if id == &channel.id)
+        };
+        let rows = team_channel_rows(entry, hoisted_only, revealed, is_selected);
+        for channel in &rows.shown {
+            band.mark_channel(&group, &channel.id, CHANNEL_ROW_HEIGHT);
+            band.place_with(CHANNEL_ROW_HEIGHT, || {
+                let selected_row = is_selected(channel);
+                self.team_channel_row(
+                    channel,
+                    hoisted_only,
+                    state.running_meeting(&channel.id).is_some(),
+                    selected_row,
+                    channel_name_style(
+                        channel_shows_unread(entry, channel),
+                        channel_shown(entry, &channel.id),
+                        selected_row,
+                    ),
+                    entry.channel_notifications(&channel.id),
+                    channel_badge(entry, &channel.id),
+                )
+            });
+        }
+        if rows.hidden_count == 0 {
+            return;
+        }
+        for channel in rows.revealed {
+            band.mark_channel(&group, &channel.id, CHANNEL_ROW_HEIGHT);
+            band.place_with(CHANNEL_ROW_HEIGHT, || {
+                self.team_channel_row(
+                    channel,
+                    hoisted_only,
+                    state.running_meeting(&channel.id).is_some(),
+                    false,
+                    channel_name_style(channel_shows_unread(entry, channel), false, false),
+                    entry.channel_notifications(&channel.id),
+                    channel_badge(entry, &channel.id),
+                )
+            });
+        }
+        band.mark(CHANNEL_ROW_HEIGHT, |at| {
+            at.group == group && matches!(at.row, Row::AllChannels(_))
+        });
+        band.place_with(CHANNEL_ROW_HEIGHT, || {
+            let toggle_id = team_id.clone();
+            let toggle_view = view.clone();
+            self.see_all_channels_row(
+                SharedString::from(format!("hidden-channels-{team_id}")),
+                revealed,
+                move |_, _, cx| {
+                    toggle_view.update(cx, |this, cx| {
+                        if !this.revealed_channel_teams.remove(&toggle_id) {
+                            this.revealed_channel_teams.insert(toggle_id.clone());
+                        }
+                        cx.notify();
+                    });
+                },
+            )
+        });
+    }
+
+    fn see_all_channels_row(
+        &self,
+        id: SharedString,
+        open: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let label = if open {
+            tr("sidebar.see_fewer_channels")
+        } else {
+            tr("sidebar.see_all_channels")
+        };
+        h_flex()
+            .id(id)
+            .debug_selector(|| SEE_ALL_CHANNELS_TAG.into())
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .mx(px(6.))
+            .h(px(CHANNEL_ROW_HEIGHT))
+            .flex_none()
+            .pl(px(CHANNEL_INDENT))
+            .pr(px(10.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|row| row.bg(theme::row_hover()))
+            .text_size(theme::text_label())
+            .text_color(theme::accent_text())
+            .child(label)
+            .on_press(on_click)
+    }
+
+    fn reveal_row(
+        &self,
+        id: SharedString,
+        label: String,
+        fold: Fold,
+        indent: f32,
+        is_open: impl Fn(&App) -> bool + 'static,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let open = fold.is_open();
+        let spoken = group_label(&label, open, Unread::None, None, false);
+        h_flex()
+            .id(id)
+            .tree_row(ROW_LEVEL, spoken)
+            .mx(px(6.))
+            .h(px(REVEAL_ROW_HEIGHT))
+            .flex_none()
+            .pl(px(indent))
+            .pr(px(10.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|row| row.bg(theme::row_hover()))
+            .child(icon(
+                if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                },
+                12.,
+                theme::text_faint(),
+            ))
+            .child(
+                div()
+                    .text_size(theme::text_small())
+                    .text_color(theme::text_muted())
+                    .child(label),
+            )
+            .on_toggle(fold, is_open, on_click)
+    }
+
+    fn team_channel_row(
+        &self,
+        channel: &ChannelRecord,
+        hoisted: bool,
+        live: bool,
+        is_selected: bool,
+        name_style: NameStyle,
+        notifications: ChannelNotifications,
+        badge: Option<MentionBadge>,
+    ) -> impl IntoElement {
+        let state = self.state.clone();
+        let menu_state = self.state.clone();
+        let menu_channel_id = channel.id.clone();
+        let selection = Selection::Channel(channel.id.clone());
+        let team_id = channel.team_id.clone();
+        let time = channel_activity(channel);
+        let label = channel_label(
+            channel,
+            None,
+            name_style.highlighted,
+            badge,
+            notifications.level,
+            live,
+            time.clone(),
+        );
+        h_flex()
+            .id(SharedString::from(format!(
+                "{}channel-{}-{}",
+                id_prefix(hoisted),
+                channel.team_id,
+                channel.id
+            )))
+            .tree_row(CHANNEL_LEVEL, label)
+            .aria_selected(is_selected)
+            .debug_selector(|| CHANNEL_ROW_TAG.into())
+            .mx(px(6.))
+            .h(px(CHANNEL_ROW_HEIGHT))
+            .flex_none()
+            .pl(px(CHANNEL_INDENT))
+            .pr(px(10.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(is_selected, |row| row.bg(theme::surface_raised()))
+            .when(!is_selected, |row| {
+                row.hover(|row| row.bg(theme::row_hover()))
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::text_label())
+                            .font_weight(name_weight(name_style))
+                            .text_color(name_color(name_style))
+                            .child(emoji_label(
+                                channel.name.clone().into(),
+                                name_weight(name_style),
+                                name_color(name_style),
+                            )),
+                    )
+                    .when(is_private_channel(channel), |name| {
+                        name.child(div().flex_none().child(symbol(
+                            "lock",
+                            14.,
+                            theme::text_muted(),
+                        )))
+                    })
+                    .when(is_shared_channel(channel), |name| {
+                        name.child(div().flex_none().child(symbol(
+                            "shared_channel",
+                            14.,
+                            theme::text_muted(),
+                        )))
+                    }),
+            )
+            .children(notification_badge(notifications.level))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(theme::text_caption())
+                    .text_color(theme::text_muted())
+                    .child(time),
+            )
+            .children(badge.map(mention_badge))
+            .when(live, |row| row.child(live_camera()))
+            .on_press(move |_, _, cx| {
+                let channel_id = selection.conversation_id();
+                state.update(cx, |state, cx| {
+                    state.select_channel_in_team(channel_id, &team_id, cx)
+                });
+            })
+            .context_menu(move |popup, window, cx| {
+                channel_menu(
+                    popup,
+                    window,
+                    cx,
+                    menu_state.clone(),
+                    &menu_channel_id,
+                    notifications,
+                )
+            })
+    }
 }
 
 fn load_collapsed_teams(store: &Store) -> HashSet<String> {
@@ -1141,165 +3147,80 @@ fn parse_collapsed_teams(value: &str) -> HashSet<String> {
     serde_json::from_str(value).unwrap_or_default()
 }
 
-const SIDEBAR_UNREAD_FIRST_META_KEY: &str = "sidebar_unread_first";
-const SIDEBAR_SHOW_FAVORITES_META_KEY: &str = "sidebar_show_favorites";
-const SIDEBAR_SHOW_CONVERSATIONS_META_KEY: &str = "sidebar_show_conversations";
-const SIDEBAR_SORT_FAVORITES_RECENT_META_KEY: &str = "sidebar_sort_favorites_recent";
-const SIDEBAR_DATE_GROUP_WINDOW_META_KEY: &str = "sidebar_date_group_window";
-
-fn load_date_group_window(store: &Store) -> DateGroupWindow {
-    match store
-        .meta(SIDEBAR_DATE_GROUP_WINDOW_META_KEY)
-        .ok()
-        .flatten()
-        .as_deref()
-    {
-        Some("last_30_days") => DateGroupWindow::Last30Days,
-        Some("off") => DateGroupWindow::Off,
-        _ => DateGroupWindow::ThisMonth,
+fn with_spacer(list: Div, skipped_height: &mut f32) -> Div {
+    let height = std::mem::take(skipped_height);
+    if height > 0. {
+        list.child(div().h(px(height)).flex_none())
+    } else {
+        list
     }
 }
 
-fn save_date_group_window(store: &Store, window: DateGroupWindow) {
-    let value = match window {
-        DateGroupWindow::ThisMonth => "this_month",
-        DateGroupWindow::Last30Days => "last_30_days",
-        DateGroupWindow::Off => "off",
-    };
-    let _ = store.set_meta(SIDEBAR_DATE_GROUP_WINDOW_META_KEY, value);
-}
-
-fn load_bool_meta(store: &Store, key: &str, default: bool) -> bool {
-    match store.meta(key).ok().flatten().as_deref() {
-        Some("1") => true,
-        Some("0") => false,
-        _ => default,
-    }
-}
-
-fn save_bool_meta(store: &Store, key: &str, value: bool) {
-    let _ = store.set_meta(key, if value { "1" } else { "0" });
-}
-
-fn pill_key(pill: crate::chat_filter::ChatFilterPill) -> &'static str {
-    use crate::chat_filter::ChatFilterPill;
-    match pill {
-        ChatFilterPill::Unread => "unread",
-        ChatFilterPill::Channels => "channels",
-        ChatFilterPill::Mentions => "mentions",
-        ChatFilterPill::Chats => "chats",
-        ChatFilterPill::Direct => "direct",
-        ChatFilterPill::Groups => "groups",
-        ChatFilterPill::Meetings => "meetings",
-        ChatFilterPill::Muted => "muted",
-        ChatFilterPill::Done => "done",
-    }
-}
-
-fn pill_from_key(key: &str) -> Option<crate::chat_filter::ChatFilterPill> {
-    use crate::chat_filter::ChatFilterPill;
-    match key {
-        "unread" => Some(ChatFilterPill::Unread),
-        "channels" => Some(ChatFilterPill::Channels),
-        "mentions" => Some(ChatFilterPill::Mentions),
-        "chats" => Some(ChatFilterPill::Chats),
-        "direct" => Some(ChatFilterPill::Direct),
-        "groups" => Some(ChatFilterPill::Groups),
-        "meetings" => Some(ChatFilterPill::Meetings),
-        "muted" => Some(ChatFilterPill::Muted),
-        "done" => Some(ChatFilterPill::Done),
-        _ => None,
-    }
-}
-
-const EXPERIMENTAL_DONE_CHATS_META_KEY: &str = "experimental_done_chats";
-
-fn load_done_chats(store: &Store) -> HashSet<String> {
-    let Some(raw) = store
-        .meta(EXPERIMENTAL_DONE_CHATS_META_KEY)
-        .ok()
-        .flatten()
-    else {
-        return HashSet::new();
-    };
-    serde_json::from_str::<Vec<String>>(&raw)
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
-}
-
-fn save_done_chats(store: &Store, done: &HashSet<String>) {
-    let list: Vec<&String> = done.iter().collect();
-    if let Ok(json) = serde_json::to_string(&list) {
-        let _ = store.set_meta(EXPERIMENTAL_DONE_CHATS_META_KEY, &json);
-    }
-}
-
-const EXPERIMENTAL_HIDDEN_CHANNELS_META_KEY: &str = "experimental_hidden_channels";
-
-fn load_hidden_channels(store: &Store) -> HashSet<String> {
-    let Some(raw) = store
-        .meta(EXPERIMENTAL_HIDDEN_CHANNELS_META_KEY)
-        .ok()
-        .flatten()
-    else {
-        return HashSet::new();
-    };
-    serde_json::from_str::<Vec<String>>(&raw)
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
-}
-
-fn save_hidden_channels(store: &Store, hidden: &HashSet<String>) {
-    let list: Vec<&String> = hidden.iter().collect();
-    if let Ok(json) = serde_json::to_string(&list) {
-        let _ = store.set_meta(EXPERIMENTAL_HIDDEN_CHANNELS_META_KEY, &json);
-    }
-}
-
-fn load_chat_filter(store: &Store) -> ChatFilter {
-    let mut filter = ChatFilter::default();
-    let Some(raw) = store.meta(CHAT_FILTER_PILLS_META_KEY).ok().flatten() else {
-        filter.pills = DEFAULT_SCOPE_PILLS.to_vec();
-        return filter;
-    };
-    let keys: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
-    for key in keys {
-        if let Some(pill) = pill_from_key(&key) {
-            filter.toggle(pill);
-        }
-    }
-    filter
-}
-
-pub(super) fn save_chat_filter_pills(store: &Store, pills: &[crate::chat_filter::ChatFilterPill]) {
-    let keys: Vec<&'static str> = pills.iter().copied().map(pill_key).collect();
-    if let Ok(json) = serde_json::to_string(&keys) {
-        let _ = store.set_meta(CHAT_FILTER_PILLS_META_KEY, &json);
-    }
-}
+/// The changes that belong to no chat.
+const OWN_STATUS: &str = "";
+const STATUS_CARD_MARGIN: f32 = 8.;
 
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.tab == SidebarTab::Chats {
+        self.forget_ended_chat_drop(cx);
+        let window_height = f32::from(window.viewport_size().height);
+        let inbox = self.inbox.enabled();
+        if inbox && self.tab == SidebarTab::Chats {
             self.ensure_filter_input(window, cx);
         }
+        let cursor = self.shown_cursor(window).cloned();
         let body = match self.tab {
             SidebarTab::Activity => self.activity_panel.clone().into_any_element(),
-            SidebarTab::Chats | SidebarTab::Channels => self.unified_body(cx),
+            SidebarTab::Chats => {
+                if inbox {
+                    self.unified_body(cx)
+                } else {
+                    self.chats_body(window_height, cursor.as_ref(), cx)
+                }
+            }
+            SidebarTab::Channels => {
+                if inbox {
+                    self.unified_body(cx)
+                } else {
+                    self.channels_body(window_height, cursor.as_ref(), cx)
+                }
+            }
             SidebarTab::Agents => match &self.agents_panel {
                 Some(panel) => panel.clone().into_any_element(),
                 None => div().into_any_element(),
             },
             SidebarTab::Calls | SidebarTab::Calendar => div().into_any_element(),
         };
-        let header = match self.tab {
-            SidebarTab::Chats | SidebarTab::Channels => Some(
+        let (sync_note, sync_line) = self.sync_parts(cx).unzip();
+        let header = match (self.tab, inbox) {
+            (SidebarTab::Chats | SidebarTab::Channels, true) => {
+                let menu = self.inbox_chat_list_menu_button(cx).into_any_element();
+                Some(
+                    v_flex()
+                        .relative()
+                        .flex_none()
+                        .child(
+                            page_header_with_note(&self.tab.title(), sync_note)
+                                .child(menu)
+                                .child(self.filter_toggle_button(cx))
+                                .child(
+                                    h_flex()
+                                        .flex_none()
+                                        .child(self.new_chat_button(cx))
+                                        .child(self.new_items_button(cx)),
+                                ),
+                        )
+                        .child(self.filter_bar(cx))
+                        .children(self.new_chat_draft_row(cx))
+                        .children(sync_line),
+                )
+            }
+            (SidebarTab::Chats, false) => Some(
                 v_flex()
+                    .relative()
                     .flex_none()
                     .child(
-                        page_header("Inbox")
+                        page_header_with_note(&self.tab.title(), sync_note)
                             .child(self.chat_list_menu_button(cx))
                             .child(self.filter_toggle_button(cx))
                             .child(
@@ -1310,10 +3231,21 @@ impl Render for SidebarView {
                             ),
                     )
                     .child(self.filter_bar(cx))
-                    .children(self.new_chat_draft_row(cx)),
+                    .children(sync_line),
             ),
-            SidebarTab::Agents => Some(page_header(&self.tab.title())),
-            SidebarTab::Activity | SidebarTab::Calls | SidebarTab::Calendar => None,
+            (SidebarTab::Channels, false) => Some(
+                v_flex()
+                    .flex_none()
+                    .child(
+                        page_header(&self.tab.title())
+                            .child(self.channel_list_menu_button(cx))
+                            .child(self.channel_filter_button(cx))
+                            .child(self.new_channel_items_button(cx)),
+                    )
+                    .child(self.channel_filter_bar(cx)),
+            ),
+            (SidebarTab::Agents, _) => Some(page_header(&self.tab.title())),
+            _ => None,
         };
         v_flex()
             .debug_selector(|| "shell/islands/sidebar".into())
@@ -1324,7 +3256,172 @@ impl Render for SidebarView {
             .rounded(px(10.))
             .overflow_hidden()
             .children(header)
+            .children(app_widgets::views::change_card::change_cards(
+                OWN_STATUS,
+                (STATUS_CARD_MARGIN, STATUS_CARD_MARGIN),
+                cx,
+            ))
             .child(body)
+    }
+}
+
+/// A hidden team with a mention is listed a second time above, so its rows need ids of their own.
+fn id_prefix(hoisted: bool) -> &'static str {
+    if hoisted { "hoisted-" } else { "" }
+}
+
+fn section_open(state: &Entity<AppState>, id: &str) -> impl Fn(&App) -> bool + 'static {
+    let (state, id) = (state.clone(), id.to_owned());
+    move |cx| !state.read(cx).collapsed.contains(&id)
+}
+
+impl SidebarView {
+    /// Marks everything in the open list as read.
+    /// Asks first, as Teams does, until the user ticks "Don't ask again".
+    pub fn ask_mark_list_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        if state.mode.read_only {
+            return;
+        }
+        let skip = state.store.meta(SKIP_MARK_ALL_READ_QUESTION).ok().flatten();
+        if skip.as_deref() == Some("1") {
+            return self.mark_list_read(cx);
+        }
+        let sidebar = cx.entity().downgrade();
+        let dont_ask = Rc::new(Cell::new(false));
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (sidebar, ticked, chosen) = (sidebar.clone(), dont_ask.clone(), dont_ask.clone());
+            let checkbox = Checkbox::new("mark-all-read-dont-ask")
+                .label(tr("install.dont_ask"))
+                .checked(dont_ask.get())
+                .on_click(move |checked, window, _| {
+                    ticked.set(*checked);
+                    window.refresh();
+                });
+            let cancel = Button::new("mark-all-read-cancel")
+                .label(tr("common.cancel"))
+                .on_click(|_, window, cx| window.close_dialog(cx));
+            let confirm = Button::new("mark-all-read-confirm")
+                .debug_selector(|| MARK_ALL_READ_CONFIRM_TAG.into())
+                .primary()
+                .label(tr("sidebar.mark_all_read"))
+                .on_click(move |_, window, cx| {
+                    sidebar
+                        .update(cx, |sidebar, cx| {
+                            if chosen.get() {
+                                let store = &sidebar.state.read(cx).store;
+                                let _ = store.set_meta(SKIP_MARK_ALL_READ_QUESTION, "1");
+                            }
+                            sidebar.mark_list_read(cx)
+                        })
+                        .ok();
+                    window.close_dialog(cx);
+                });
+            alert
+                .title(tr("sidebar.mark_all_read_question"))
+                .description(tr("sidebar.mark_all_read_detail"))
+                .child(checkbox)
+                .footer(DialogFooter::new().child(cancel).child(confirm))
+                .on_ok(|_, _, _| false)
+        });
+    }
+    /// Whether every visible section and team in the open list is already collapsed.
+    fn all_sections_collapsed(&self, cx: &App) -> bool {
+        if self.inbox.enabled() {
+            return self.all_inbox_sections_collapsed(cx);
+        }
+        let state = self.state.read(cx);
+        let mut has_target = false;
+        let teams_hidden = self.tab == SidebarTab::Chats
+            && lists_channels(self.tab, state)
+            && self.teams_section_collapsed(cx);
+        if self.tab == SidebarTab::Chats {
+            let section_ids = self.section_ids.borrow();
+            for id in section_ids.iter().filter(|id| !is_pending_folder(id)) {
+                has_target = true;
+                if !state.collapsed.contains(id) {
+                    return false;
+                }
+            }
+            if lists_channels(self.tab, state) {
+                has_target = true;
+                if !teams_hidden {
+                    return false;
+                }
+            }
+        }
+        if lists_channels(self.tab, state) && !teams_hidden {
+            let filtering = if self.tab == SidebarTab::Chats {
+                self.combined_channel_filter(cx)
+                    .as_ref()
+                    .is_some_and(ChannelFilter::is_active)
+            } else {
+                self.channel_filter.is_active()
+            };
+            for entry in &state.sidebar.teams {
+                has_target = true;
+                let fold = Fold::held_open(
+                    team_expanded(&entry.team.id, &self.collapsed_teams),
+                    filtering,
+                );
+                if fold.is_open() {
+                    return false;
+                }
+            }
+        }
+        has_target
+    }
+    fn shown_quick_views(&self, cx: &App) -> Vec<(QuickView, &'static str)> {
+        let activity = self.activity_panel.read(cx).activity();
+        let unread_mention = activity
+            .read(cx)
+            .feed()
+            .unread_entries()
+            .any(|entry| entry.kind == crate::activity::feed::Kind::Mention);
+        let state = self.state.read(cx);
+        let open_view = state.quick_view;
+        QUICK_VIEWS
+            .into_iter()
+            // Teams lists Reminders only once there is one.
+            .filter(|(view, _)| *view != QuickView::Reminders || !state.reminders.is_empty())
+            .filter(|(view, _)| {
+                let unread = *view == QuickView::Mentions && unread_mention;
+                let open = open_view == Some(*view);
+                state.quick_view_displays.shows(*view, unread, open)
+            })
+            .collect()
+    }
+    fn expand_all_teams(&mut self, cx: &mut Context<Self>) {
+        let teams = &self.state.read(cx).sidebar.teams;
+        for entry in teams {
+            self.collapsed_teams.remove(&entry.team.id);
+        }
+        save_collapsed_teams(&self.state.read(cx).store, &self.collapsed_teams);
+        cx.notify();
+    }
+}
+
+impl ChannelWindow {
+    /// Called before a row is placed: remembers where it is when the keyboard's cursor is on it.
+    fn mark(&mut self, height: f32, is_here: impl FnOnce(&Place) -> bool) {
+        if self.cursor.as_ref().is_some_and(is_here) {
+            self.cursor_spot = Some((self.y, height));
+        }
+    }
+    fn mark_section(&mut self, id: &str) {
+        let top = self.y;
+        self.mark(SECTION_HEIGHT, |at| {
+            at.group == id && at.row == Row::Section
+        });
+        if let Some(spot) = self.cursor_spot.as_mut().filter(|spot| spot.0 == top) {
+            spot.0 += SECTION_GAP;
+        }
+    }
+    fn mark_channel(&mut self, group: &str, channel_id: &str, height: f32) {
+        self.mark(height, |at| {
+            at.group == group
+                && matches!(&at.row, Row::Conversation(shown) if shown.conversation_id() == channel_id)
+        });
     }
 }
 
@@ -1332,7 +3429,310 @@ impl Render for SidebarView {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{parse_collapsed_teams, serialize_collapsed_teams};
+    use teams_core::FolderSort;
+
+    use super::{
+        QUICK_VIEWS, QuickView, drop_target, parse_collapsed_teams, quick_view_button_id,
+        quick_view_selector, section_menu_targets, serialize_collapsed_teams, team_expanded,
+        updates_section_icons,
+    };
+    use crate::app_state::AppEvent;
+    use crate::data::{
+        Directory, FAVORITES_PLACEHOLDER_ID, FolderInfo, FolderKind, PENDING_FOLDER_PREFIX,
+    };
+    use crate::sidebar_model::{Section, SectionKind};
+
+    fn section(id: &str, kind: SectionKind) -> Section {
+        Section {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            emoji: None,
+            kind,
+            collapsed: false,
+            count: 0,
+            unread_chats: 0,
+            items: Vec::new(),
+            hidden_count: 0,
+            list_expanded: false,
+            unread_only: false,
+            show_empty_hint: false,
+        }
+    }
+
+    #[test]
+    fn a_section_icon_redraws_the_list_for_its_own_picture_and_the_engine() {
+        let org_emoji = "party;0-demo-abc";
+        let url = chatsvc::custom_emoji(org_emoji).unwrap().image_url();
+        let with_icon = |emoji: &str| {
+            let mut directory = Directory::default();
+            directory.folders = vec![FolderInfo {
+                id: "work".into(),
+                name: "Work".into(),
+                kind: FolderKind::UserCreated,
+                expanded: None,
+                sort: FolderSort::Custom,
+                conversation_ids: Vec::new(),
+                unread_only: false,
+                emoji: Some(emoji.into()),
+            }];
+            directory
+        };
+        let (org, standard) = (with_icon(org_emoji), with_icon("launch"));
+        let arrived = AppEvent::Images(vec!["other".into(), url]);
+        assert!(updates_section_icons(&arrived, &org));
+        assert!(!updates_section_icons(&arrived, &standard));
+        assert!(!updates_section_icons(
+            &AppEvent::Images(vec!["other".into()]),
+            &org
+        ));
+        assert!(updates_section_icons(&AppEvent::EngineReady, &org));
+        assert!(!updates_section_icons(&AppEvent::EngineReady, &standard));
+    }
+
+    #[test]
+    fn pending_sections_take_no_dropped_chats() {
+        let pending = format!("{PENDING_FOLDER_PREFIX}1");
+        assert_eq!(drop_target(&section(&pending, SectionKind::Folder)), None);
+        assert_eq!(
+            drop_target(&section("work", SectionKind::Folder)),
+            Some(Some("work".to_owned()))
+        );
+        assert_eq!(
+            drop_target(&section("recent", SectionKind::Others)),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn sort_is_offered_on_favorites_and_custom_sections_the_server_knows() {
+        let folder = |id: &str, kind, sort| FolderInfo {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            kind,
+            expanded: None,
+            sort,
+            unread_only: false,
+            conversation_ids: Vec::new(),
+            emoji: None,
+        };
+        let pending = format!("{PENDING_FOLDER_PREFIX}1");
+        let mut directory = Directory::default();
+        directory.folders = vec![
+            folder("fav", FolderKind::Favorites, FolderSort::Custom),
+            folder("work", FolderKind::UserCreated, FolderSort::MostRecent),
+            folder(&pending, FolderKind::UserCreated, FolderSort::Custom),
+            folder("recent", FolderKind::Recent, FolderSort::MostRecent),
+        ];
+        let sections = [
+            section("fav", SectionKind::Favorites),
+            section("work", SectionKind::Folder),
+            section(&pending, SectionKind::Folder),
+            section("recent", SectionKind::Others),
+        ];
+        let sorts: Vec<Option<FolderSort>> = section_menu_targets(&sections, &directory, false)
+            .into_iter()
+            .map(|target| target.sort)
+            .collect();
+        assert_eq!(
+            sorts,
+            [
+                Some(FolderSort::Custom),
+                Some(FolderSort::MostRecent),
+                None,
+                None
+            ]
+        );
+
+        let mut placeholder = Directory::default();
+        placeholder.folders = vec![folder(
+            FAVORITES_PLACEHOLDER_ID,
+            FolderKind::Favorites,
+            FolderSort::Custom,
+        )];
+        let sections = [section(FAVORITES_PLACEHOLDER_ID, SectionKind::Favorites)];
+        assert_eq!(
+            section_menu_targets(&sections, &placeholder, false)[0].sort,
+            None
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_filter_box_follows_the_language_and_keeps_its_text(cx: &mut gpui_kit::TestAppContext) {
+        use app_base::ui_locale::LocalePreference;
+        use gpui_kit::AppContext as _;
+
+        use crate::activity_center::ActivityCenter;
+        use crate::app_state::AppState;
+        use crate::views::activity_panel::ActivityPanel;
+
+        let _guard = crate::i18n::locale_test_lock();
+        cx.update(gpui_kit::init);
+        let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+        let (_, cx) = cx.add_window_view(|_, _| gpui_kit::Empty);
+        let input = cx.update(|window, cx| {
+            let app = cx.new(|_| AppState::new(store.clone(), Default::default()));
+            let activity = cx.new(|cx| ActivityCenter::new(app.clone(), window, cx));
+            let panel = cx.new(|cx| ActivityPanel::new(app.clone(), activity, cx));
+            let sidebar = cx.new(|cx| super::SidebarView::new(app, panel, None, cx));
+            sidebar.update(cx, |sidebar, cx| {
+                sidebar.toggle_filter_box(window, cx);
+                sidebar.filter_input.clone().unwrap()
+            })
+        });
+        cx.update(|window, cx| input.update(cx, |input, cx| input.set_value("mara", window, cx)));
+        let mut shown_in = |language| {
+            cx.update(|_, cx| {
+                crate::active_locale::set_preference(LocalePreference::Fixed(language), &store, cx)
+            });
+            input.read_with(cx, |input, _| {
+                assert_eq!(input.value().as_ref(), "mara");
+                input.presentation().placeholder().to_string()
+            })
+        };
+        assert_eq!(shown_in("de"), "Nach Person oder Chatname filtern");
+        assert_ne!(shown_in("en"), "Nach Person oder Chatname filtern");
+    }
+
+    #[gpui_kit::test]
+    fn dragging_recent_onto_teams_channels_reorders_and_saves(cx: &mut gpui_kit::TestAppContext) {
+        use std::collections::HashMap;
+
+        use gpui_kit::{AppContext as _, Modifiers, MouseButton};
+
+        use crate::activity_center::ActivityCenter;
+        use crate::app_state::AppState;
+        use crate::views::activity_panel::ActivityPanel;
+        use store::{ChannelRecord, ChatRecord, SidebarTeam, TeamRecord, TeamRights};
+
+        cx.update(gpui_kit::init);
+        let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+        let now = chrono::Utc::now();
+        let app = cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = AppState::new(store.clone(), Default::default());
+                state.sidebar.chats = vec![ChatRecord {
+                    id: "dm-1".into(),
+                    kind: "oneOnOne".into(),
+                    title: "dm-1".into(),
+                    member_summary: String::new(),
+                    last_message_at: Some(now),
+                    preview_at: None,
+                    last_read_at: None,
+                    read_from_server: false,
+                    unread: false,
+                    muted: false,
+                    keeps_stored_time: false,
+                    members: Vec::new(),
+                    bots: Vec::new(),
+                    last_message_preview: None,
+                    last_message_sender_id: None,
+                    last_message_sender_name: None,
+                    last_message_deleted: false,
+                    last_event_system: false,
+                    keeps_stored_preview: false,
+                    without_last_message: false,
+                    threaded: None,
+                    picture_url: None,
+                    picture_known: false,
+                    request: None,
+                    writing: None,
+                    marked_unread: false,
+                    mark_changed_at: None,
+                }];
+                state.sidebar.teams = vec![SidebarTeam {
+                    team: TeamRecord {
+                        id: "t1".into(),
+                        name: "Platform".into(),
+                    },
+                    channels: vec![ChannelRecord {
+                        id: "ch-1".into(),
+                        team_id: "t1".into(),
+                        name: "General".into(),
+                        membership_type: None,
+                        last_message_at: Some(now),
+                        unread: false,
+                    }],
+                    hidden: false,
+                    rights: TeamRights::default(),
+                    hidden_channel_ids: Vec::new(),
+                    threaded_channel_ids: Vec::new(),
+                    notifications: HashMap::new(),
+                    mentions: HashMap::new(),
+                    access: HashMap::new(),
+                }];
+                state
+            })
+        });
+        let (sidebar, cx) = cx.add_window_view(|window, cx| {
+            let activity = cx.new(|cx| ActivityCenter::new(app.clone(), window, cx));
+            let panel = cx.new(|cx| ActivityPanel::new(app.clone(), activity, cx));
+            super::SidebarView::new(app.clone(), panel, None, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let recent = cx
+            .debug_bounds("inbox/section/recent")
+            .expect("recent heading rendered");
+        let channels = cx
+            .debug_bounds("inbox/section/channels")
+            .expect("teams channels heading rendered");
+        let order = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| sidebar.read(cx).inbox.unified_section_order.clone())
+        };
+        assert!(order(cx).starts_with(&[
+            super::inbox::unified::InboxSection::Favorites,
+            super::inbox::unified::InboxSection::Recent,
+        ]));
+
+        let from = recent.center();
+        cx.simulate_mouse_move(from, None, Modifiers::default());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            gpui_kit::point(from.x, from.y + gpui_kit::px(8.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            channels.center(),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(channels.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+
+        let moved = order(cx);
+        let recent_at = moved
+            .iter()
+            .position(|s| *s == super::inbox::unified::InboxSection::Recent)
+            .unwrap();
+        let channels_at = moved
+            .iter()
+            .position(|s| *s == super::inbox::unified::InboxSection::TeamsChannels)
+            .unwrap();
+        assert!(
+            channels_at < recent_at,
+            "dropping Recent on Teams Channels must move it below: {moved:?}"
+        );
+        assert_eq!(
+            store
+                .meta("sidebar_unified_section_order")
+                .unwrap()
+                .as_deref(),
+            Some("favorites,channels,recent,dms,meetings")
+        );
+    }
+
+    #[test]
+    fn teams_start_expanded() {
+        assert!(team_expanded("t1", &HashSet::new()));
+    }
+
+    #[test]
+    fn collapsed_team_stays_closed() {
+        let collapsed = HashSet::from(["t1".to_owned()]);
+        assert!(!team_expanded("t1", &collapsed));
+        assert!(team_expanded("t2", &collapsed));
+    }
 
     #[test]
     fn collapsed_teams_round_trip_as_json() {
@@ -1341,5 +3741,26 @@ mod tests {
         assert_eq!(json, r#"["a","b"]"#);
         assert_eq!(parse_collapsed_teams(&json), collapsed);
         assert!(parse_collapsed_teams("garbage").is_empty());
+    }
+
+    #[test]
+    fn quick_views_have_one_keyed_shortcut_each() {
+        let ids: Vec<String> = QUICK_VIEWS
+            .iter()
+            .map(|(view, _)| quick_view_button_id(*view).to_string())
+            .collect();
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), QUICK_VIEWS.len());
+        for view in [
+            QuickView::Mentions,
+            QuickView::Drafts,
+            QuickView::Saved,
+            QuickView::Reminders,
+        ] {
+            assert!(ids.contains(&quick_view_button_id(view).to_string()));
+            assert_eq!(quick_view_selector(view), format!("quick-view/{view:?}"));
+        }
     }
 }

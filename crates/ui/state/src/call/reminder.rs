@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chatsvc::{CalendarEvent, ResponseType};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
@@ -7,9 +8,25 @@ use gpui_kit::Context;
 use super::calendar::GridEvents;
 use super::outlook_reminders::{OutlookReminders, ReminderWrite, WATCH_BEFORE_LEAD_MINUTES};
 use crate::app_state::{AppEvent, AppState};
+use crate::backend::LiveState;
 use crate::data::FolderKind;
 
+/// Counts across the accounts: one card belongs to one reminder.
+static NEXT_TOAST_ID: AtomicU64 = AtomicU64::new(1);
+
 pub const LEAD_MINUTES: i64 = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OngoingMeeting {
+    pub thread_id: String,
+    pub title: String,
+    pub started_at: Option<i64>,
+    pub joinable: bool,
+    pub in_call: bool,
+    pub join_url: Option<String>,
+    pub ring_id: Option<u64>,
+    pub ring_video: bool,
+}
 pub const GRACE_MINUTES: i64 = 5;
 const CHECK_EVERY_SECONDS: i64 = 1;
 /// Outside every reminder window; also catches calendar edits that did not call `recheck`.
@@ -18,6 +35,8 @@ const LIVE_POLL_SECONDS: i64 = 30;
 const DISCOVERY_BATCH: usize = 6;
 // Recover starts missed during a realtime gap, even after an idle read.
 const REDISCOVER_AFTER: Duration = Duration::minutes(3);
+// While live, Teams pushes a start; every gap starts the discovery over (`rediscover_meetings`).
+const REDISCOVER_WHILE_LIVE: Duration = Duration::minutes(30);
 
 fn in_banner_window(event: &CalendarEvent, now: DateTime<Utc>) -> bool {
     is_eligible(event)
@@ -38,9 +57,20 @@ pub struct MeetingToast {
     pub event_key: String,
     pub event_id: String,
     pub phase: ReminderPhase,
+    /// As in the calendar, so empty for an untitled event. Show `shown_subject` instead.
     pub subject: String,
     pub start: DateTime<Utc>,
     pub join_url: String,
+}
+
+impl MeetingToast {
+    pub fn shown_subject(&self) -> String {
+        if self.subject.trim().is_empty() {
+            app_base::ui_locale::tr("calendar.peek.no_title")
+        } else {
+            self.subject.clone()
+        }
+    }
 }
 
 fn event_key(event: &CalendarEvent) -> String {
@@ -154,7 +184,6 @@ pub struct MeetingToasts {
     snoozed: HashSet<String>,
     dismissed: HashMap<String, ReminderPhase>,
     chimed: HashSet<String>,
-    next_id: u64,
     next_check: Option<DateTime<Utc>>,
     last_live_poll: Option<DateTime<Utc>>,
     discovery_due: HashMap<String, DateTime<Utc>>,
@@ -317,22 +346,16 @@ impl MeetingToasts {
             let Some(join_url) = event.join_url.clone() else {
                 continue;
             };
-            let subject = if event.subject.is_empty() {
-                app_base::ui_locale::tr("calendar.peek.no_title")
-            } else {
-                event.subject.clone()
-            };
             if chime_due {
                 self.chimed.insert(key.clone());
                 chime = true;
             }
-            self.next_id += 1;
             self.entries.push(MeetingToast {
-                id: self.next_id,
+                id: NEXT_TOAST_ID.fetch_add(1, Ordering::Relaxed),
                 event_key: key,
                 event_id: event.object_id.clone(),
                 phase,
-                subject,
+                subject: event.subject.clone(),
                 start: event.start,
                 join_url,
             });
@@ -384,7 +407,7 @@ impl AppState {
         self.live_channels_at(Utc::now())
     }
 
-    fn live_channels_at(&mut self, now: DateTime<Utc>) -> Vec<String> {
+    pub(super) fn live_channels_at(&mut self, now: DateTime<Utc>) -> Vec<String> {
         let folder_channels: HashSet<_> = self
             .directory
             .folders
@@ -414,15 +437,53 @@ impl AppState {
                 }
             }
         }
+        let recent_cutoff = now - Duration::hours(24);
+        for chat in &self.sidebar.chats {
+            let is_group_or_meeting = ["meeting", "group"]
+                .iter()
+                .any(|kind| chat.kind.eq_ignore_ascii_case(kind));
+            if !is_group_or_meeting {
+                continue;
+            }
+            let id = &chat.id;
+            if self.live_meetings.contains_key(id) {
+                if eligible.insert(id) {
+                    channels.push(id.clone());
+                }
+            } else if chat.last_message_at.is_some_and(|at| at >= recent_cutoff) {
+                let deadline = due.get(id).copied();
+                if eligible.insert(id) && deadline.is_none_or(|time| time <= now) {
+                    pending.push((deadline, id));
+                }
+            }
+        }
+        // Lost pushes are reported once after a connect, and the connection stays up.
+        let again = if matches!(self.live, LiveState::Live | LiveState::MessageLoss) {
+            REDISCOVER_WHILE_LIVE
+        } else {
+            REDISCOVER_AFTER
+        };
         due.retain(|id, _| eligible.contains(id));
         // Unseen channels first, then oldest deadline. Repeated failures at
         // the top of the sidebar must not consume every batch.
         pending.sort_by_key(|(deadline, _)| *deadline);
         for (_, id) in pending.into_iter().take(DISCOVERY_BATCH) {
-            due.insert(id.clone(), now + REDISCOVER_AFTER);
+            due.insert(id.clone(), now + again);
             channels.push(id.clone());
         }
         channels
+    }
+
+    /// Without live updates nothing tells of a new meeting: channels wait no longer than then.
+    pub(crate) fn rediscover_sooner(&mut self, now: DateTime<Utc>) {
+        for due in self.meeting_toasts.discovery_due.values_mut() {
+            *due = (*due).min(now + REDISCOVER_AFTER);
+        }
+    }
+
+    /// Pushes may have been missed: every channel is asked again.
+    pub(crate) fn rediscover_meetings(&mut self) {
+        self.meeting_toasts.discovery_due.clear();
     }
 
     pub(super) fn retry_live_discovery(&mut self, thread: &str) {
@@ -466,16 +527,156 @@ impl AppState {
     }
 
     /// An active call can be restored even when its discovery details expire.
+    pub fn ongoing_meetings(&self) -> Vec<OngoingMeeting> {
+        let now = Utc::now().timestamp();
+        let active_thread = self
+            .call
+            .as_ref()
+            .and_then(|call| call.meeting_target.as_ref())
+            .or_else(|| {
+                self.held_call
+                    .as_ref()
+                    .and_then(|call| call.meeting_target.as_ref())
+            })
+            .map(|target| target.thread_id.as_str());
+        let title_for = |thread_id: &str, subject: Option<String>| -> String {
+            subject
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    self.sidebar
+                        .teams
+                        .iter()
+                        .flat_map(|team| &team.channels)
+                        .find(|ch| ch.id == thread_id)
+                        .map(|ch| ch.name.clone())
+                })
+                .or_else(|| {
+                    self.sidebar
+                        .chats
+                        .iter()
+                        .find(|chat| chat.id == thread_id)
+                        .map(|chat| chat.title.clone())
+                })
+                .or_else(|| {
+                    reminder_source_events(&self.calendar_events, &self.grid_events)
+                        .into_iter()
+                        .find(|ev| ev.thread_id.as_deref() == Some(thread_id))
+                        .map(|ev| ev.subject.clone())
+                })
+                .unwrap_or_else(|| "Meeting".to_owned())
+        };
+        let mut meetings: Vec<OngoingMeeting> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        // Ringing incoming calls first: 1:1 and group, actionable before any LiveMeeting exists.
+        for ring in self.rings.ringing() {
+            let thread_id = ring
+                .ring
+                .thread_id
+                .clone()
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| format!("ring-{}", ring.ring.ring_id));
+            seen.insert(thread_id.clone());
+            let title = ring
+                .ring
+                .subject
+                .clone()
+                .filter(|subject| !subject.trim().is_empty())
+                .unwrap_or_else(|| ring.caller_name().to_owned());
+            meetings.push(OngoingMeeting {
+                thread_id,
+                title,
+                started_at: None,
+                joinable: true,
+                in_call: false,
+                join_url: None,
+                ring_id: Some(ring.ring.ring_id),
+                ring_video: ring.ring.video,
+            });
+        }
+        for meeting in self.live_meetings.values().filter(|m| m.is_running(now)) {
+            if !seen.insert(meeting.thread_id.clone()) {
+                continue;
+            }
+            let title = title_for(&meeting.thread_id, meeting.subject.clone());
+            meetings.push(OngoingMeeting {
+                thread_id: meeting.thread_id.clone(),
+                title,
+                started_at: meeting.started_at,
+                joinable: meeting.target().is_some(),
+                in_call: active_thread == Some(meeting.thread_id.as_str()),
+                join_url: None,
+                ring_id: None,
+                ring_video: false,
+            });
+        }
+        // Your own active call is always ongoing here, even if discovery has not polled its thread.
+        if let Some(thread_id) = active_thread
+            && seen.insert(thread_id.to_owned())
+        {
+            meetings.push(OngoingMeeting {
+                title: title_for(thread_id, None),
+                thread_id: thread_id.to_owned(),
+                started_at: None,
+                joinable: true,
+                in_call: true,
+                join_url: None,
+                ring_id: None,
+                ring_video: false,
+            });
+        }
+        // Calendar meetings happening now that have not gone live yet: joining starts them.
+        for event in reminder_source_events(&self.calendar_events, &self.grid_events) {
+            if event.cancelled || event.start.timestamp() > now || event.end.timestamp() < now {
+                continue;
+            }
+            let Some(thread_id) =
+                event
+                    .thread_id
+                    .clone()
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| {
+                        event
+                            .join_url
+                            .as_ref()
+                            .map(|_| format!("cal-{}", event.object_id))
+                    })
+            else {
+                continue;
+            };
+            if !seen.insert(thread_id.clone()) {
+                continue;
+            }
+            meetings.push(OngoingMeeting {
+                thread_id,
+                title: event.subject.clone(),
+                started_at: Some(event.start.timestamp()),
+                joinable: event.join_url.is_some(),
+                in_call: false,
+                join_url: event.join_url.clone(),
+                ring_id: None,
+                ring_video: false,
+            });
+        }
+        meetings.sort_by(|a, b| {
+            b.ring_id
+                .is_some()
+                .cmp(&a.ring_id.is_some())
+                .then_with(|| b.started_at.cmp(&a.started_at))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+        meetings
+    }
+
     pub fn meeting_banner(&self) -> Option<(Option<&calling::meeting::LiveMeeting>, String)> {
         if !self.shown || self.call_elsewhere || self.mode.read_only || self.prejoin.is_some() {
             return None;
         }
         if let Some(call) = &self.call {
-            if call.model.kind != super::CallKind::Meeting
-                || !call.model.is_live()
-                || call.model.lobby
-            {
+            if !call.model.is_live() || call.model.lobby {
                 return None;
+            }
+            if call.model.kind != super::CallKind::Meeting {
+                return Some((None, call.model.title.clone()));
             }
             let target = call.meeting_target.as_ref()?;
             let meeting = self.running_meeting(&target.thread_id).filter(|meeting| {
@@ -578,10 +779,7 @@ impl AppState {
             return;
         };
         cx.emit(AppEvent::MeetingReminder);
-        self.join_meeting_link(&toast.join_url, cx);
-        if let Some(pending) = self.prejoin.as_mut() {
-            pending.join.title = toast.subject;
-        }
+        self.join_event_meeting(&toast.join_url, &toast.subject, cx);
     }
 
     pub fn join_latest_meeting_toast(&mut self, cx: &mut Context<Self>) {
@@ -684,6 +882,7 @@ mod tests {
         let store = store::Store::open_in_memory().unwrap();
         let mut state = AppState::new(store.into(), Default::default());
         state.sidebar.teams.push(store::SidebarTeam {
+            access: Default::default(),
             team: store::TeamRecord {
                 id: "team".into(),
                 name: "Design".into(),
@@ -701,6 +900,7 @@ mod tests {
             hidden: false,
             rights: Default::default(),
             hidden_channel_ids: vec![],
+            threaded_channel_ids: Vec::new(),
             notifications: Default::default(),
             mentions: Default::default(),
         });
@@ -728,6 +928,18 @@ mod tests {
     }
 
     #[test]
+    fn channels_wait_no_longer_once_the_live_updates_stop() {
+        let mut state = with_channels(2);
+        state.live = LiveState::Live;
+        let now = at(9, 0, 0);
+        assert_eq!(state.live_channels_at(now).len(), 2);
+        assert!(state.live_channels_at(now + REDISCOVER_AFTER).is_empty());
+        state.live = LiveState::Reconnecting;
+        state.rediscover_sooner(now);
+        assert_eq!(state.live_channels_at(now + REDISCOVER_AFTER).len(), 2);
+    }
+
+    #[test]
     fn hidden_team_channels_in_chat_folders_share_the_discovery_budget() {
         let mut state = with_channels(9);
         state.sidebar.teams[0].hidden = true;
@@ -745,7 +957,10 @@ mod tests {
                 name: ids[0].into(),
                 kind,
                 expanded: None,
+                sort: teams_core::FolderSort::Custom,
+                unread_only: false,
                 conversation_ids: ids.into_iter().map(String::from).collect(),
+                emoji: None,
             });
         }
         assert_eq!(
@@ -1067,6 +1282,25 @@ mod tests {
             toasts.latest().map(|toast| toast.subject.as_str()),
             Some("Meeting b")
         );
+    }
+
+    #[test]
+    fn only_the_shown_subject_says_that_an_event_has_no_title() {
+        for (subject, shown) in [
+            ("", "(No title)"),
+            ("  ", "(No title)"),
+            ("Planning", "Planning"),
+        ] {
+            let untitled = CalendarEvent {
+                subject: subject.into(),
+                ..event("a")
+            };
+            let mut toasts = MeetingToasts::default();
+            tick(&mut toasts, &[untitled], at(8, 56, 0), true);
+            let toast = toasts.latest().unwrap();
+            assert_eq!(toast.subject, subject);
+            assert_eq!(toast.shown_subject(), shown);
+        }
     }
 
     #[test]

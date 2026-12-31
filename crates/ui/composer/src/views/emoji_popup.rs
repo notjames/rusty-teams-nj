@@ -7,11 +7,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::image_memory::bounded;
+use super::suggestions::{SuggestionList, Suggestions as _};
 use super::widgets::symbol;
 use crate::data::Directory;
 use crate::emoji::Suggestion;
 use crate::emoticons;
 use crate::theme::{self, ElevatedSurface as _};
+use app_ui_kit::emoji::fluent;
+use app_ui_kit::spoken::{SpokenControl as _, joined};
 
 pub const LIMIT: usize = 40;
 const WIDTH: f32 = 300.;
@@ -121,10 +124,49 @@ pub fn custom_image(key: &str, directory: &Directory, size: f32) -> AnyElement {
             .into_any_element(),
         None => div()
             .truncate()
-            .text_size(px(12.))
+            .text_size(theme::text_small())
             .child(format!(":{}:", emoji.name))
             .into_any_element(),
     }
+}
+
+/// The emoji as the sent message shows it: the picture of Teams, else the one the app brings, else
+/// the glyph, also while the picture loads.
+pub fn glyph_image(glyph: &str, size: f32, directory: &Directory) -> AnyElement {
+    let of_teams = emoticons::still_image_url(glyph)
+        .and_then(|url| directory.image(&url))
+        .map(|image| bounded(image.path.clone()));
+    let bundled = || {
+        let path = fluent::picture_path(glyph)?;
+        Some(ImageSource::Resource(Resource::Embedded(path.into())))
+    };
+    match of_teams.or_else(bundled) {
+        Some(source) => img(source)
+            .size(px(size))
+            .flex_none()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
+        None => div()
+            .flex_none()
+            .text_size(px(size * 0.8))
+            .line_height(px(size))
+            .font_family(theme::EMOJI_FONT_FAMILY)
+            .child(emoticons::emoji_presentation(glyph))
+            .into_any_element(),
+    }
+}
+
+/// The name of an emoji, and the word that was found when it is another one.
+fn spoken_emoji(found: &Suggestion) -> String {
+    let (name, alias) = match found {
+        Suggestion::BuiltIn(found) => (found.code, found.alias.unwrap_or_default()),
+        Suggestion::Custom { key, .. } => (custom_name(key), ""),
+    };
+    joined([name.replace('_', " "), alias.to_owned()])
+}
+
+fn custom_name(key: &str) -> &str {
+    chatsvc::custom_emoji(key).map_or(key, |emoji| emoji.name)
 }
 
 fn row(
@@ -140,24 +182,18 @@ fn row(
             found.alias,
             &found.highlight,
             found.recent,
-            div()
-                .text_size(px(20.))
-                .line_height(px(ROW_HEIGHT))
-                .font_family(theme::EMOJI_FONT_FAMILY)
-                .child(emoticons::emoji_presentation(&emoticons::with_tone(
-                    found.glyph,
-                    skin_tone,
-                )))
-                .into_any_element(),
+            glyph_image(
+                &emoticons::with_tone(found.glyph, skin_tone),
+                20.,
+                directory,
+            ),
         ),
         Suggestion::Custom {
             key,
             highlight,
             recent,
         } => (
-            chatsvc::custom_emoji(key)
-                .map(|emoji| emoji.name)
-                .unwrap_or(key.as_str()),
+            custom_name(key),
             None,
             highlight,
             *recent,
@@ -181,6 +217,7 @@ fn row(
         .items_center()
         .rounded(px(6.))
         .cursor_pointer()
+        .suggestion_row(spoken_emoji(found), index, selected)
         .when(selected, |row| {
             row.bg(theme::surface_raised()).child(
                 div()
@@ -239,7 +276,7 @@ fn hint() -> Div {
         .px(px(8.))
         .gap(px(6.))
         .items_center()
-        .text_size(px(11.))
+        .text_size(theme::text_caption())
         .text_color(theme::text_muted())
         .child(key("↑↓"))
         .child(tr("emoji_popup.select"))
@@ -267,8 +304,9 @@ pub fn render(
             popup.skin_tone,
             directory,
         )
-        .on_click(move |_, window, cx| on_pick(index, window, cx))
+        .on_press(move |_, window, cx| on_pick(index, window, cx))
     });
+    let spoken = popup.selected().map(spoken_emoji).unwrap_or_default();
     let visible = popup.matches.len().min(VISIBLE_ROWS) as f32;
     let panel = v_flex()
         .id("emoji-popup")
@@ -277,6 +315,12 @@ pub fn render(
         .rounded(px(10.))
         .flyout_surface()
         .occlude()
+        .suggestion_list(SuggestionList {
+            name: tr("fun_picker.tab_emoji"),
+            count: popup.matches.len(),
+            highlighted: Some(popup.highlighted),
+            spoken,
+        })
         .child(
             v_flex()
                 .id("emoji-rows")

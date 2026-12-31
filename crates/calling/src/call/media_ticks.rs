@@ -13,6 +13,13 @@ const ICE_RESTART_ANSWER_LIMIT: Duration = Duration::from_secs(8);
 const RESTART_RETRY_AFTER: Duration = Duration::from_secs(5);
 const FOLLOW_RETRY_TICKS: u32 = 10;
 
+/// Drains queued GPU compositor lifecycle transitions into the call timeline.
+pub(crate) fn record_compositor_events(local_video: &LocalVideo, timeline: &Timeline) {
+    for event in local_video.drain_compositor_events() {
+        timeline.record("camera compositor", event);
+    }
+}
+
 #[allow(unused_variables, unreachable_code, clippy::too_many_arguments)]
 pub(super) async fn on_stats(
     s: &mut DriveState,
@@ -29,6 +36,8 @@ pub(super) async fn on_stats(
         timeline.record("camera effects failed", "segmentation model did not load");
         control.send(CallUpdate::Notice(CAMERA_EFFECTS_FAILED_NOTICE.into()));
     }
+    commands::retry_share_continue(s, options, live, control, timeline);
+    let stats_started = std::time::Instant::now();
     let speaking =
         active_speakers::speaking_sources(&active_speakers::audio_sources(&s.current.peer));
     if speaking != s.speaking_sources {
@@ -56,7 +65,19 @@ pub(super) async fn on_stats(
         control.send(CallUpdate::Speakers(speakers));
     }
     let snapshot = collect_stats(&s.current.peer, &s.layout_plan.screen_share_mids).await;
+    if stats_started.elapsed() >= SLOW_STEP {
+        timeline.record(
+            "slow stats",
+            format!(
+                "WebRTC answered after {} ms",
+                stats_started.elapsed().as_millis()
+            ),
+        );
+    }
     s.ticks += 1;
+    if s.video.retry_failed(std::time::Instant::now()) {
+        send_receive_change(control, s.video.reselect(&s.roster));
+    }
     if s.layout == Layout::OneToOne
         && s.negotiator.path() == MediaPath::Direct
         && s.ticks >= s.follow_streams_from_tick
@@ -95,6 +116,13 @@ pub(super) async fn on_stats(
         control.send(CallUpdate::Captions(CaptionState::Failed(
             "Captions did not start".into(),
         )));
+    }
+    if let Some(start) = s.capture_notice.due(
+        &s.recording_status,
+        s.roster.caption_bot(),
+        std::time::Instant::now(),
+    ) {
+        control.send(CallUpdate::CaptureStarted(start));
     }
     if s.recording_deadline
         .is_some_and(|deadline| Instant::now() >= deadline)
@@ -167,6 +195,24 @@ pub(super) async fn on_stats(
             ),
         );
     }
+    if s.ticks
+        .is_multiple_of(TICKS_PER_SECOND * VIDEO_RECEIVE_LOG_SECONDS)
+    {
+        let router = s.video.router();
+        if let Some(line) = s
+            .video_receive_log
+            .missing(&router.used_mids(), &snapshot.video_decodes)
+        {
+            timeline.record("video missing", line);
+        }
+        if let Some(line) = s.video_receive_log.line(
+            &snapshot.video_decodes,
+            f64::from(VIDEO_RECEIVE_LOG_SECONDS),
+            |mid| router.key_for(mid).map(|key| router.width_for(&key)),
+        ) {
+            timeline.record("video receive", line);
+        }
+    }
     if s.ticks.is_multiple_of(HEALTH_EVERY_TICKS) {
         control.send(CallUpdate::Sample(StatsSample {
             audio_in_packets: snapshot.inbound_packets,
@@ -186,6 +232,8 @@ pub(super) async fn on_stats(
             share_out_packets: snapshot.share_outbound_packets,
             audio: crate::diagnostics::AudioCounters {
                 collected_ms: snapshot.collected.then(|| timeline.elapsed_ms()),
+                in_voice: crate::voice_meter::text(crate::voice_meter::RECEIVED.read()),
+                out_voice: crate::voice_meter::text(crate::voice_meter::SENT.read()),
                 ..snapshot.audio.clone()
             },
         }));
@@ -199,6 +247,9 @@ pub(super) async fn on_stats(
         let quality = s
             .quality_tracker
             .observe(std::time::Instant::now(), &sample);
+        s.voice_bitrate
+            .observe(std::time::Instant::now(), &snapshot.health);
+        s.voice_bitrate.apply(&s.current.peer, timeline);
         if !s.local_video.camera_on() {
             s.bitrate_governor.reset();
             s.last_bitrate_cap_error = None;
@@ -228,14 +279,28 @@ pub(super) async fn on_stats(
             path: s.negotiator.path(),
         }));
     }
+    // Advance both 200 ms interval RMS trackers unconditionally so muting does
+    // not leave stale energy baselines that would spike on unmute.
+    let local_rms = s
+        .tick_out_level
+        .level(&snapshot.local_energy, snapshot.local_level);
+    let remote_rms = s
+        .tick_in_level
+        .level(&snapshot.inbound_energy, snapshot.audio_level);
+    let live_microphone = !s.audio_disabled && !s.local_hold && s.software_audio.is_none();
+    if s.speaking_while_muted
+        .starts(s.muted && live_microphone, snapshot.local_level)
+    {
+        control.send(CallUpdate::Notice(SPEAKING_WHILE_MUTED_NOTICE.into()));
+    }
     let local_level = if s.muted && s.software_audio.is_none() {
         0.0
     } else {
-        snapshot.local_level as f32
+        local_rms as f32
     };
     control.send(CallUpdate::Levels {
         local: local_level,
-        remote: snapshot.audio_level as f32,
+        remote: remote_rms as f32,
     });
     if snapshot.selected_pair.is_some() {
         report.selected_pair = snapshot.selected_pair.clone();
@@ -273,6 +338,7 @@ pub(super) async fn on_stats(
             inbound_packets: snapshot.inbound_packets,
             outbound_packets: snapshot.outbound_packets,
         });
+        record_compositor_events(&s.local_video, timeline);
         timeline.record(
                         "stats",
                         format!(
@@ -287,8 +353,17 @@ pub(super) async fn on_stats(
                         ),
                     );
         #[cfg(not(windows))]
-        if live.audio.as_ref().is_some_and(AudioSetup::uses_devices) {
+        if let Some(audio) = live.audio.as_ref().filter(|audio| {
+            audio.uses_devices() || (cfg!(target_os = "linux") && audio.uses_platform_playout())
+        }) {
             let listed = devices::list_devices(&s.factory);
+            #[cfg(target_os = "linux")]
+            if follow_sound_server(s, options, live, control, timeline, listed.outputs.len()) {
+                return Ok(DriveStep::Stay);
+            }
+            if !audio.uses_devices() {
+                return Ok(DriveStep::Stay);
+            }
             let previous_ids: Vec<String> = s
                 .device_lists
                 .inputs
@@ -306,6 +381,7 @@ pub(super) async fn on_stats(
                 s.device_debounce.signal_device(Instant::now(), Some(id));
             }
         }
+        super::mic_start::take_up_new_microphone(s, live, control, timeline).await;
     }
 
     Ok(DriveStep::Stay)
@@ -348,6 +424,55 @@ pub(super) async fn on_device_settle(
     Ok(DriveStep::Stay)
 }
 
+/// Brings the audio back after the sound server went away. True while that is in progress: the
+/// device list is not worth comparing then.
+#[cfg(target_os = "linux")]
+fn follow_sound_server(
+    s: &mut DriveState,
+    options: &CallOptions,
+    live: &Live,
+    control: &mut CallControl,
+    timeline: &Timeline,
+    outputs: usize,
+) -> bool {
+    use crate::audio_server::{self, ServerState};
+    use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
+    // The call that plays recovers the shared devices, not one parked next to it.
+    let playing = s.playout_enabled();
+    if !playing && s.factory.platform_adm_ref_count() > 1 {
+        return false;
+    }
+    let was_lost = s.sound_server.is_lost();
+    match s.sound_server.observe(outputs, Instant::now()) {
+        ServerState::Present => return false,
+        ServerState::Waiting => return true,
+        ServerState::Reconnect => {}
+    }
+    if !was_lost {
+        timeline.record("sound server", "connection lost, reconnecting");
+    }
+    if !audio_server::reconnect(&s.factory) {
+        s.sound_server.failed(Instant::now());
+        return true;
+    }
+    // Every stream ended with the connection, so both devices are selected again.
+    s.applied_input = None;
+    s.applied_output = None;
+    refresh_devices(s, options, live, control, timeline, Some(&[]));
+    if playing && s.applied_output.is_none() {
+        timeline.record("sound server", "connected, but the speaker did not start");
+        s.sound_server.failed(Instant::now());
+        return true;
+    }
+    // The input switch reports the selection, not whether the recording started.
+    if playing && s.factory.adm_recording_enabled() && !s.factory.recording_is_initialized() {
+        super::mic_start::note_input_switch(s, false);
+    }
+    s.sound_server.recovered();
+    timeline.record("sound server", "reconnected");
+    true
+}
+
 // Device lists are per call, but the actual selection is shared. Force a
 // fresh selection on Resume even when the device list did not change.
 fn prepare_device_refresh(
@@ -371,7 +496,7 @@ pub(super) fn refresh_devices(
     s: &mut DriveState,
     options: &CallOptions,
     live: &Live,
-    control: &CallControl,
+    control: &mut CallControl,
     timeline: &Timeline,
     notification: Option<&[String]>,
 ) -> bool {
@@ -448,14 +573,18 @@ pub(super) fn refresh_devices(
         live.audio.as_ref(),
     );
     // Hold dropped the computer-sound bridge, which may also have run music mode.
-    if ((resuming || input_changed) && s.software_audio.is_some())
+    // WebRTC selects nothing when it cannot record, so then the list says whether to start over.
+    let own_input_changed = audio.device_track_failed() && previous.inputs != s.device_lists.inputs;
+    if ((resuming || input_changed || own_input_changed) && s.software_audio.is_some())
         || (resuming && wanted.is_some() && !s.mic.pending())
     {
+        let on_hold = s.direct_hold(control);
         sync_software_audio(
             &s.factory,
             options,
             &s.input,
             resuming || s.muted || s.local_hold,
+            on_hold,
             s.remote_audio.clone(),
             &s.current.peer,
             &s.track,
@@ -540,34 +669,16 @@ pub(super) async fn on_next_peer_timeout(
             control.send(CallUpdate::Camera(false));
         }
         if s.share_pending.take().is_some() && s.local_video.drop_unstarted_portal() {
-            sync_software_audio(
-                &s.factory,
-                options,
-                &s.input,
-                s.muted || s.local_hold,
-                s.remote_audio.clone(),
-                &s.current.peer,
-                &s.track,
-                software_wanted(
-                    s.mic_settings,
-                    s.share_sound_wanted,
-                    &s.local_video,
-                    live.audio.as_ref(),
-                ),
-                false,
-                &mut s.software_audio,
-                control,
-                timeline,
-            );
+            sync_share_software_audio(s, options, live, control, timeline);
         }
         s.portal_pending = None;
-        settle_failed_escalation(
-            pending.offered.is_none(),
-            s.layout,
-            &mut s.negotiator,
-            &mut s.deferred_changes,
-            &mut s.local_video,
+        super::signaling_loop::settle_failed_drive_escalation(
+            s,
+            options,
+            live,
             control,
+            timeline,
+            pending.offered.is_none(),
         );
         timeline.record(
             "escalation failed",
@@ -610,7 +721,14 @@ pub(super) async fn on_glare(
     }
     if s.same_peer.is_some() || s.next.is_some() {
         timeline.record("glare", "another change took over, ours is dropped");
-        undo_change(resend.change, &mut s.local_video, control);
+        super::signaling_loop::undo_drive_change(
+            s,
+            options,
+            live,
+            control,
+            timeline,
+            resend.change,
+        );
     } else if s.is_meeting
         && s.meeting_hold.requested.is_some()
         && matches!(resend.change, Change::Hold { .. } | Change::Resume)
@@ -641,11 +759,18 @@ pub(super) async fn on_glare(
             .await;
             if pending.is_none() {
                 s.start_camera_pending = false;
-                drop_local_media(&mut s.local_video, control);
+                super::signaling_loop::drop_drive_local_media(s, options, live, control, timeline);
             }
             s.next = pending.or(s.next.take());
         } else {
-            undo_change(resend.change, &mut s.local_video, control);
+            super::signaling_loop::undo_drive_change(
+                s,
+                options,
+                live,
+                control,
+                timeline,
+                resend.change,
+            );
         }
     } else {
         let (hold, camera) = match resend.change {
@@ -667,8 +792,8 @@ pub(super) async fn on_glare(
             &s.media_leg_id,
             &s.media_links,
             &mut s.negotiator,
-            (s.is_meeting && matches!(resend.change, Change::Hold { .. } | Change::Resume))
-                .then_some(CancellableOffer::MeetingHold(control)),
+            matches!(resend.change, Change::Hold { .. } | Change::Resume)
+                .then(|| hold_offer(s.is_meeting, control)),
         )
         .await
         {
@@ -692,7 +817,14 @@ pub(super) async fn on_glare(
             }
             Err(error) => {
                 timeline.record("offer after glare failed", error.to_string());
-                undo_change(resend.change, &mut s.local_video, control);
+                super::signaling_loop::undo_drive_change(
+                    s,
+                    options,
+                    live,
+                    control,
+                    timeline,
+                    resend.change,
+                );
             }
         }
     }
@@ -747,7 +879,14 @@ pub(super) async fn on_same_peer_grace(
         s.negotiator.same_peer_offer_failed();
         rollback_offer(&s.current.peer).await;
         if !s.is_meeting || !s.meeting_hold.answer_missing(&pending.change) {
-            undo_change(pending.change, &mut s.local_video, control);
+            super::signaling_loop::undo_drive_change(
+                s,
+                options,
+                live,
+                control,
+                timeline,
+                pending.change,
+            );
         }
     }
 
@@ -806,6 +945,8 @@ async fn send_restart_offer(
         return Ok(());
     }
     s.current.gathered.restart(&s.current.peer);
+    // The new route has to show first that it carries more.
+    s.voice_bitrate = Default::default();
     let (browser_offer, signaled, reply_tags) = offer_same_peer(
         &s.current,
         s.local_video.share_mid(),
@@ -882,6 +1023,9 @@ pub(super) async fn restart_ice(
                 live.audio.as_ref(),
                 s.software_audio.as_ref(),
             );
+            // Nothing is sent any more; a second call need not stay silent for the rest.
+            control.finish();
+            let control = &*control;
             leave_then(
                 state,
                 control,

@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SRC="$ROOT/crates/app/assets/icon/teams-fast-256.png"
 OUT="$ROOT/packaging/linux/hicolor"
-NAME=rusty-teams
+NAME=rusty-teams-nj
 
 if command -v magick >/dev/null; then IM=(magick); elif command -v convert >/dev/null; then IM=(convert); else
   echo "error: ImageMagick not found (apt install imagemagick)" >&2

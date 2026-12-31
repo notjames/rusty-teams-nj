@@ -10,9 +10,14 @@ const KEYS: &[&str] = &[
     "agents.settings",
     "agents.token",
     "app_icon",
+    "appearance.pinned_orgs",
+    "appearance.rail_order",
     "appearance.settings",
     "ask_where_to_save_files",
+    "away_after_minutes",
+    "chat.channel_post_order",
     "chat.message_actions_on_right_click",
+    "chat.message_status_icons",
     "color_scheme",
     "compose.markdown_mode",
     "confirm_quit_in_call",
@@ -25,17 +30,35 @@ const KEYS: &[&str] = &[
     "notifications.settings",
     "notify_paused_until",
     "notify_weekly_pause",
+    "office_files_open_in",
     "prejoin_options",
     "regional.format",
+    "shortcuts",
+    "sidebar.mark_all_read.dont_ask",
+    "sidebar.quick_view.drafts",
+    "sidebar.quick_view.mentions",
+    "sidebar.quick_view.saved",
+    "spellcheck.enabled",
+    "spellcheck.languages",
+    "spellcheck.words",
     "startup.open_in_background",
     "translation_languages",
     "translation_languages_at",
     "translation_settings",
+    "ui.app_bar_auto_collapse",
     "ui.locale",
     "ui.reopen_last_view",
     "updates.enabled",
+    "updates.nightly",
 ];
 const PREFIX: &str = "call_";
+/// What agents may read and with which key: that belongs to the account it was allowed for.
+const ACCOUNT_KEYS: &[&str] = &[
+    "agents.settings",
+    "agents.token",
+    "mcp.settings",
+    "mcp_servers",
+];
 /// People of the org's own directory.
 const ORG_KEYS: &[&str] = &["call_speed_dial"];
 
@@ -47,6 +70,26 @@ impl Store {
     /// Makes this guest org's cache read and write the app's settings in `home`.
     pub fn take_app_settings_from(&self, home: Arc<Store>) {
         let _ = self.app_settings.set(home);
+    }
+
+    /// Copies the app's settings into `next`, the cache that keeps them once this one is gone.
+    pub fn hand_app_settings_to(&self, next: &Store) -> crate::Result<()> {
+        let settings: Vec<(String, String)> = {
+            let connection = self.read()?;
+            let mut rows = connection.prepare("SELECT key, value FROM meta")?;
+            let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let connection = next.lock()?;
+        for (key, value) in settings {
+            if is_app_setting(&key) && !ACCOUNT_KEYS.contains(&key.as_str()) {
+                connection.execute(
+                    "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    rusqlite::params![key, value],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn app_settings_store(&self, key: &str) -> Option<&Store> {
@@ -64,12 +107,37 @@ mod tests {
     use crate::store::Store;
 
     #[test]
+    fn the_next_account_keeps_the_app_settings_and_no_agent_access() {
+        let first = Arc::new(Store::open_in_memory().unwrap());
+        let next = Store::open_in_memory().unwrap();
+        next.take_app_settings_from(first.clone());
+        first.set_meta("appearance.settings", "dark").unwrap();
+        first.set_meta("agents.token", "secret").unwrap();
+        first.set_meta("me_user_id", "first").unwrap();
+        first.hand_app_settings_to(&next).unwrap();
+        let kept = |key| {
+            let connection = next.read().unwrap();
+            connection
+                .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                    row.get::<_, String>(0)
+                })
+                .ok()
+        };
+        assert_eq!(kept("appearance.settings").as_deref(), Some("dark"));
+        assert_eq!(kept("agents.token"), None);
+        assert_eq!(kept("me_user_id"), None);
+    }
+
+    #[test]
     fn a_guest_cache_keeps_its_chat_state_and_shares_the_app_settings() {
         let home = Arc::new(Store::open_in_memory().unwrap());
         let guest = Store::open_in_memory().unwrap();
         guest.take_app_settings_from(home.clone());
         guest.set_meta("appearance.settings", "dark").unwrap();
         guest.set_meta("call_mic", "usb").unwrap();
+        guest
+            .set_meta("office_files_open_in", "desktop_app")
+            .unwrap();
         guest.set_meta("call_speed_dial", "guest people").unwrap();
         guest.set_meta("me_user_id", "guest-me").unwrap();
         assert_eq!(
@@ -78,6 +146,10 @@ mod tests {
         );
         assert_eq!(guest.meta("call_mic").unwrap().as_deref(), Some("usb"));
         assert_eq!(home.meta("call_mic").unwrap().as_deref(), Some("usb"));
+        assert_eq!(
+            home.meta("office_files_open_in").unwrap().as_deref(),
+            Some("desktop_app")
+        );
         assert_eq!(home.meta("call_speed_dial").unwrap(), None);
         assert_eq!(home.meta("me_user_id").unwrap(), None);
         assert_eq!(

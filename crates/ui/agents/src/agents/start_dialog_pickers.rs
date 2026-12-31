@@ -1,3 +1,4 @@
+use app_ui_kit::spoken::joined;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -23,7 +24,8 @@ pub struct MenuRow {
     pub label: String,
     pub meta: Option<String>,
     pub running: bool,
-    pub selected: bool,
+    /// `None` for a row that is no choice.
+    pub selected: Option<bool>,
     pub choose: Choice,
 }
 
@@ -43,7 +45,7 @@ pub fn picker_row(label: String, control: impl IntoElement) -> Div {
             div()
                 .w(px(LABEL_WIDTH))
                 .flex_none()
-                .text_size(px(11.))
+                .text_size(theme::text_caption())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text_faint())
                 .child(label),
@@ -56,7 +58,7 @@ fn meta_text(meta: String, running: bool) -> Div {
         .flex_none()
         .items_center()
         .gap(px(4.))
-        .text_size(px(11.))
+        .text_size(theme::text_caption())
         .text_color(theme::text_faint())
         .when(running, |meta_row| {
             meta_row.child(
@@ -79,7 +81,7 @@ fn select_body(value: String, meta: Option<String>, running: bool, chevron: bool
                 .flex_1()
                 .min_w(px(0.))
                 .truncate()
-                .text_size(px(13.))
+                .text_size(theme::text_label())
                 .child(value),
         )
         .children(meta.map(|meta| meta_text(meta, running)))
@@ -95,11 +97,13 @@ fn menu_from(menu: PopupMenu, parts: &[MenuPart]) -> PopupMenu {
         MenuPart::Row(row) => {
             let choose = row.choose.clone();
             let (label, meta, running) = (row.label.clone(), row.meta.clone(), row.running);
+            let spoken = joined([row.label.clone(), row.meta.clone().unwrap_or_default()]);
             menu.item(
                 PopupMenuItem::element(move |_, _| {
                     select_body(label.clone(), meta.clone(), running, false).w(px(ROW_WIDTH))
                 })
-                .checked(row.selected)
+                .aria_label(spoken)
+                .when_some(row.selected, |item, selected| item.checked(selected))
                 .on_click(move |_, window, cx| choose(window, cx)),
             )
         }

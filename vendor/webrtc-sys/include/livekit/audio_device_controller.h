@@ -72,10 +72,13 @@ class AudioDeviceController {
   // ADM playout control
   void set_adm_playout_enabled(bool enabled) const;
   bool adm_playout_enabled() const;
+  void set_adm_playout_gain(float gain) const;
+  float adm_playout_gain() const;
 
   // Platform ADM lifecycle management
   bool acquire_platform_adm() const;
   void release_platform_adm() const;
+  bool reinitialize_platform_adm() const;
   int platform_adm_ref_count() const;
   bool is_platform_adm_active() const;
 

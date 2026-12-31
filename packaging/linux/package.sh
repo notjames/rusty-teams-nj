@@ -24,8 +24,8 @@ HERE="$ROOT/packaging/linux"
 # shellcheck source=verified-download.sh
 . "$HERE/verified-download.sh"
 # The window's app id, the .desktop file and the icon name (DESKTOP_ID in linux_desktop.rs).
-DESKTOP_ID=rusty-teams
-# The AppStream component id (packaging/linux/rusty-teams.metainfo.xml.in).
+DESKTOP_ID=rusty-teams-nj
+# The AppStream component id (packaging/linux/rusty-teams-nj.metainfo.xml.in).
 COMPONENT_ID=io.github.danieldaeschle.RustyTeams
 
 SKIP_BUILD=0

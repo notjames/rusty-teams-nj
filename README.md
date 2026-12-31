@@ -54,12 +54,12 @@ Which sections show, how long Recent keeps a conversation, and the Threads or Po
 
 ## Known bugs
 
-Open issues, as of 2026-12-19. Status is what's reported, not what's verified in every case.
+Open issues, as of 2026-12-30. Status is what's reported, not what's verified in every case.
 
 - **Meeting screenshare freezes.** An incoming share in a meeting sometimes doesn't appear, or freezes mid-share, until you leave and rejoin.
 - **Stale state after leaving a meeting.** Leaving a meeting, or a participant list update that arrives as you leave, can leave call or share state behind.
 - **1:1 ring-in stuck on "Ringing".** The tile stays on "Ringing" after the person joins, then disappears while they're still in the meeting. Needs a call log from a repro.
-- **Captions can't be turned off from the UI after a failed start.** The "Captions off" menu item works once captions show text, but there's no visible hint about how to disable them. The caption bot may keep transcribing after a failed start.
+- **Captions bot may keep transcribing after a failed start.** The call header now shows a clickable **Turn off live captions** pill while captions are on or starting, but the caption bot may still keep transcribing after a failed start.
 - **Search jumps to newest.** Selecting a search hit scrolls to it, then the view snaps to the newest message in the thread.
 
 ## Install
@@ -70,15 +70,13 @@ Download the build for your platform from this fork's [Releases](https://github.
 - Starts from a local cache, then syncs live over the Teams realtime socket.
 - Never sees your password. The Microsoft session stays in the sign-in browser profile; Google Calendar refresh tokens go to the OS keyring.
 
-Nightly builds of `main` are pre-releases tagged `v<next version>-nightly.<date>`. A nightly updates to newer nightlies and then to the next release.
-
 ## Features
 
 **Chats and channels**
 
-- Unified Inbox with toggleable scope pills (DMs, Groups, Meetings, Teams, Unread), drag-and-drop section reordering, configurable Recent/Favorites, and Archive/Hidden sections
-- Slack-style Threads channel layout with resizable Thread side pane (default), or classic Teams-style Posts cards
-- Pin order, chat folders, hidden teams, Muted and Meeting chats sections
+- Unified Inbox with toggleable scope pills (DMs, Groups, Meetings, Teams, Unread), custom Teams sections, channels menu with join, drag-and-drop section reordering, configurable Recent/Favorites, and Archive/Hidden sections
+- Slack-style Threads channel layout with resizable Thread side pane (default, `Ctrl+\` to close), or classic Teams-style Posts cards
+- Pin order, chat folders, hidden teams, Muted and Meeting chats sections, unread divider in channels
 - Channel tabs, Shared tab, per-channel notifications
 - Read receipts, typing indicator, presence, own status and status message
 - Activity feed for messages, @mentions and reactions
@@ -95,9 +93,9 @@ Nightly builds of `main` are pre-releases tagged `v<next version>-nightly.<date>
 **Calls and meetings**
 
 - 1:1 and group calls (including right-click Call on 1:1 chats), incoming call toast, missed calls in Activity
-- Join meetings from their chat: lobby, roster, speaking indicator, participant invites
-- Video, screen sharing, background blur, live captions
-- Organizer controls: admit, mute, pin, spotlight, remove
+- Join meetings from their chat or the **Live** pill: lobby, roster, speaking indicator, participant invites
+- Video, screen sharing (with share border on Linux and macOS), background blur, live captions (with clickable call-header pill)
+- Organizer and presenter controls: admit, mute / Mute all, pin, spotlight, remove
 - Mini window while you read other chats
 
 **Calendar**
@@ -106,17 +104,20 @@ Nightly builds of `main` are pre-releases tagged `v<next version>-nightly.<date>
 
 **Agents (MCP)**
 
-- Local MCP server, off by default (Settings > MCP)
-- Choose which chats and channels agents can read. With write access, they can also send messages, edit or delete your messages, and add or remove your reactions.
+- Local MCP server, off by default (Settings > MCP and CLI)
+- Choose which chats and channels agents can read, with their pictures and attached files. With write access, they can also send messages, edit or delete your messages, and add or remove your reactions.
 - You review each change by default. You can [skip review temporarily in one chat](docs/agent-actions.md#message-permissions).
 - One-click setup for Claude Code, Codex CLI, Copilot CLI, VS Code and Cursor
 - Hand a message to a coding-agent CLI from the message toolbar
+- Read your chats in scripts with the [`teams` command](docs/command-line.md), under the same access rules
+- Keep theme, colours and zoom in a [settings file](docs/settings-file.md) with your dotfiles
 
 **App**
 
-- Automatic updates on Windows, opt-in on Linux
-- Guest orgs: switch between your home and guest tenants, with unread counts and on-demand sign-in
-- Custom theme file (`~/.config/rustyteams/theme.toml`), regional Date & Time format customization
+- Automatic updates on Windows; opt-in on Linux (including self-updating AppImage in a writable folder)
+- Guest orgs and multiple accounts in one window: switch between your home and guest tenants, with unread counts and on-demand sign-in
+- Custom theme file (`~/.config/rustyteamsnj/theme.toml`), regional Date & Time format customization
+- Side-by-side coexistence with upstream Rusty Teams (separate data, config, browser profiles, desktop entries, and keyring IDs)
 - Single instance, tray icon
 
 After each call, a pseudonymized call report is saved to the app data folder `call-reports` (newest 30). Settings > Devices turns it off.
@@ -125,21 +126,22 @@ After each call, a pseudonymized call report is saved to the app data folder `ca
 
 | | Windows | Linux | macOS |
 |---|---|---|---|
-| Supported | x64 and ARM64 | x86_64 on Wayland | macOS 14+ on Apple Silicon only (no Intel builds) |
+| Supported | x64 and ARM64 | x86_64 and ARM64 on Wayland | macOS 14+ on Apple Silicon only (no Intel builds) |
 | Download | `.exe` | `.tar.gz`, AppImage, deb, rpm, Arch package, Flatpak | `.app` |
 | Sign-in | Embedded WebView2 | Your browser, headless | Your browser, headless |
 | Tray | Yes | StatusNotifierItem | Menu bar |
-| Updates | Download in the background, restart when idle | Asks, when installed under `~/.local`. Flatpak does not check | Opens the release page |
+| Updates | Download in the background, restart when idle | Asks, when installed under `~/.local` or run from a writable AppImage; other packages (including Flatpak) open the release page | Opens the release page |
 
 <details>
 <summary><b>Sign-in on Linux and macOS</b></summary>
 
-- Uses your default browser if it is Chromium- or Firefox-based, else the first one installed: Chrome, Chromium, Edge, Brave, Helium, Vivaldi, Firefox, Zen, LibreWolf, Floorp.
+- Uses your default browser if it is Chromium- or Firefox-based, else the first one installed: Chrome, Chromium, Edge, Brave, Brave Origin, Helium, Vivaldi, Firefox, Zen, LibreWolf, Floorp.
 - Settings > General > Teams session browser picks another one.
 - The browser runs headless with its own profile and only shows a window when Teams asks you to sign in.
 - `--endpoint` connects to a Chrome you started yourself.
-- On macOS, if clicking Chrome in the Dock opens no window after Rusty Teams starts, quit both apps and run `open --env TEAMS_CHROME_FIRST=1 -a "Rusty Teams"`. For that run, Rusty Teams starts Google Chrome hidden before its own headless Chrome if Chrome is closed. This can restore personal tabs. The two profiles stay separate.
+- On macOS, if clicking Chrome in the Dock opens no window after Rusty Teams starts, quit both apps and run `open --env TEAMS_CHROME_FIRST=1 -a "Rusty Teams NJ"`. For that run, Rusty Teams starts Google Chrome hidden before its own headless Chrome if Chrome is closed. This can restore personal tabs. The two profiles stay separate.
 - On macOS, Rusty Teams starts Firefox, Zen, LibreWolf or Floorp in the background first when that app is closed, so the Dock icon still opens your own browser. This can restore personal tabs. The two profiles stay separate.
+- `--chrome-approval` attaches to a Chrome you already have running. Turn on remote debugging in Chrome first: `chrome://inspect/#remote-debugging`. Keep a Teams tab open, start the app with `--chrome-approval`, then click Allow in Chrome's dialog. The app connects over 127.0.0.1 and does not close your browser. `--chrome-user-data <dir>` picks another profile. Experimental.
 
 </details>
 
@@ -147,9 +149,9 @@ After each call, a pseudonymized call report is saved to the app data folder `ca
 <summary><b>Linux details</b></summary>
 
 - **X11:** best-effort fallback only, not a supported Linux session. Before working on an X11-only fix, check the [X11 contribution policy](CONTRIBUTING.md#linux-x11).
-- **Install:** on first start the app offers to install itself to `~/.local/share/rusty-teams/teams` and add a menu entry. Settings > General can install, replace or remove it. A deb, rpm, Flatpak, Nix or AppImage install brings its own menu entry, so the app neither offers nor shows the install there; a copy installed before can still be removed.
+- **Install:** on first start the app offers to install itself to `~/.local/share/rusty-teams-nj/teams` and add a menu entry. Settings > General can install, replace or remove it. A deb, rpm, Flatpak, Nix or AppImage install brings its own menu entry, so the app neither offers nor shows the install there; a copy installed before can still be removed.
 - **Tray:** any StatusNotifierItem host, also from the Flatpak: KDE Plasma natively, GNOME with the AppIndicator extension, a Quickshell bar on Hyprland.
-- **Window id:** `rusty-teams`, for window manager rules.
+- **Window id:** `rusty-teams-nj`, for window manager rules.
 - **Screen sharing on Wayland:** uses the desktop ScreenCast portal (KDE, GNOME, Hyprland).
 - **Runtime:** calls need glib.
 
@@ -215,6 +217,8 @@ Google Calendar refresh tokens use the OS keyring, keyed by account id; access t
 | Write | Sends, edits and reactions go out through Graph or the chat service, then the cache updates |
 | Search | Local FTS5 index over cached messages |
 
+The SQLite cache migrates forward only. A newer build can raise its schema version (for example schema 44 adds section icons) and an older build then refuses that database with a schema-too-new error. To go back to an older build, keep using the newer build for that data folder, or restore a copy of `cache.sqlite3` (with its `-wal` and `-shm` files, if present) taken before the newer build started; deleting the database also starts signed out and loses local-only cached state.
+
 </details>
 
 <details>
@@ -247,13 +251,13 @@ Google Calendar refresh tokens use the OS keyring, keyed by account id; access t
 | `core` | Sync engine, draft model, people ranking, cards |
 | `store` | SQLite cache, migrations, search, image file cache |
 | `calling` | Native calls: Teams signaling, SDP translation, libwebrtc audio and video |
-| `mcp` | Local MCP server |
+| `mcp` | Local MCP server and the route of the `teams` command |
+| `command-line` | The `teams` command |
 | `graph` | Typed Microsoft Graph client with batching and paging |
 | `chatsvc` | Teams chat service: Trouter realtime, pins, folders, receipts |
 | `session` | `Transport` trait, CDP session, in-page fetch |
 | `webview` | Hidden WebView2 host (Windows only) |
 | `browser` | Chrome lifecycle and watchdog for the CDP transport |
-| `cli` | `teams-probe`, a read-only end-to-end check |
 
 </details>
 
@@ -285,6 +289,7 @@ sudo apt install clang mold sccache pkg-config libclang-dev libglib2.0-dev libfo
 | macOS `.app` for Intel Macs (unsupported source build) | `MACOS_TARGET=x86_64-apple-darwin scripts/build-macos.sh crates/app teams` |
 | Linux packages in `dist/release` (deb and rpm need [nfpm](https://nfpm.goreleaser.com)) | `packaging/linux/package.sh` |
 | Against Chrome on a debug port | `cargo run -p app -- --endpoint http://127.0.0.1:9222` |
+| Attach to a running Chrome 144+ session (enable `chrome://inspect/#remote-debugging` first, click Allow once) | `cargo run -p app -- --chrome-approval` |
 
 </details>
 
@@ -294,11 +299,11 @@ Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md). [AGENTS.md](AGENTS.md) map
 
 Fork work in progress and planned, in rough priority order:
 
-- **Hold and resume on call jump.** Joining another call during a call puts the first one on hold, with Resume. In progress on `feat/call-hold-resume`. Meetings park locally (mic, camera, and incoming audio off) since the protocol doesn't hold meetings.
+- **Hold and resume on call jump.** Joining another call during a call puts the first one on hold, with Resume. Meetings park locally (mic, camera, and incoming audio off) since the protocol doesn't hold meetings.
 - **"On hold..." tile for participants.** Show when someone in a meeting has moved to another call. Needs a Teams roster capture first.
 - **Fix the 1:1 ring-in "Ringing" tile.** Needs a call log from a repro.
 - **Keep the found message in view after search.** The parked snap-to-newest fix.
-- **Captions: a visible way to turn them off, and stop the bot after a failed start.**
+- **Captions: stop the bot after a failed start.** (The clickable call-header pill to turn captions off is already in.)
 - **Partial-screen share ("specify rectangle portion of screen").** Source not yet found; it existed in an experimental build.
 - **Non-English locales.** Back-burnered until a native reviewer is available.
 

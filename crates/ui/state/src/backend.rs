@@ -1,12 +1,14 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::account_context::TeamsContext;
+use app_base::diagnostics::SessionDiagnostics;
 use calling::EngineEvent;
 use chatsvc::{
-    Calendar, CalendarEvent, EventKind, MessageEvent, Realtime, RealtimeConfig, RealtimeEvent,
-    StatusKind, TypingEvent,
+    Calendar, CalendarSource, Confirmed, EventKind, MessageEvent, Realtime, RealtimeConfig,
+    RealtimeEvent, StatusKind, TypingEvent,
 };
 use chrono::{DateTime, Local, Offset, Utc};
 use graph::Graph;
@@ -18,7 +20,9 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::browser_sign_in::BrowserSignInState;
+use crate::call::calendar::AgendaLoad;
 use crate::call::{CallLauncher, fetch_window};
+use crate::folder_login::{FolderAnswer, FolderLogin};
 use crate::presence_link::{self, LinkSignal};
 use crate::renewal_wait::RenewalWait;
 
@@ -35,6 +39,9 @@ const UNSUPPORTED_RETRY: Duration = Duration::from_secs(60);
 const PERSONAL_ACCOUNT_WAIT: Duration = Duration::from_secs(10);
 /// How often that wait looks again while the Teams Free tab or its account metadata is still loading.
 const PERSONAL_ACCOUNT_POLL: Duration = Duration::from_millis(250);
+/// How long to wait before looking for that account again when it was not ready: a relaunched
+/// browser can take longer than one look to load Teams Free.
+const PERSONAL_ACCOUNT_RETRY: Duration = Duration::from_secs(5);
 /// How often the chat list and the folders are read again while live updates are off or failing,
 /// and how soon a failed read is tried again.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(120);
@@ -61,9 +68,13 @@ const ARRIVAL_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(8),
 ];
 const PRESENCE_RESUBSCRIBE: Duration = Duration::from_secs(30 * 60);
+/// First wait before a failed presence refresh after a reconnect runs again; it doubles up to the cap.
+const PRESENCE_REFRESH_RETRY: Duration = Duration::from_secs(10);
+const PRESENCE_REFRESH_RETRY_MAX: Duration = Duration::from_secs(160);
+/// About twenty minutes of retries; an error that lasts longer waits for the next reconnect.
+const PRESENCE_REFRESH_ATTEMPTS: u32 = 10;
 const MAX_ERROR_CHARS: usize = 120;
 const IMAGE_DIRECTORY: &str = "images";
-pub(crate) const IMAGE_CACHE_MAX_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_ARRIVAL_PREVIEWS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +86,8 @@ pub enum ConnectionState {
     LoginRequired,
     /// Work Teams refused a personal Microsoft account (e.g. AADSTS9002332). Do not re-prompt sign-in; retry about once a minute.
     UnsupportedAccount,
+    /// The browser is signed in as somebody else than the one the cache belongs to.
+    OtherAccount,
     Failed(String),
 }
 
@@ -98,16 +111,31 @@ enum Resync {
     Full,
 }
 
+/// How many chats a sync has read of those it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncProgress {
+    pub done: usize,
+    pub total: usize,
+}
+
+impl SyncProgress {
+    pub fn share(self) -> f32 {
+        self.done.min(self.total) as f32 / self.total.max(1) as f32
+    }
+}
+
 pub enum BackendEvent {
     Connection(ConnectionState),
     BrowserSignIn(BrowserSignInState),
     /// The host of the page the managed sign-in window shows, while it is open.
     SignInHost(Option<String>),
+    /// Microsoft ended the login while the tokens already there still work, or it works again.
+    LoginEnded(bool),
     Engine(Arc<Engine>),
     // Registration stays at home; conversation metadata belongs to this org.
     Calls(Arc<CallLauncher>, Arc<Session>),
     CallPresence(crate::call::actions::CallPresenceHandle),
-    Calendar(Vec<CalendarEvent>),
+    Calendar(AgendaLoad),
     CalendarNudge(mpsc::UnboundedSender<()>),
     Ring(EngineEvent),
     ThreadChanged(String),
@@ -118,7 +146,21 @@ pub enum BackendEvent {
     Synced {
         at: DateTime<Utc>,
         full: bool,
+        /// The read has every message that live updates may have missed before it.
+        closes_gap: bool,
     },
+    /// The chat list was read after live updates were missed, since this time. The messages of its
+    /// chats were not. `quiet`: nothing is known to be lost, the messages are
+    /// only looked for.
+    MissedUpdates {
+        since: DateTime<Utc>,
+        quiet: bool,
+    },
+    /// New messages may be missing until a read closes the gap: after a sleep, or when a personal
+    /// account could not be read.
+    MayHaveMissed,
+    /// `None` when the sync is over, also after an error or a stop.
+    SyncProgress(Option<SyncProgress>),
     LiveRetry(Arc<Notify>),
     Orgs(Vec<app_base::orgs::Org>),
     /// Opens the account's guest orgs on the home org's session.
@@ -150,6 +192,15 @@ pub enum BackendEvent {
     RetryWithoutOsSso,
     /// The personal Teams Free session, once connected, so the outbox can send through it.
     PersonalSession(Session),
+    /// What a personal account tells others about the user's presence.
+    PersonalActivity(PersonalActivity),
+    PersonalSyncWake(Arc<tokio::sync::Notify>),
+}
+
+#[derive(Clone)]
+pub struct PersonalActivity {
+    pub activity: watch::Receiver<bool>,
+    pub presence: presence_link::Unregister,
 }
 
 impl BackendEvent {
@@ -158,6 +209,7 @@ impl BackendEvent {
             BackendEvent::Connection(_) => "Connection".into(),
             BackendEvent::BrowserSignIn(_) => "BrowserSignIn".into(),
             BackendEvent::SignInHost(_) => "SignInHost".into(),
+            BackendEvent::LoginEnded(ended) => format!("LoginEnded({ended})"),
             BackendEvent::Engine(_) => "Engine".into(),
             BackendEvent::Calls(..) => "Calls".into(),
             BackendEvent::CallPresence(_) => "CallPresence".into(),
@@ -174,6 +226,9 @@ impl BackendEvent {
             BackendEvent::Live(_) => "Live".into(),
             BackendEvent::Typing(_) => "Typing".into(),
             BackendEvent::Synced { .. } => "Synced".into(),
+            BackendEvent::MissedUpdates { .. } => "MissedUpdates".into(),
+            BackendEvent::MayHaveMissed => "MayHaveMissed".into(),
+            BackendEvent::SyncProgress(_) => "SyncProgress".into(),
             BackendEvent::LiveRetry(_) => "LiveRetry".into(),
             BackendEvent::Orgs(_) => "Orgs".into(),
             BackendEvent::Opener(_) => "Opener".into(),
@@ -185,14 +240,57 @@ impl BackendEvent {
             BackendEvent::SwitchToPersonal { .. } => "SwitchToPersonal".into(),
             BackendEvent::RetryWithoutOsSso => "RetryWithoutOsSso".into(),
             BackendEvent::PersonalSession(_) => "PersonalSession".into(),
+            BackendEvent::PersonalActivity(_) => "PersonalActivity".into(),
+            BackendEvent::PersonalSyncWake(_) => "PersonalSyncWake".into(),
         }
     }
 }
 
-pub(crate) type EventSender = mpsc::UnboundedSender<BackendEvent>;
+/// A backend's events on their way to its `AppState`, and the log of its account.
+#[derive(Clone)]
+pub(crate) struct EventSender {
+    events: mpsc::UnboundedSender<BackendEvent>,
+    log: SessionDiagnostics,
+}
+
+impl EventSender {
+    fn channel(log: SessionDiagnostics) -> (EventSender, mpsc::UnboundedReceiver<BackendEvent>) {
+        let (events, receiver) = mpsc::unbounded_channel();
+        (EventSender { events, log }, receiver)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_channel() -> (EventSender, mpsc::UnboundedReceiver<BackendEvent>) {
+        EventSender::channel(SessionDiagnostics::default())
+    }
+
+    pub(crate) fn send(
+        &self,
+        event: BackendEvent,
+    ) -> Result<(), mpsc::error::SendError<BackendEvent>> {
+        self.events.send(event)
+    }
+
+    pub(crate) async fn closed(&self) {
+        self.events.closed().await;
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.events.is_closed()
+    }
+
+    pub(crate) fn log(&self) -> &SessionDiagnostics {
+        &self.log
+    }
+
+    pub(crate) fn record(&self, message: impl AsRef<str>) {
+        self.log.record(message);
+    }
+}
 
 pub fn classify_session_error(error: &session::Error) -> ConnectionState {
     match error {
+        other if other.other_account() => ConnectionState::OtherAccount,
         session::Error::NoBrowser { .. } => ConnectionState::NoBrowser,
         session::Error::NoAppTab => ConnectionState::NoAppTab,
         session::Error::LoginRequired(detail) if session::is_consumer_token_refused(detail) => {
@@ -272,7 +370,22 @@ async fn refuse_consumer_token(refusal: &RefusalOnce, events: &EventSender) {
             }
         }
     }
+    follow_late_account(refusal, events).await;
     std::future::pending::<()>().await;
+}
+
+/// Goes on looking for the personal account until one of the refused loops has found it.
+async fn follow_late_account(refusal: &RefusalOnce, events: &EventSender) {
+    while refusal.handled.get().is_none() {
+        tokio::time::sleep(PERSONAL_ACCOUNT_RETRY).await;
+        let account = refusal.transport.personal_account().await;
+        if let Some(account) = account.filter(|account| !account.trim().is_empty())
+            && refusal.handled.set(()).is_ok()
+        {
+            let account = Some(account);
+            let _ = events.send(BackendEvent::SwitchToPersonal { account });
+        }
+    }
 }
 
 /// Switches only when the signed-in personal account is ready and can be named; an unnamed
@@ -297,7 +410,7 @@ async fn follow_personal_account(refusal: &RefusalOnce, events: &EventSender) ->
             Ok(_) | Err(_) => break,
         }
     }
-    app_base::diagnostics::record(
+    events.record(
         "connection: personal account refusal without a ready account name; staying on sign-in",
     );
     false
@@ -350,6 +463,8 @@ fn live_start_waits_for_sign_in(error: &chatsvc::Error) -> bool {
     matches!(error, chatsvc::Error::Session(inner) if inner.sign_in_pending())
 }
 
+const LOGIN_WATCH_INTERVAL: Duration = Duration::from_secs(10);
+
 /// Time between two removals of a dead login. Teams needs some time to sign in again, and when
 /// that does not work a page that reloads every few seconds helps nobody.
 const FORGET_SIGN_IN_GAP: Duration = Duration::from_secs(120);
@@ -360,18 +475,22 @@ fn may_forget_sign_in(last: Option<Instant>, now: Instant) -> bool {
 
 /// Windows has no sign-in window that the app opens: the hidden WebView shows itself once Teams
 /// goes to the Microsoft page. With a dead login Teams stays on its cached chats and never goes.
-async fn send_teams_to_sign_in(session: &Session, last: &mut Option<Instant>) {
+async fn send_teams_to_sign_in(
+    log: &SessionDiagnostics,
+    session: &Session,
+    last: &mut Option<Instant>,
+) {
     if !cfg!(windows) || !may_forget_sign_in(*last, Instant::now()) {
         return;
     }
     match session.forget_dead_sign_in().await {
         Ok(true) => {
             *last = Some(Instant::now());
-            crate::diagnostics::record("live: Teams asked to sign in again, removed its old login");
+            log.record("live: Teams asked to sign in again, removed its old login");
         }
         Ok(false) => {}
         Err(error) => {
-            crate::diagnostics::record(format!("live: old login not removed: {error}"));
+            log.record(format!("live: old login not removed: {error}"));
         }
     }
 }
@@ -424,7 +543,7 @@ pub fn live_state_for(kind: StatusKind) -> LiveState {
     }
 }
 
-fn link_signal_for(kind: StatusKind) -> Option<LinkSignal> {
+pub(crate) fn link_signal_for(kind: StatusKind) -> Option<LinkSignal> {
     match kind {
         StatusKind::Connected => Some(LinkSignal::Connected),
         StatusKind::Disconnected => Some(LinkSignal::Disconnected),
@@ -449,6 +568,7 @@ pub fn start(
         TeamsContext::Work,
         None,
         presence,
+        SessionDiagnostics::default(),
     )
 }
 
@@ -462,8 +582,9 @@ pub fn start_with_context(
     context: TeamsContext,
     personal_account: Option<String>,
     presence: presence_link::Unregister,
+    log: SessionDiagnostics,
 ) -> mpsc::UnboundedReceiver<BackendEvent> {
-    let (sender, receiver) = mpsc::unbounded_channel();
+    let (sender, receiver) = EventSender::channel(log);
     if REQUEST_COUNT_STARTED.set(()).is_ok() {
         crate::runtime::handle().spawn(request_count_loop());
     }
@@ -494,7 +615,20 @@ async fn supervise(
 ) {
     let _ = events.send(BackendEvent::Connection(ConnectionState::Connecting));
     if matches!(context, TeamsContext::Personal) {
-        crate::personal_sync::supervise_personal(store, transport, events, personal_account).await;
+        let sync_wake = Arc::new(tokio::sync::Notify::new());
+        let _ = events.send(BackendEvent::PersonalActivity(PersonalActivity {
+            activity,
+            presence,
+        }));
+        let _ = events.send(BackendEvent::PersonalSyncWake(sync_wake.clone()));
+        crate::personal_sync::supervise_personal(
+            store,
+            transport,
+            events,
+            personal_account,
+            sync_wake,
+        )
+        .await;
         return;
     }
     let home = Home::connect(account, transport, &events).await;
@@ -504,7 +638,7 @@ async fn supervise(
         watches.clone(),
         events.clone(),
     ));
-    tokio::spawn(msal_key_loop(home.session.clone()));
+    tokio::spawn(msal_key_loop(home.session.clone(), events.log().clone()));
     let org = OrgBackend::open(&home, None, store, &events);
     // Calls stay on the home tenant's registration, like rings for the home org while a guest org is open.
     let ring_events = events.clone();
@@ -516,6 +650,7 @@ async fn supervise(
     let launcher = CallLauncher::start(
         home.transport.clone(),
         ringable,
+        events.log().clone(),
         move |event| {
             let _ = ring_events.send(BackendEvent::Ring(event));
         },
@@ -535,6 +670,7 @@ async fn supervise(
         home: home.clone(),
         home_engine: org.engine.clone(),
         launcher,
+        log: events.log().clone(),
         activity: activity.clone(),
         presence: presence.clone(),
         watches,
@@ -549,6 +685,7 @@ pub struct OrgOpener {
     home: Home,
     home_engine: Arc<Engine>,
     launcher: Arc<CallLauncher>,
+    log: SessionDiagnostics,
     activity: watch::Receiver<bool>,
     presence: presence_link::Unregister,
     watches: OrgWatches,
@@ -557,7 +694,7 @@ pub struct OrgOpener {
 impl OrgOpener {
     pub fn open(&self, org: &app_base::orgs::Org, store: Arc<Store>) -> OpenOrg {
         self.watches.opened(&org.id);
-        let (events, receiver) = mpsc::unbounded_channel();
+        let (events, receiver) = EventSender::channel(self.log.clone());
         let owner = (!org.member).then_some(&self.home_engine);
         let org = OrgBackend::open(&self.home, Some((org.id.as_str(), owner)), store, &events);
         let _ = events.send(BackendEvent::Calls(
@@ -645,7 +782,7 @@ impl Home {
             transport: transport.clone(),
             handled: Arc::default(),
         };
-        let renewal = Arc::new(RenewalWait::default());
+        let renewal = Arc::new(RenewalWait::new(events.log().clone()));
         let session = loop {
             match Session::with_transport(transport.clone(), SessionConfig::for_app()).await {
                 Ok(session) => {
@@ -711,7 +848,7 @@ impl OrgBackend {
         let engine = image_directory(&home.account)
             .and_then(|directory| {
                 build()
-                    .with_image_dir(&directory, IMAGE_CACHE_MAX_BYTES)
+                    .with_image_dir(&directory, teams_core::IMAGE_CACHE_MAX_BYTES)
                     .ok()
             })
             .unwrap_or_else(build);
@@ -751,11 +888,14 @@ impl OrgBackend {
             call_presence,
             resend.clone(),
             &presence,
+            events.log().clone(),
         );
         let live_retry = Arc::new(Notify::new());
         let live_refused = Arc::new(AtomicBool::new(false));
         let live = Arc::new(AtomicBool::new(false));
+        let gaps = Arc::new(AtomicU64::new(0));
         let first_read_started = Arc::new(AtomicBool::new(false));
+        let missed = Arc::new(MissedUpdates::default());
         let network_back = Arc::new(Notify::new());
         // The banner's retry and a finished sign-in reconnect everything at once, not only live updates.
         let reconnect = Arc::new(Notify::new());
@@ -778,12 +918,16 @@ impl OrgBackend {
             live_retry,
             live_refused.clone(),
             live.clone(),
+            gaps.clone(),
             first_read_started.clone(),
+            missed.clone(),
             network_back.clone(),
             home.renewal.clone(),
+            crate::wake::subscribe(),
         ));
         // A guest has no calendar in the org it visits: the home org keeps the Outlook calendar.
         if guest_tenant.is_none() {
+            tasks.spawn(login_watch(home.session.clone(), events.clone()));
             tasks.spawn(calendar_loop(
                 home.account.clone(),
                 home.session.clone(),
@@ -801,11 +945,28 @@ impl OrgBackend {
             open_guest,
             live_refused,
             live,
+            gaps,
             first_read_started,
+            missed,
             network_back,
             home.renewal,
         )
         .await;
+    }
+}
+
+/// Offers a new sign-in once Microsoft kept refusing tokens for as long as Teams gets to renew.
+async fn login_watch(session: Session, events: EventSender) {
+    let mut told = false;
+    while !events.is_closed() {
+        tokio::time::sleep(LOGIN_WATCH_INTERVAL).await;
+        let ended = session
+            .login_ended_for()
+            .is_some_and(|lasted| lasted >= crate::renewal_wait::WAIT);
+        if ended != told {
+            told = ended;
+            let _ = events.send(BackendEvent::LoginEnded(ended));
+        }
     }
 }
 
@@ -834,7 +995,7 @@ async fn reconnect_loop(
 /// token cache. WebView2 drops session cookies with the process just like Chromium does. One
 /// success is enough: the expiry is renewed on the next start, and repeated CDP calls would wake a
 /// parked WebView2.
-async fn msal_key_loop(session: Session) {
+async fn msal_key_loop(session: Session, log: SessionDiagnostics) {
     if !session.can_persist_msal_key() {
         return;
     }
@@ -845,18 +1006,18 @@ async fn msal_key_loop(session: Session) {
             tokio::time::timeout(Duration::from_secs(10), session.persist_msal_key()).await;
         match outcome {
             Ok(Ok(true)) => {
-                crate::diagnostics::record("msal: key cookie persisted");
+                log.record("msal: key cookie persisted");
                 return;
             }
             Ok(Ok(false)) => {
                 wait = (wait * 2).min(Duration::from_secs(300));
             }
             Ok(Err(error)) => {
-                crate::diagnostics::record(format!("msal: key cookie not persisted: {error}"));
+                log.record(format!("msal: key cookie not persisted: {error}"));
                 wait = (wait * 2).min(Duration::from_secs(300));
             }
             Err(_) => {
-                crate::diagnostics::record("msal: key cookie persistence timed out");
+                log.record("msal: key cookie persistence timed out");
                 wait = (wait * 2).min(Duration::from_secs(300));
             }
         }
@@ -871,13 +1032,13 @@ async fn org_list(home: Session, watches: OrgWatches, events: EventSender) {
             Ok(tenants) => {
                 let ambiguous = chatsvc::home_is_ambiguous(&tenants);
                 let home_user_id = if ambiguous {
-                    crate::org_watch::own_object_id(&home).await
+                    crate::org_watch::own_object_id(&home, events.log()).await
                 } else {
                     None
                 };
                 let tenants = chatsvc::settle_home(tenants, home_user_id.as_deref());
                 if !ambiguous || tenants.iter().any(|tenant| tenant.home) {
-                    let own_ids = crate::org_watch::own_ids(&home, &tenants).await;
+                    let own_ids = crate::org_watch::own_ids(&home, &tenants, events.log()).await;
                     let mut orgs = Vec::with_capacity(tenants.len());
                     for tenant in tenants {
                         let org = app_base::orgs::Org {
@@ -905,7 +1066,7 @@ async fn org_list(home: Session, watches: OrgWatches, events: EventSender) {
                 }
             }
             Err(error) => {
-                crate::diagnostics::record(format!("orgs: tenant list not loaded: {error}"));
+                events.record(format!("orgs: tenant list not loaded: {error}"));
             }
         }
         tokio::select! {
@@ -923,6 +1084,9 @@ async fn forward_core_events(engine: Arc<Engine>, events: EventSender) {
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => CoreEvent::SidebarChanged,
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
+        if let CoreEvent::Error { message } = &event {
+            events.record(format!("sync: {message}"));
+        }
         if events.send(BackendEvent::Core(event)).is_err() {
             return;
         }
@@ -987,7 +1151,9 @@ async fn refresh_loop(
     open_guest: Option<(String, Session)>,
     live_refused: Arc<AtomicBool>,
     live: Arc<AtomicBool>,
+    gaps: Arc<AtomicU64>,
     first_read_started: Arc<AtomicBool>,
+    missed: Arc<MissedUpdates>,
     network_back: Arc<Notify>,
     renewal: Arc<RenewalWait>,
 ) {
@@ -995,6 +1161,7 @@ async fn refresh_loop(
     let mut sync_failing = false;
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut forwards_healing = false;
+    let mut folder_login = FolderLogin::default();
     let mut first_tick = true;
     let mut clock = SyncClock::default();
     let mut pending_resync: Option<Resync> = None;
@@ -1004,7 +1171,9 @@ async fn refresh_loop(
         } else {
             tokio::select! {
                 _ = interval.tick() => {
-                    let Some(resync) = clock.due(live.load(Ordering::SeqCst), Instant::now()) else {
+                    let due = clock.due(live.load(Ordering::SeqCst), Instant::now());
+                    // Every tick while it asks, so the banner goes soon after the sign-in.
+                    let Some(resync) = due.max(folder_login.asks().then_some(Resync::Full)) else {
                         continue;
                     };
                     resync
@@ -1024,13 +1193,31 @@ async fn refresh_loop(
         let started = Instant::now();
         // Before the read: a live connect from here on may come after the chat list snapshot.
         first_read_started.store(true, Ordering::SeqCst);
-        let result = if std::mem::take(&mut first_tick) && engine.refresh_cache_on_start() {
-            engine.refresh_sidebar_full().await
-        } else {
-            engine.refresh_sidebar().await
+        // Before the read as well: only a list read after the connect shows all that was missed, and
+        // only a full one knows the channels.
+        let looks_for = match resync {
+            Resync::Full => missed.take(),
+            Resync::Chats => None,
         };
-        match result {
-            Ok(_) => {
+        let live_before = live.load(Ordering::SeqCst);
+        let gaps_before = gaps.load(Ordering::SeqCst);
+        let read = if std::mem::take(&mut first_tick) && engine.refresh_cache_on_start() {
+            match resync {
+                Resync::Full => engine.refresh_sidebar_full().await,
+                Resync::Chats => engine.refresh_recent_sidebar().await,
+            }
+        } else {
+            match resync {
+                Resync::Full => engine.refresh_sidebar().await,
+                Resync::Chats => engine.refresh_recent_sidebar().await,
+            }
+        };
+        match read {
+            Ok(summary) => {
+                // Without the marks nobody knows which channels have new posts.
+                let closes_gap = || {
+                    live_before && summary.marks_read && gaps.load(Ordering::SeqCst) == gaps_before
+                };
                 // Only a live start waiting out its backoff hears this; nothing is kept for later.
                 if std::mem::take(&mut sync_failing) {
                     network_back.notify_waiters();
@@ -1053,22 +1240,67 @@ async fn refresh_loop(
                 // Not while live updates are refused: chats can still load on access tokens that
                 // have not expired yet, and calling that online would hide the sign-in the session
                 // needs.
-                let _ = events.send(BackendEvent::Connection(connection_after_sync(
-                    live_refused.load(Ordering::SeqCst),
-                    &renewal,
-                )));
+                // While folders ask for a sign-in only the read below says so again: `LoginRequired`
+                // opens the window, and Teams may have renewed the login since.
+                if !folder_login.asks() {
+                    let _ = events.send(BackendEvent::Connection(connection_after_sync(
+                        live_refused.load(Ordering::SeqCst),
+                        &renewal,
+                    )));
+                }
                 let _ = events.send(BackendEvent::Synced {
                     at: Utc::now(),
                     full: false,
+                    closes_gap: closes_gap(),
                 });
+                // After another drop this list can be older than the connect. The read that the
+                // connect asked for looks for both.
+                if let Some(looked_for) = looks_for
+                    && !missed.noted_again(looked_for)
+                {
+                    let Missed { since, quiet, .. } = looked_for;
+                    let _ = events.send(BackendEvent::MissedUpdates { since, quiet });
+                    // Without the marks the channels are not known: look once more, not for good.
+                    if !summary.marks_read && !looked_for.second_look {
+                        missed.add(Missed {
+                            since,
+                            quiet: true,
+                            second_look: true,
+                        });
+                    }
+                }
                 if resync == Resync::Chats {
                     clock.record(resync, started, true, false);
                     continue;
                 }
-                let folders = engine.refresh_folders().await;
+                let folder_list = engine.refresh_folder_list().await;
+                // A guest org's refusal has its own sign-in window.
+                if open_guest.is_none() {
+                    let error = folder_list.as_ref().err().map(ToString::to_string);
+                    let read = folder_login.read_ended(error.as_deref(), Instant::now());
+                    if let Some(line) = read.line {
+                        events.record(line);
+                    }
+                    if let Some(login) = read.login {
+                        renewal.folders_ask(login == FolderAnswer::SignIn);
+                    }
+                    let state = match read.login {
+                        Some(FolderAnswer::SignIn) => Some(ConnectionState::LoginRequired),
+                        Some(FolderAnswer::Works) => Some(connection_after_sync(
+                            live_refused.load(Ordering::SeqCst),
+                            &renewal,
+                        )),
+                        None => None,
+                    };
+                    if let Some(state) = state {
+                        let _ = events.send(BackendEvent::Connection(state));
+                    }
+                }
+                let folders = engine.finish_folder_refresh(folder_list).await;
                 let folder_chats = engine.fill_folder_chats().await;
                 if let Err(error) = &folder_chats {
-                    crate::diagnostics::record(format!("sync: folder chats unavailable: {error}"));
+                    folder_login.sync_failed(&error.to_string());
+                    events.record(format!("sync: folder chats unavailable: {error}"));
                 }
                 // A transient folder-chat failure must shorten the next full read the same
                 // way a failed folder list does. Recording success here would wait out the
@@ -1076,7 +1308,7 @@ async fn refresh_loop(
                 clock.record(
                     resync,
                     started,
-                    true,
+                    summary.marks_read,
                     folders.is_ok() && matches!(folder_chats, Ok(true)),
                 );
                 match folders {
@@ -1084,23 +1316,26 @@ async fn refresh_loop(
                         let _ = events.send(BackendEvent::Synced {
                             at: Utc::now(),
                             full: true,
+                            closes_gap: closes_gap(),
                         });
                     }
                     Ok(_) => {}
-                    Err(error) => crate::diagnostics::record(format!(
+                    Err(error) => events.record(format!(
                         "sync: chat folders and channel layout not refreshed: {error}"
                     )),
                 }
             }
             Err(error) => {
                 clock.record(resync, started, false, false);
+                if let Some(looked_for) = looks_for {
+                    missed.add(looked_for);
+                }
                 sync_failing = true;
+                folder_login.sync_failed(&error.to_string());
                 if let Some((tenant, _)) = &open_guest
                     && account_removed(&error)
                 {
-                    crate::diagnostics::record(format!(
-                        "orgs: the guest org removed the account: {error}"
-                    ));
+                    events.record(format!("orgs: the guest org removed the account: {error}"));
                     let _ = events.send(BackendEvent::OrgGone(tenant.clone()));
                     // No more refreshes: the org stays open only until its call is done. The other
                     // loops of this org (live updates, the call's events) run on until it closes.
@@ -1114,7 +1349,7 @@ async fn refresh_loop(
                     && refresh_refused(&error)
                     && chatsvc::list_tenants(home).await.is_ok()
                 {
-                    crate::diagnostics::record(format!("orgs: guest org refused: {error}"));
+                    events.record(format!("orgs: guest org refused: {error}"));
                     let _ = events.send(BackendEvent::GuestOrgRefused(tenant.clone()));
                     tokio::time::sleep(CONNECT_RETRY).await;
                     continue;
@@ -1155,15 +1390,23 @@ async fn realtime_loop(
     live_retry: Arc<Notify>,
     live_refused: Arc<AtomicBool>,
     live: Arc<AtomicBool>,
+    gaps: Arc<AtomicU64>,
     first_read_started: Arc<AtomicBool>,
+    missed: Arc<MissedUpdates>,
     network_back: Arc<Notify>,
     renewal: Arc<RenewalWait>,
+    mut wake_rx: tokio::sync::broadcast::Receiver<crate::wake::WakeEvent>,
 ) {
-    let mut gap = LiveGap::default();
+    let mut gap = LiveGap::new(gaps);
     let mut failed_starts = 0u32;
     let mut pending_starts = 0;
     let mut last_failure = None;
     let mut last_forget = None;
+    let mut last_awaited_sign_in = false;
+    // Counts presence refreshes after a reconnect or wake, so that a newer one ends an older retry.
+    // The guard ends them all when this loop ends or is aborted with its org.
+    let presence_pass = Arc::new(AtomicU64::new(0));
+    let _end_presence_retries = EndPresenceRetries(presence_pass.clone());
     loop {
         let _ = events.send(BackendEvent::Live(LiveState::Connecting));
         let config = RealtimeConfig {
@@ -1173,7 +1416,7 @@ async fn realtime_loop(
         };
         let (start, woke) =
             crate::live_backoff::noticing_resume(Realtime::start_with(&session, config)).await;
-        if woke {
+        if woke && !live_refused.load(Ordering::SeqCst) && !last_awaited_sign_in {
             failed_starts = 0;
         }
         match start {
@@ -1182,8 +1425,14 @@ async fn realtime_loop(
                 renewal.renewed();
                 pending_starts = 0;
                 last_failure = None;
+                last_awaited_sign_in = false;
                 let started = tokio::time::Instant::now();
                 let mut proven = false;
+                let liveness = realtime.liveness();
+                let mut probe_task: Option<crate::wake::AbortOnDrop> = None;
+                let mut wake_open = true;
+                // Ignore wake events queued while this fresh connection was starting.
+                while wake_rx.try_recv().is_ok() {}
                 // Signed in again: sync now, so the app shows itself online without waiting.
                 if live_refused.swap(false, Ordering::SeqCst) {
                     let _ = nudge.send(Resync::Full);
@@ -1199,11 +1448,81 @@ async fn realtime_loop(
                             realtime.resend_activity();
                             continue;
                         }
+                        wake = crate::wake::next(&mut wake_rx), if wake_open => {
+                            let Some(wake_event) = wake else {
+                                wake_open = false;
+                                continue;
+                            };
+                            // The connection can look alive although pushes got lost in the sleep.
+                            gap.missed();
+                            let _ = events.send(BackendEvent::MayHaveMissed);
+                            if probe_task.as_ref().is_some_and(|task| !task.is_finished()) {
+                                events.record("wake: work chat probe skipped (already in flight)");
+                                continue;
+                            }
+                            let liveness = liveness.clone();
+                            let engine = engine.clone();
+                            let nudge = nudge.clone();
+                            let resend = resend.clone();
+                            let live_retry = live_retry.clone();
+                            let first_read_started = first_read_started.clone();
+                            let presence_pass = presence_pass.clone();
+                            let events = events.clone();
+                            let missed = missed.clone();
+                            let before_sleep = gap.before_sleep(Utc::now());
+                            probe_task = Some(crate::wake::AbortOnDrop(tokio::spawn(async move {
+                                let probe_started = Instant::now();
+                                let outcome =
+                                    liveness.confirm_after_wake(crate::wake::CONFIRM_WAIT).await;
+                                events.record(format!(
+                                    "wake: work chat probe {outcome:?} in {}ms (source={})",
+                                    probe_started.elapsed().as_millis(),
+                                    wake_event.source
+                                ));
+                                let action = connected_wake_action(&outcome);
+                                if outcome == Confirmed::Unsupported {
+                                    live_retry.notify_one();
+                                }
+                                if action.resend_activity {
+                                    resend.notify_one();
+                                }
+                                if action.resync && first_read_started.load(Ordering::SeqCst) {
+                                    // The connection held, but what was pushed during the sleep
+                                    // may never have arrived.
+                                    missed.note(before_sleep, true);
+                                    let _ = nudge.send(Resync::Full);
+                                }
+                                if action.refresh_presence {
+                                    tokio::spawn(refresh_presence_until_done(
+                                        events.log().clone(),
+                                        next_presence_pass(&presence_pass),
+                                        presence_pass,
+                                        "wake",
+                                        move || {
+                                            let engine = engine.clone();
+                                            async move { engine.presence_reconnected().await }
+                                        },
+                                    ));
+                                }
+                            })));
+                            continue;
+                        }
                     };
                     let Some(event) = event else { break };
                     if !proven && proves_live(&event) {
                         proven = true;
                         failed_starts = 0;
+                    }
+                    if !matches!(event, RealtimeEvent::Status(_)) {
+                        gap.pushed(Utc::now());
+                        // The page transport says nothing when it recovers from an error. The native
+                        // one names its endpoint right before it says that it is connected.
+                        if !matches!(event, RealtimeEvent::Endpoint(_)) && gap.closed_by_push() {
+                            live.store(true, Ordering::SeqCst);
+                            missed.note(gap.take_since(), false);
+                            let _ = nudge.send(Resync::Full);
+                            let _ = events.send(BackendEvent::Live(LiveState::Live));
+                        }
                     }
                     match event {
                         RealtimeEvent::Message(message) => {
@@ -1215,6 +1534,7 @@ async fn realtime_loop(
                             let receipt_engine = engine.clone();
                             let receipt_event = message.clone();
                             engine.handle_pin_event(&message);
+                            engine.handle_draft_event(&message);
                             if message.conversation_id.as_deref() == Some(chatsvc::ACTIVITY_FEED_ID)
                             {
                                 let activity_engine = engine.clone();
@@ -1237,27 +1557,33 @@ async fn realtime_loop(
                         }
                         RealtimeEvent::Status(status) => {
                             if status.kind != StatusKind::Connected {
-                                crate::diagnostics::record(format!(
-                                    "live: {:?} {}",
-                                    status.kind, status.detail
-                                ));
+                                events.record(format!("live: {:?} {}", status.kind, status.detail));
                             }
                             let was_live = live.load(Ordering::SeqCst);
                             live.store(live_after(status.kind, was_live), Ordering::SeqCst);
                             if status.kind == StatusKind::Connected && !was_live {
                                 // statuses pushed while we where down are gone, read them again
                                 let engine = engine.clone();
-                                tokio::spawn(async move {
-                                    if let Err(error) = engine.presence_reconnected().await {
-                                        crate::diagnostics::record(format!(
-                                            "presence: refresh after reconnect failed: {error}"
-                                        ));
-                                    }
-                                });
+                                tokio::spawn(refresh_presence_until_done(
+                                    events.log().clone(),
+                                    next_presence_pass(&presence_pass),
+                                    presence_pass.clone(),
+                                    "reconnect",
+                                    move || {
+                                        let engine = engine.clone();
+                                        async move { engine.presence_reconnected().await }
+                                    },
+                                ));
                             }
                             let read_started = first_read_started.load(Ordering::SeqCst);
                             if let Some(resync) = gap.resync_after(status.kind, read_started) {
+                                if resync == Resync::Full {
+                                    missed.note(gap.take_since(), false);
+                                }
                                 let _ = nudge.send(resync);
+                            }
+                            if status.kind == StatusKind::Connected {
+                                gap.pushed(Utc::now());
                             }
                             let _ = events.send(BackendEvent::Live(live_state_for(status.kind)));
                             if let Some(signal) = link_signal_for(status.kind) {
@@ -1283,8 +1609,9 @@ async fn realtime_loop(
                         }
                     }
                 }
+                drop(probe_task);
                 live.store(false, Ordering::SeqCst);
-                gap.lost();
+                gap.lost(Utc::now());
                 let _ = events.send(BackendEvent::Live(LiveState::Reconnecting));
                 let _ = link.send(LinkSignal::Disconnected);
                 // A start that drops before it worked counts as a failed one, or it would loop at
@@ -1293,7 +1620,7 @@ async fn realtime_loop(
                     failed_starts = 0;
                 } else {
                     failed_starts = failed_starts.saturating_add(1);
-                    crate::diagnostics::record(format!(
+                    events.record(format!(
                         "live: ended right after start (try {failed_starts}, next in {} s)",
                         realtime_retry(failed_starts).as_secs()
                     ));
@@ -1301,7 +1628,7 @@ async fn realtime_loop(
             }
             Err(error) => {
                 live.store(false, Ordering::SeqCst);
-                gap.lost();
+                gap.lost(Utc::now());
                 pending_starts = if live_start_waits_for_sign_in(&error) {
                     pending_starts + 1
                 } else {
@@ -1311,11 +1638,13 @@ async fn realtime_loop(
                     && (live_start_refused(&error)
                         || live_session_expired(&error)
                         || pending_starts >= SIGN_IN_PENDING_STARTS);
-                failed_starts = failures_after_error(failed_starts, awaits_sign_in(&error));
+                let awaiting = awaits_sign_in(&error);
+                last_awaited_sign_in = awaiting;
+                failed_starts = failures_after_error(failed_starts, awaiting);
                 // waiting on a sign-in gives the same line every few seconds, once is enough
                 let failure = error.to_string();
-                if !awaits_sign_in(&error) || last_failure.as_ref() != Some(&failure) {
-                    crate::diagnostics::record(format!(
+                if !awaiting || last_failure.as_ref() != Some(&failure) {
+                    events.record(format!(
                         "live: start failed (try {failed_starts}, next in {} s): {failure}",
                         realtime_retry(failed_starts).as_secs()
                     ));
@@ -1333,8 +1662,8 @@ async fn realtime_loop(
                     };
                     let asks = matches!(state, ConnectionState::LoginRequired);
                     let _ = events.send(BackendEvent::Connection(state));
-                    if asks {
-                        send_teams_to_sign_in(&session, &mut last_forget).await;
+                    if asks && renewal.waited_out() {
+                        send_teams_to_sign_in(events.log(), &session, &mut last_forget).await;
                     }
                 }
                 if session::is_consumer_token_refused(&error.to_string()) {
@@ -1349,15 +1678,118 @@ async fn realtime_loop(
             }
         }
         let wait = crate::live_backoff::jittered(realtime_retry(failed_starts));
-        tokio::select! {
-            resumed = crate::live_backoff::sleep_noticing_resume(wait) => {
-                if resumed {
-                    failed_starts = 0;
+        let skip_wake = live_refused.load(Ordering::SeqCst) || last_awaited_sign_in;
+        match wait_for_realtime_retry(
+            events.log(),
+            wait,
+            skip_wake,
+            &live_retry,
+            &network_back,
+            &mut wake_rx,
+        )
+        .await
+        {
+            RetryOutcome::Elapsed => {}
+            RetryOutcome::Signaled => failed_starts = 0,
+            RetryOutcome::Woke => {
+                failed_starts = 0;
+                if first_read_started.load(Ordering::SeqCst) {
+                    let _ = nudge.send(Resync::Full);
                 }
             }
-            // A Retry press, or a sync that works again after failing: the network is back.
-            _ = live_retry.notified() => failed_starts = 0,
-            _ = network_back.notified() => failed_starts = 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryOutcome {
+    Elapsed,
+    Signaled,
+    Woke,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WakeAction {
+    resend_activity: bool,
+    refresh_presence: bool,
+    resync: bool,
+}
+
+/// Follow-up work after probing a connected work chat socket on wake.
+/// `Reconnected` skips refresh/resync because `StatusKind::Connected && !was_live` handles both.
+fn connected_wake_action(outcome: &Confirmed) -> WakeAction {
+    match outcome {
+        // The native probe already sent `user.activity` to confirm the socket.
+        Confirmed::Alive => WakeAction {
+            resend_activity: false,
+            refresh_presence: true,
+            resync: true,
+        },
+        // `runner.rs` calls `confirmAlive()` on `retry`, which already sends `user.activity`.
+        Confirmed::Unsupported => WakeAction {
+            resend_activity: false,
+            refresh_presence: true,
+            resync: true,
+        },
+        Confirmed::Reconnected => WakeAction {
+            resend_activity: false,
+            refresh_presence: false,
+            resync: false,
+        },
+        Confirmed::Unconfirmed => WakeAction {
+            resend_activity: false,
+            refresh_presence: false,
+            resync: true,
+        },
+    }
+}
+
+/// Waits between realtime connection attempts.
+/// While `skip_wake` is true (awaiting sign-in / refused session), wake signals do not end the
+/// wait early so the app never spins against a dead login.
+async fn wait_for_realtime_retry(
+    log: &SessionDiagnostics,
+    wait: Duration,
+    skip_wake: bool,
+    live_retry: &Notify,
+    network_back: &Notify,
+    wake_rx: &mut tokio::sync::broadcast::Receiver<crate::wake::WakeEvent>,
+) -> RetryOutcome {
+    let sleep = async {
+        if skip_wake {
+            tokio::time::sleep(wait).await;
+            false
+        } else {
+            crate::live_backoff::sleep_noticing_resume(wait).await
+        }
+    };
+    tokio::pin!(sleep);
+    let mut wake_open = true;
+    loop {
+        tokio::select! {
+            resumed = &mut sleep => {
+                return if resumed { RetryOutcome::Woke } else { RetryOutcome::Elapsed };
+            }
+            _ = live_retry.notified() => return RetryOutcome::Signaled,
+            _ = network_back.notified() => return RetryOutcome::Signaled,
+            wake = crate::wake::next(wake_rx), if wake_open => {
+                let Some(event) = wake else {
+                    wake_open = false;
+                    continue;
+                };
+                if skip_wake {
+                    log.record(format!(
+                        "wake: work chat retry skipped (awaiting sign-in, source={})",
+                        event.source
+                    ));
+                    continue;
+                }
+                log.record(format!(
+                    "wake: work chat retry triggered (source={})",
+                    event.source
+                ));
+                return RetryOutcome::Woke;
+            }
         }
     }
 }
@@ -1374,16 +1806,133 @@ fn live_after(kind: StatusKind, live: bool) -> bool {
     }
 }
 
+/// No push for this long can be a sleep of the computer.
+const PUSH_PAUSE: chrono::TimeDelta = chrono::TimeDelta::minutes(1);
+/// How long after a sleep the wake or the dead connection can still go unnoticed.
+const SLEEP_NOTICED: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
+
 /// Tracks whether pushes may have been missed since live updates last worked.
 #[derive(Debug, Default)]
 struct LiveGap {
     open: bool,
+    /// A push closed the gap, but the connect after it can still come.
+    connect_expected: bool,
     connected: bool,
+    /// When the last push arrived, or the connect if none did yet. A drop is noticed only later, after a sleep hours later.
+    last_push: Option<DateTime<Utc>>,
+    /// The longest recent time without a push: the last push before it and the first one after.
+    pause: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    /// When the last push before the gap arrived.
+    since: Option<DateTime<Utc>>,
+    /// Counts the times pushes may have been missed, for the reads that run meanwhile.
+    count: Arc<AtomicU64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Missed {
+    since: DateTime<Utc>,
+    /// No loss is known, or the agents heard of it already.
+    quiet: bool,
+    /// The chat list was read for it once, but not which channels have new posts.
+    second_look: bool,
+}
+
+/// The live updates that were missed and that no read of the chat list covers yet. The live loop
+/// notes them before it asks for the read, and the sync loop takes them when a read begins.
+#[derive(Debug, Default)]
+struct MissedUpdates(std::sync::Mutex<Option<Missed>>);
+
+impl MissedUpdates {
+    fn noted(&self) -> std::sync::MutexGuard<'_, Option<Missed>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn note(&self, since: DateTime<Utc>, quiet: bool) {
+        self.add(Missed {
+            since,
+            quiet,
+            second_look: false,
+        });
+    }
+
+    fn add(&self, missed: Missed) {
+        let mut noted = self.noted();
+        *noted = Some(noted.map_or(missed, |known| Missed {
+            since: known.since.min(missed.since),
+            quiet: known.quiet && missed.quiet,
+            second_look: known.second_look && missed.second_look,
+        }));
+    }
+
+    fn take(&self) -> Option<Missed> {
+        self.noted().take()
+    }
+
+    /// Whether more was missed since the last `take`. What that one took is then added to it.
+    fn noted_again(&self, taken: Missed) -> bool {
+        let again = self.noted().is_some();
+        if again {
+            self.add(taken);
+        }
+        again
+    }
 }
 
 impl LiveGap {
-    fn lost(&mut self) {
+    fn new(count: Arc<AtomicU64>) -> Self {
+        Self {
+            count,
+            ..Self::default()
+        }
+    }
+
+    fn pushed(&mut self, at: DateTime<Utc>) {
+        let Some(before) = self.last_push.replace(at) else {
+            return;
+        };
+        let known = self.recent_pause(at).map(|(from, until)| until - from);
+        if at - before > known.unwrap_or(PUSH_PAUSE) {
+            self.pause = Some((before, at));
+        }
+    }
+
+    fn recent_pause(&self, now: DateTime<Utc>) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        self.pause.filter(|(_, until)| now - *until < SLEEP_NOTICED)
+    }
+
+    /// The last push before a sleep that just ended, else the last one. The first pushes after a
+    /// sleep can be handled before the wake or the dead connection is noticed.
+    fn before_sleep(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        let before = self.recent_pause(now).map(|(before, _)| before);
+        before.or(self.last_push).unwrap_or(now)
+    }
+
+    /// Since when pushes were missed, for the read that a connect or a message loss asks for.
+    fn take_since(&mut self) -> DateTime<Utc> {
+        let since = self.since.take();
+        since.unwrap_or_else(|| self.before_sleep(Utc::now()))
+    }
+
+    /// Whether this push shows that a gap is over. It can also be one from before the connect, so
+    /// the connect asks for a read again.
+    fn closed_by_push(&mut self) -> bool {
+        let closed = std::mem::take(&mut self.open);
+        self.connect_expected |= closed;
+        closed
+    }
+
+    fn lost(&mut self, now: DateTime<Utc>) {
         self.open = true;
+        let since = self.before_sleep(now);
+        self.since.get_or_insert(since);
+        self.missed();
+    }
+
+    /// Pushes may have been missed although the connection did not end.
+    fn missed(&self) {
+        self.count.fetch_add(1, Ordering::SeqCst);
     }
 
     /// The resync this status asks for: a full one after a connect that follows a loss, or a
@@ -1393,7 +1942,8 @@ impl LiveGap {
         match kind {
             StatusKind::Connected => {
                 let first = !std::mem::replace(&mut self.connected, true);
-                if std::mem::take(&mut self.open) {
+                let expected = std::mem::take(&mut self.connect_expected);
+                if std::mem::take(&mut self.open) || expected {
                     Some(Resync::Full)
                 } else if first && read_started {
                     Some(Resync::Chats)
@@ -1401,9 +1951,12 @@ impl LiveGap {
                     None
                 }
             }
-            StatusKind::MessageLoss => Some(Resync::Full),
+            StatusKind::MessageLoss => {
+                self.missed();
+                Some(Resync::Full)
+            }
             StatusKind::Disconnected | StatusKind::Error => {
-                self.lost();
+                self.lost(Utc::now());
                 None
             }
         }
@@ -1450,6 +2003,70 @@ fn realtime_retry(failed_starts: u32) -> Duration {
     crate::live_backoff::doubling(REALTIME_RETRY, REALTIME_RETRY_MAX, failed_starts)
 }
 
+/// The realtime loop is gone: no pass starts any more.
+const PRESENCE_PASSES_ENDED: u64 = u64::MAX;
+
+/// The number of a new presence refresh pass, taken when it is spawned: a loop that ends before
+/// the task first runs still ends it. A probe can still ask after the loop ended; its number is
+/// never the current one.
+fn next_presence_pass(pass: &AtomicU64) -> u64 {
+    let next = |current: u64| (current != PRESENCE_PASSES_ENDED).then(|| current + 1);
+    pass.try_update(Ordering::SeqCst, Ordering::SeqCst, next)
+        .map_or(0, |previous| previous + 1)
+}
+
+/// Ends every presence refresh retry of a realtime loop once that loop is gone.
+struct EndPresenceRetries(Arc<AtomicU64>);
+
+impl Drop for EndPresenceRetries {
+    fn drop(&mut self) {
+        self.0.store(PRESENCE_PASSES_ENDED, Ordering::SeqCst);
+    }
+}
+
+/// Subscribes to presence again and reads every watched person once, after the live link or the
+/// computer came back. A failed pass would leave everyone as they were before the gap, a call
+/// that ended still red, until each person changes again: so it runs again, with a growing wait,
+/// until it works, a newer pass or the end of the realtime loop takes over, or the attempts run out.
+async fn refresh_presence_until_done<F, Fut>(
+    log: SessionDiagnostics,
+    mine: u64,
+    pass: Arc<AtomicU64>,
+    after: &'static str,
+    mut refresh: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = teams_core::Result<()>>,
+{
+    let mut failures = 0u32;
+    while pass.load(Ordering::SeqCst) == mine {
+        let Err(error) = refresh().await else {
+            if failures > 0 {
+                log.record(format!(
+                    "presence: refresh after {after} worked after {failures} retries"
+                ));
+            }
+            return;
+        };
+        failures += 1;
+        if failures == 1 {
+            log.record(format!("presence: refresh after {after} failed: {error}"));
+        }
+        if failures >= PRESENCE_REFRESH_ATTEMPTS {
+            log.record(format!(
+                "presence: refresh after {after} gave up after {failures} attempts: {error}"
+            ));
+            return;
+        }
+        let wait = crate::live_backoff::doubling(
+            PRESENCE_REFRESH_RETRY,
+            PRESENCE_REFRESH_RETRY_MAX,
+            failures,
+        );
+        tokio::time::sleep(wait).await;
+    }
+}
+
 async fn presence_resubscribe_loop(engine: Arc<Engine>) {
     let mut interval = tokio::time::interval(PRESENCE_RESUBSCRIBE);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1485,6 +2102,7 @@ pub fn refresh_plan(event: &MessageEvent) -> Option<RefreshPlan> {
             },
             None => RefreshPlan::Newer { conversation_id },
         }),
+        EventKind::ThreadActivity => Some(RefreshPlan::Activity { conversation_id }),
         _ => None,
     }
 }
@@ -1492,6 +2110,11 @@ pub fn refresh_plan(event: &MessageEvent) -> Option<RefreshPlan> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshPlan {
     Newer {
+        conversation_id: String,
+    },
+    /// Someone was added, removed or left, or the chat has a new name: the line about it is among
+    /// the messages, but no message event announces it.
+    Activity {
         conversation_id: String,
     },
     Arrival {
@@ -1507,8 +2130,27 @@ pub enum RefreshPlan {
 /// The chat list read a live event asks for. A new message or a thread change can mark a chat
 /// unread, rename it or add it; the folders only change on the interval or after a reconnect.
 fn event_resync(kind: &EventKind, unknown: bool) -> Option<Resync> {
-    (unknown || matches!(kind, EventKind::NewMessage | EventKind::ThreadUpdate))
-        .then_some(Resync::Chats)
+    let changes_list = matches!(
+        kind,
+        EventKind::NewMessage | EventKind::ThreadUpdate | EventKind::ThreadActivity
+    );
+    (unknown || changes_list).then_some(Resync::Chats)
+}
+
+/// Joining a large meeting sends one activity per person. They share one read.
+const ACTIVITY_WAIT: Duration = Duration::from_millis(500);
+
+/// True for the first activity of a chat until [`ACTIVITY_WAIT`] is over. Two loaded accounts or
+/// orgs can be in the same chat, and each reads it for itself.
+async fn waits_for_more_activity(store: &Arc<Store>, conversation_id: &str) -> bool {
+    static WAITING: Mutex<BTreeSet<(usize, String)>> = Mutex::new(BTreeSet::new());
+    let chat = (Arc::as_ptr(store) as usize, conversation_id.to_owned());
+    if !WAITING.lock().unwrap().insert(chat.clone()) {
+        return false;
+    }
+    tokio::time::sleep(ACTIVITY_WAIT).await;
+    WAITING.lock().unwrap().remove(&chat);
+    true
 }
 
 async fn handle_message_event(
@@ -1523,8 +2165,14 @@ async fn handle_message_event(
         }
         return;
     };
+    if let RefreshPlan::Activity { conversation_id } = &plan
+        && !waits_for_more_activity(engine.store(), conversation_id).await
+    {
+        return;
+    }
     let outcome = match &plan {
         RefreshPlan::Newer { conversation_id }
+        | RefreshPlan::Activity { conversation_id }
         | RefreshPlan::Arrival {
             conversation_id, ..
         } => engine.fetch_newer(conversation_id).await.map(|_| ()),
@@ -1560,7 +2208,7 @@ async fn handle_message_event(
             if !previews.is_empty() {
                 let ready_at = Utc::now();
                 if (ready_at - record.created_at).num_seconds() >= 5 {
-                    crate::diagnostics::record(format!(
+                    events.record(format!(
                         "images: slow arrival, sent to notification {} ms, notification to preview request {} ms",
                         (event.received_at - record.created_at).num_milliseconds(),
                         (ready_at - event.received_at).num_milliseconds(),
@@ -1607,10 +2255,11 @@ async fn calendar_loop(account: Account, session: Session, store: Arc<Store>, ev
         last_fetch = Some(tokio::time::Instant::now());
         let (start, end) = fetch_window(Utc::now(), Local::now().offset().fix());
         let calendar_store = store.clone();
+        let log = events.log().clone();
         let accounts = match tokio::task::spawn_blocking(move || {
             let accounts = store::load_calendar_accounts(&calendar_store);
             if let Err(error) = store::finish_google_token_cleanup(&calendar_store) {
-                crate::diagnostics::record(format!(
+                log.record(format!(
                     "calls: Google credential cleanup deferred: {error}"
                 ));
             }
@@ -1620,19 +2269,19 @@ async fn calendar_loop(account: Account, session: Session, store: Arc<Store>, ev
         {
             Ok(accounts) => accounts,
             Err(error) => {
-                crate::diagnostics::record(format!("calls: calendar accounts not loaded: {error}"));
+                events.record(format!("calls: calendar accounts not loaded: {error}"));
                 continue;
             }
         };
         let mut fetched_accounts = accounts.clone();
         let mut combined = Vec::new();
-        let mut outlook_failed = false;
+        let mut failed_sources = Vec::new();
         if accounts.outlook_selected {
             match calendar.calendar_view(start, end).await {
                 Ok(fetched) => combined.extend(fetched),
                 Err(error) => {
-                    outlook_failed = true;
-                    crate::diagnostics::record(format!(
+                    failed_sources.push(CalendarSource::Outlook);
+                    events.record(format!(
                         "calls: outlook calendar not loaded: {}",
                         shorten(&error.to_string())
                     ));
@@ -1646,6 +2295,7 @@ async fn calendar_loop(account: Account, session: Session, store: Arc<Store>, ev
             start,
             end,
             &mut Vec::new(),
+            events.log(),
         )
         .await
         {
@@ -1653,18 +2303,25 @@ async fn calendar_loop(account: Account, session: Session, store: Arc<Store>, ev
                 // Only refreshed tokens: a calendar toggle made during the fetch stays.
                 let _ = store::merge_google_tokens(&store, &fetched_accounts);
                 combined.extend(google_events);
+                if !account_errors.is_empty() {
+                    failed_sources.push(CalendarSource::Google);
+                }
                 for message in account_errors {
-                    crate::diagnostics::record(format!(
+                    events.record(format!(
                         "calls: google account not loaded: {}",
                         shorten(&message)
                     ));
                 }
             }
-            Err(error) => crate::diagnostics::record(format!(
-                "calls: google calendar not loaded: {}",
-                shorten(&error)
-            )),
+            Err(error) => {
+                failed_sources.push(CalendarSource::Google);
+                events.record(format!(
+                    "calls: google calendar not loaded: {}",
+                    shorten(&error)
+                ));
+            }
         }
+        let outlook_failed = failed_sources.contains(&CalendarSource::Outlook);
         if combined.is_empty() && outlook_failed && !accounts.has_google() {
             continue;
         }
@@ -1681,8 +2338,12 @@ async fn calendar_loop(account: Account, session: Session, store: Arc<Store>, ev
                 calendar_id: accounts.home.calendar_id.as_str(),
             })
         };
-        let merged = chatsvc::merge_calendar_events(combined, home);
-        if events.send(BackendEvent::Calendar(merged)).is_err() {
+        let load = AgendaLoad {
+            events: chatsvc::merge_calendar_events(combined, home),
+            window: start..end,
+            failed_sources,
+        };
+        if events.send(BackendEvent::Calendar(load)).is_err() {
             return;
         }
     }
@@ -1845,6 +2506,75 @@ mod tests {
     }
 
     #[test]
+    fn a_push_handled_before_the_wake_does_not_hide_the_sleep() {
+        let at = |second| DateTime::from_timestamp(second, 0).unwrap();
+        let mut gap = LiveGap::default();
+        assert_eq!(gap.before_sleep(at(5)), at(5));
+        gap.pushed(at(10));
+        assert_eq!(gap.before_sleep(at(7200)), at(10));
+        gap.pushed(at(7200));
+        gap.pushed(at(7201));
+        assert_eq!(gap.before_sleep(at(7202)), at(10));
+        gap.pushed(at(7280));
+        assert_eq!(gap.before_sleep(at(7290)), at(10), "a short pause after it");
+        gap.lost(at(7290));
+        assert_eq!(gap.take_since(), at(10));
+        assert_eq!(gap.before_sleep(at(9000)), at(7280), "a later sleep");
+    }
+
+    #[test]
+    fn missed_updates_keep_their_first_time_until_a_read_takes_them() {
+        let missed = MissedUpdates::default();
+        let at = |second| DateTime::from_timestamp(second, 0).unwrap();
+        let one = |since, quiet| Missed {
+            since,
+            quiet,
+            second_look: false,
+        };
+        let taken = |since, quiet| Some(one(since, quiet));
+        assert_eq!(missed.take(), None);
+        missed.note(at(20), true);
+        missed.note(at(10), true);
+        missed.note(at(30), true);
+        assert_eq!(missed.take(), taken(at(10), true));
+        assert_eq!(missed.take(), None);
+        assert!(!missed.noted_again(one(at(10), false)));
+        assert_eq!(missed.take(), None);
+        // A second drop while the read for the first one runs.
+        missed.note(at(20), true);
+        assert!(missed.noted_again(one(at(10), false)));
+        assert_eq!(missed.take(), taken(at(10), false));
+        // A sleep after a second look was noted gets a second look of its own.
+        let second_look = Missed {
+            second_look: true,
+            ..one(at(10), true)
+        };
+        missed.add(second_look);
+        assert_eq!(missed.take(), Some(second_look));
+        missed.add(second_look);
+        missed.note(at(20), true);
+        assert_eq!(missed.take(), taken(at(10), true));
+
+        // The drop is noticed long after the last push, and again while it lasts.
+        let mut gap = LiveGap::default();
+        gap.pushed(at(40));
+        gap.lost(Utc::now());
+        gap.lost(Utc::now());
+        assert_eq!(gap.take_since(), at(40));
+        // A push from before the connect does not replace it.
+        gap.lost(Utc::now());
+        assert!(gap.closed_by_push());
+        assert!(!gap.closed_by_push());
+        let connected = |gap: &mut LiveGap| gap.resync_after(StatusKind::Connected, true);
+        assert_eq!(connected(&mut gap), Some(Resync::Full));
+        assert_eq!(connected(&mut gap), None);
+        gap = LiveGap::default();
+        // A message loss comes without a drop.
+        gap.pushed(at(50));
+        assert_eq!(gap.take_since(), at(50));
+    }
+
+    #[test]
     fn a_reconnect_or_message_loss_resyncs_and_a_first_connect_after_the_first_read_reads_again() {
         let mut gap = LiveGap::default();
         // A connect during the first read or after it: the snapshot may predate the subscription.
@@ -1872,11 +2602,13 @@ mod tests {
             gap.resync_after(StatusKind::Connected, true),
             Some(Resync::Full)
         );
-        gap.lost();
+        gap.lost(Utc::now());
         assert_eq!(
             gap.resync_after(StatusKind::Connected, true),
             Some(Resync::Full)
         );
+        // Every loss counts, a connect does not: a read that saw the count change is not enough.
+        assert_eq!(gap.count.load(Ordering::SeqCst), 4);
         // A first connect before the first read started needs none: that read follows it.
         let mut early_start = LiveGap::default();
         assert_eq!(early_start.resync_after(StatusKind::Connected, false), None);
@@ -2071,6 +2803,36 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_activity_loads_its_line_and_the_chat_list() {
+        assert_eq!(
+            refresh_plan(&event(EventKind::ThreadActivity, Some("c"), Some("m"))),
+            Some(RefreshPlan::Activity {
+                conversation_id: "c".into()
+            })
+        );
+        assert_eq!(
+            event_resync(&EventKind::ThreadActivity, false),
+            Some(Resync::Chats)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn activities_that_come_together_are_read_once() {
+        let [store, other] = [(); 2].map(|()| Arc::new(Store::open_in_memory().unwrap()));
+        let (first, second, elsewhere) = tokio::join!(
+            waits_for_more_activity(&store, "together"),
+            waits_for_more_activity(&store, "together"),
+            waits_for_more_activity(&other, "together")
+        );
+        assert!(first && !second);
+        assert!(elsewhere, "another account in the same chat");
+        assert!(
+            waits_for_more_activity(&store, "together").await,
+            "a later one"
+        );
+    }
+
+    #[test]
     fn update_refreshes_one_message() {
         assert_eq!(
             refresh_plan(&event(EventKind::MessageUpdate, Some("c"), Some("m"))),
@@ -2227,7 +2989,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_refusal_without_an_account_does_not_start_personal_sync() {
-        let (events, mut receiver) = mpsc::unbounded_channel();
+        let (events, mut receiver) = EventSender::test_channel();
         let refusal = RefusalOnce {
             account: Account::default(),
             transport: Arc::new(AccountTransport(None)),
@@ -2295,7 +3057,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_late_account_name_still_starts_the_personal_handoff() {
-        let (events, mut receiver) = mpsc::unbounded_channel();
+        let (events, mut receiver) = EventSender::test_channel();
         let refusal = RefusalOnce {
             account: Account::default(),
             transport: Arc::new(LateAccountTransport {
@@ -2310,5 +3072,304 @@ mod tests {
             }
             _ => panic!("expected a named personal switch"),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_account_that_is_ready_after_the_first_look_is_followed_once() {
+        let (events, mut receiver) = EventSender::test_channel();
+        let refusal = RefusalOnce {
+            account: Account::default(),
+            transport: Arc::new(LateAccountTransport {
+                remaining_empty: std::sync::atomic::AtomicUsize::new(20),
+            }),
+            handled: Arc::default(),
+        };
+        // Two loops can be refused at the same time.
+        tokio::join!(
+            follow_late_account(&refusal, &events),
+            follow_late_account(&refusal, &events)
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(BackendEvent::SwitchToPersonal { account: Some(account) }) if account == "ada@example.test"
+        ));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn connected_wake_action_avoids_double_sync_on_reconnect_and_refreshes_on_alive() {
+        assert_eq!(
+            connected_wake_action(&Confirmed::Alive),
+            WakeAction {
+                resend_activity: false,
+                refresh_presence: true,
+                resync: true,
+            }
+        );
+        assert_eq!(
+            connected_wake_action(&Confirmed::Unsupported),
+            WakeAction {
+                resend_activity: false,
+                refresh_presence: true,
+                resync: true,
+            }
+        );
+        assert_eq!(
+            connected_wake_action(&Confirmed::Reconnected),
+            WakeAction {
+                resend_activity: false,
+                refresh_presence: false,
+                resync: false,
+            }
+        );
+        assert_eq!(
+            connected_wake_action(&Confirmed::Unconfirmed),
+            WakeAction {
+                resend_activity: false,
+                refresh_presence: false,
+                resync: true,
+            }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wake_resets_work_chat_backoff_unless_awaiting_sign_in() {
+        let live_retry = Notify::new();
+        let network_back = Notify::new();
+        let (wake_tx, mut wake_rx) = tokio::sync::broadcast::channel(4);
+
+        // Allowed wake ends a long backoff immediately and asks to reset failures.
+        let started = Instant::now();
+        wake_tx
+            .send(crate::wake::WakeEvent {
+                source: crate::wake::WakeSource::Clock,
+                gap: Some(Duration::from_secs(120)),
+            })
+            .unwrap();
+        assert_eq!(
+            wait_for_realtime_retry(
+                &Default::default(),
+                Duration::from_secs(300),
+                false,
+                &live_retry,
+                &network_back,
+                &mut wake_rx,
+            )
+            .await,
+            RetryOutcome::Woke
+        );
+        assert_eq!(started.elapsed(), Duration::ZERO);
+
+        // Refused / sign-in-required session ignores wake and waits out the full backoff.
+        let started = Instant::now();
+        wake_tx
+            .send(crate::wake::WakeEvent {
+                source: crate::wake::WakeSource::Logind,
+                gap: None,
+            })
+            .unwrap();
+        assert_eq!(
+            wait_for_realtime_retry(
+                &Default::default(),
+                Duration::from_secs(15),
+                true,
+                &live_retry,
+                &network_back,
+                &mut wake_rx,
+            )
+            .await,
+            RetryOutcome::Elapsed
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(15));
+
+        // External Retry button / network_back resets backoff without returning Woke.
+        live_retry.notify_one();
+        assert_eq!(
+            wait_for_realtime_retry(
+                &Default::default(),
+                Duration::from_secs(60),
+                true,
+                &live_retry,
+                &network_back,
+                &mut wake_rx,
+            )
+            .await,
+            RetryOutcome::Signaled
+        );
+        network_back.notify_one();
+        assert_eq!(
+            wait_for_realtime_retry(
+                &Default::default(),
+                Duration::from_secs(60),
+                true,
+                &live_retry,
+                &network_back,
+                &mut wake_rx,
+            )
+            .await,
+            RetryOutcome::Signaled
+        );
+        // Dropped wake sender disables the wake arm without spinning.
+        drop(wake_tx);
+        let (_, mut closed_rx) = tokio::sync::broadcast::channel::<crate::wake::WakeEvent>(1);
+        let started = Instant::now();
+        assert_eq!(
+            wait_for_realtime_retry(
+                &Default::default(),
+                Duration::from_secs(5),
+                false,
+                &live_retry,
+                &network_back,
+                &mut closed_rx,
+            )
+            .await,
+            RetryOutcome::Elapsed
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+    }
+
+    fn refused() -> teams_core::Result<()> {
+        Err(teams_core::Error::Io(std::io::Error::other(
+            "Access is denied for this document",
+        )))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_presence_refresh_runs_again_until_it_works() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = calls.clone();
+        let started = Instant::now();
+        refresh_presence_until_done(
+            Default::default(),
+            1,
+            Arc::new(AtomicU64::new(1)),
+            "reconnect",
+            move || {
+                let call = counted.fetch_add(1, Ordering::SeqCst);
+                async move { if call < 2 { refused() } else { Ok(()) } }
+            },
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(started.elapsed(), PRESENCE_REFRESH_RETRY * 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_presence_refresh_ends_the_older_retry() {
+        let pass = Arc::new(AtomicU64::new(0));
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = calls.clone();
+        let older = tokio::spawn(refresh_presence_until_done(
+            Default::default(),
+            next_presence_pass(&pass),
+            pass.clone(),
+            "reconnect",
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { refused() }
+            },
+        ));
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(pass.load(Ordering::SeqCst), 1);
+        refresh_presence_until_done(
+            Default::default(),
+            next_presence_pass(&pass),
+            pass,
+            "wake",
+            || async { Ok(()) },
+        )
+        .await;
+        older.await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_the_realtime_loop_ends_its_retries() {
+        let pass = Arc::new(AtomicU64::new(0));
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = calls.clone();
+        let guard = EndPresenceRetries(pass.clone());
+        let retry = tokio::spawn(refresh_presence_until_done(
+            Default::default(),
+            next_presence_pass(&pass),
+            pass,
+            "reconnect",
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { refused() }
+            },
+        ));
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        drop(guard);
+        retry.await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_loop_that_ends_before_its_retry_first_runs_still_ends_it() {
+        let pass = Arc::new(AtomicU64::new(0));
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = calls.clone();
+        let guard = EndPresenceRetries(pass.clone());
+        let retry = refresh_presence_until_done(
+            Default::default(),
+            next_presence_pass(&pass),
+            pass,
+            "reconnect",
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { refused() }
+            },
+        );
+        drop(guard);
+        retry.await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn no_presence_refresh_starts_after_its_loop_ended() {
+        let pass = Arc::new(AtomicU64::new(3));
+        drop(EndPresenceRetries(pass.clone()));
+        let late = next_presence_pass(&pass);
+        assert_ne!(late, pass.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_error_that_lasts_stops_the_retries() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = calls.clone();
+        refresh_presence_until_done(
+            Default::default(),
+            1,
+            Arc::new(AtomicU64::new(1)),
+            "reconnect",
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { refused() }
+            },
+        )
+        .await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            u64::from(PRESENCE_REFRESH_ATTEMPTS)
+        );
+    }
+
+    #[test]
+    fn presence_refresh_retries_stay_within_a_few_minutes() {
+        let wait = |failures| {
+            crate::live_backoff::doubling(
+                PRESENCE_REFRESH_RETRY,
+                PRESENCE_REFRESH_RETRY_MAX,
+                failures,
+            )
+        };
+        assert_eq!(wait(1), Duration::from_secs(10));
+        assert_eq!(wait(4), Duration::from_secs(80));
+        assert_eq!(wait(9), PRESENCE_REFRESH_RETRY_MAX);
     }
 }

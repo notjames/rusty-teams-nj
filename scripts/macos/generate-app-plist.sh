@@ -18,11 +18,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Rusty Teams</string>
+    <string>Rusty Teams NJ</string>
     <key>CFBundleDisplayName</key>
-    <string>Rusty Teams</string>
+    <string>Rusty Teams NJ</string>
     <key>CFBundleIdentifier</key>
-    <string>app.rusty-teams.teams</string>
+    <string>app.rusty-teams-nj.teams</string>
     <key>CFBundleExecutable</key>
     <string>$binary</string>
     <key>CFBundleIconFile</key>
@@ -37,6 +37,18 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <string>$minimumSystemVersion</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>app.rusty-teams-nj.teams.msteams</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>msteams</string>
+                <string>web+msteams</string>
+            </array>
+        </dict>
+    </array>
     <key>NSMicrophoneUsageDescription</key>
     <string>Rusty Teams uses your microphone for calls.</string>
     <key>NSCameraUsageDescription</key>

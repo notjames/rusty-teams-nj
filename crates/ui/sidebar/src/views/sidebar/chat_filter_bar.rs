@@ -1,16 +1,21 @@
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{NEW_CHAT_BUTTON_SIZE, SidebarEvent, SidebarTab, SidebarView};
+use super::{SidebarEvent, SidebarTab, SidebarView, filter_button};
+use crate::active_locale::localized_input;
+use crate::app_state::Selection;
 use crate::chat_filter::{
     ChatFilterPill, filter_clear_all, filter_clear_text, filter_close_box, filter_no_matches,
-    filter_placeholder, filter_show_box,
+    filter_placeholder, filter_show_box, mentioned_conversations,
 };
-use crate::i18n::tr_args;
-use crate::theme;
+use crate::i18n::{platform_keys, tr_args};
+use crate::theme::{self, ElevatedSurface as _};
+use crate::views::shortcuts::with_current_keys;
 use crate::views::widgets::icon;
 
 pub const FILTER_TAG: &str = "shell/islands/sidebar/chat-filter";
@@ -40,15 +45,18 @@ impl SidebarView {
             self.open_tab(SidebarTab::Chats, cx);
         }
         if self.chat_filter.toggle(pill) {
-            super::save_chat_filter_pills(&self.state.read(cx).store, &self.chat_filter.pills);
+            super::inbox::save_chat_filter_pills(
+                &self.state.read(cx).store,
+                &self.chat_filter.pills,
+            );
             cx.notify();
         }
     }
 
     pub fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_filter.clear();
-        self.chat_filter.pills = super::DEFAULT_SCOPE_PILLS.to_vec();
-        super::save_chat_filter_pills(&self.state.read(cx).store, &self.chat_filter.pills);
+        self.chat_filter.pills = super::inbox::DEFAULT_SCOPE_PILLS.to_vec();
+        super::inbox::save_chat_filter_pills(&self.state.read(cx).store, &self.chat_filter.pills);
         if let Some(input) = &self.filter_input {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -69,7 +77,7 @@ impl SidebarView {
         if let Some(input) = &self.filter_input {
             return input.clone();
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(filter_placeholder()));
+        let input = localized_input(filter_placeholder, window, cx);
         let subscription = cx.subscribe_in(&input, window, |this, input, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.chat_filter.text = input.read(cx).value().to_string();
@@ -89,39 +97,18 @@ impl SidebarView {
         } else {
             filter_show_box()
         };
-        div()
-            .id("chat-filter-toggle")
-            .size(px(NEW_CHAT_BUTTON_SIZE))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.))
-            .cursor_pointer()
-            .when(active, |button| button.bg(theme::popup_hover()))
-            .hover(|button| button.bg(theme::popup_hover()))
-            .tooltip(move |window, cx| {
-                let mut args = std::collections::HashMap::new();
-                args.insert("label".to_owned(), label.clone());
-                Tooltip::new(tr_args("sidebar.filter.show_shortcut", &args)).build(window, cx)
-            })
-            .child(icon(
-                IconName::Funnel,
-                16.,
-                if active {
-                    theme::accent_text()
-                } else {
-                    theme::text_soft()
-                },
-            ))
+        let mut args = std::collections::HashMap::new();
+        args.insert("label".to_owned(), label.clone());
+        let hint = with_current_keys(
+            platform_keys(&tr_args("sidebar.filter.show_shortcut", &args)),
+            "Open filter",
+        );
+        filter_button("chat-filter-toggle", IconName::Funnel, active, label)
+            .tooltip(hint)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_filter_box(window, cx)))
     }
 
-    pub(super) fn ensure_filter_input(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn ensure_filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.filter_input.is_none() {
             let _ = self.filter_input(window, cx);
         }
@@ -170,6 +157,8 @@ impl SidebarView {
                 row.child(
                     div()
                         .id("chat-filter-clear-text")
+                        .role(Role::Button)
+                        .aria_label(filter_clear_text())
                         .size(px(PILL_HEIGHT))
                         .flex_none()
                         .flex()
@@ -231,13 +220,18 @@ impl SidebarView {
             .id(ElementId::Name(
                 format!("chat-filter-{}", pill.label()).into(),
             ))
+            .role(Role::Button)
+            .aria_label(pill.label())
+            .aria_toggled(Toggled::from(selected))
+            .aria_disabled(disabled)
             .h(px(PILL_HEIGHT))
             .px(px(12.))
             .flex()
             .flex_none()
             .items_center()
             .rounded_full()
-            .text_size(px(12.))
+            .contrast_outline()
+            .text_size(theme::text_small())
             .when(selected, |chip| {
                 chip.bg(theme::accent()).text_color(theme::on_accent())
             })
@@ -271,24 +265,41 @@ impl SidebarView {
             .items_center()
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_center()
+                    .text_size(theme::text_label())
                     .text_color(theme::text_muted())
                     .child(filter_no_matches()),
             )
             .child(
                 div()
                     .id("chat-filter-clear-all")
+                    .role(Role::Button)
+                    .aria_label(filter_clear_all())
                     .px(px(8.))
                     .h(px(PILL_HEIGHT))
                     .flex()
                     .items_center()
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .text_size(px(12.))
+                    .text_size(theme::text_small())
                     .text_color(theme::accent_text())
                     .hover(|button| button.bg(theme::surface_raised()))
                     .child(filter_clear_all())
                     .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx))),
             )
+    }
+    pub(super) fn mentioned_chats(&self, cx: &App) -> HashSet<String> {
+        if !self.chat_filter.has(ChatFilterPill::Mentions) {
+            return HashSet::new();
+        }
+        let activity = self.activity_panel.read(cx).activity();
+        mentioned_conversations(activity.read(cx).feed().unread_entries())
+    }
+
+    pub(super) fn selected_chat_id(&self, cx: &App) -> Option<String> {
+        match &self.state.read(cx).selection {
+            Some(Selection::Chat(chat_id)) => Some(chat_id.clone()),
+            _ => None,
+        }
     }
 }

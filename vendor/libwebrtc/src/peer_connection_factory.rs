@@ -15,8 +15,8 @@
 use std::fmt::Debug;
 
 use crate::{
-    imp::peer_connection_factory as imp_pcf, peer_connection::PeerConnection,
-    rtp_parameters::RtpCapabilities, MediaType, RtcError,
+    MediaType, RtcError, imp::peer_connection_factory as imp_pcf, peer_connection::PeerConnection,
+    rtp_parameters::RtpCapabilities,
 };
 
 #[derive(Debug, Clone)]
@@ -59,6 +59,9 @@ pub struct RtcConfiguration {
     /// `enable_sctp_snap` RTCConfiguration field, so it must be set the same at
     /// PeerConnection creation and every set_configuration.
     pub enable_sctp_snap: bool,
+    /// Also connect without binding to a network interface
+    /// (`PORTALLOCATOR_ENABLE_ANY_ADDRESS_PORTS`). Only read at creation.
+    pub unbound_ports: bool,
 }
 
 impl Default for RtcConfiguration {
@@ -68,6 +71,7 @@ impl Default for RtcConfiguration {
             continual_gathering_policy: ContinualGatheringPolicy::GatherContinually,
             ice_transport_type: IceTransportsType::All,
             enable_sctp_snap: false,
+            unbound_ports: false,
         }
     }
 }
@@ -87,7 +91,9 @@ impl PeerConnectionFactory {
     /// Creates a native peer connection factory that renders received video as soon as possible.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_zero_playout_delay() -> Self {
-        Self { handle: imp_pcf::PeerConnectionFactory::with_zero_playout_delay() }
+        Self {
+            handle: imp_pcf::PeerConnectionFactory::with_zero_playout_delay(),
+        }
     }
 
     /// Creates a native peer connection factory with the given runtime options.
@@ -201,6 +207,7 @@ pub mod native {
         // When disabled (default), playout uses synthetic mode - remote audio is
         // delivered via FFI callbacks. When enabled, plays through platform speakers.
         fn set_adm_playout_enabled(&self, enabled: bool);
+        fn set_adm_playout_gain(&self, gain: f32);
         fn adm_playout_enabled(&self) -> bool;
 
         // Platform ADM lifecycle management
@@ -210,6 +217,7 @@ pub mod native {
         // when the last reference is released.
         fn acquire_platform_adm(&self) -> bool;
         fn release_platform_adm(&self);
+        fn reinitialize_platform_adm(&self) -> bool;
         fn platform_adm_ref_count(&self) -> i32;
         fn is_platform_adm_active(&self) -> bool;
     }
@@ -348,6 +356,10 @@ pub mod native {
             self.handle.set_adm_playout_enabled(enabled)
         }
 
+        fn set_adm_playout_gain(&self, gain: f32) {
+            self.handle.set_adm_playout_gain(gain)
+        }
+
         fn adm_playout_enabled(&self) -> bool {
             self.handle.adm_playout_enabled()
         }
@@ -358,6 +370,10 @@ pub mod native {
 
         fn release_platform_adm(&self) {
             self.handle.release_platform_adm()
+        }
+
+        fn reinitialize_platform_adm(&self) -> bool {
+            self.handle.reinitialize_platform_adm()
         }
 
         fn platform_adm_ref_count(&self) -> i32 {

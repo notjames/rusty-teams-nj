@@ -1,28 +1,28 @@
 //! OS keyring storage for CalDAV app passwords (ADR 0019).
 
-const SERVICE: &str = "rusty-teams.caldav";
+const SERVICE: &str = "rusty-teams-nj.caldav";
 
 pub fn store_password(account_id: &str, password: &str) -> Result<(), String> {
     // Sync callers (sign-out, disconnect) never wait; the async wrappers below hold the turn.
     let _turn = store::try_keyring_lock();
-    let entry = keyring::Entry::new(SERVICE, account_id).map_err(|e| e.to_string())?;
+    let entry = store::keyring_entry(SERVICE, account_id).map_err(|e| e.to_string())?;
     entry.set_password(password).map_err(|e| e.to_string())
 }
 
 pub fn load_password(account_id: &str) -> Result<String, String> {
     // Sync callers (sign-out, disconnect) never wait; the async wrappers below hold the turn.
     let _turn = store::try_keyring_lock();
-    let entry = keyring::Entry::new(SERVICE, account_id).map_err(|e| e.to_string())?;
+    let entry = store::keyring_entry(SERVICE, account_id).map_err(|e| e.to_string())?;
     entry.get_password().map_err(|e| e.to_string())
 }
 
 pub fn delete_password(account_id: &str) -> Result<(), String> {
     // Sync callers (sign-out, disconnect) never wait; the async wrappers below hold the turn.
     let _turn = store::try_keyring_lock();
-    let entry = keyring::Entry::new(SERVICE, account_id).map_err(|e| e.to_string())?;
+    let entry = store::keyring_entry(SERVICE, account_id).map_err(|e| e.to_string())?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
-        Err(keyring::Error::NoEntry) => Ok(()),
+        Err(store::KeyringError::NoEntry) => Ok(()),
         Err(error) => Err(error.to_string()),
     }
 }

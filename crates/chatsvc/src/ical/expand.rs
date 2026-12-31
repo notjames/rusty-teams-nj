@@ -43,9 +43,10 @@ pub fn expand_events(
     for event in events {
         if event.recurrence_id.is_some() {
             overrides.push(event);
-        } else if event.rrule.is_some() || !event.rdates.is_empty() {
-            masters.push(event);
-        } else if event.start < window_end && event.end > window_start {
+        } else if event.rrule.is_some()
+            || !event.rdates.is_empty()
+            || (event.start < window_end && event.end > window_start)
+        {
             masters.push(event);
         }
     }
@@ -95,10 +96,19 @@ fn occurrence_starts(
     let mut starts = if let Some(rrule) = &master.rrule {
         let slots = match master.start_zone {
             Some(zone) => zoned_rule_starts(master, zone, rrule, window_start, window_end, budget),
-            None => utc_rule_starts(master.start, rrule, window_start, window_end, budget)
+            None => {
+                let normalized = master.all_day.then(|| normalize_all_day_until(rrule));
+                utc_rule_starts(
+                    master.start,
+                    normalized.as_deref().unwrap_or(rrule),
+                    window_start,
+                    window_end,
+                    budget,
+                )
                 .into_iter()
                 .map(OccurrenceSlot::absolute)
-                .collect(),
+                .collect()
+            }
         };
         let mut starts: Vec<_> = slots
             .into_iter()
@@ -130,6 +140,28 @@ fn occurrence_starts(
     starts.sort_unstable();
     starts.dedup();
     starts
+}
+
+// All-day DATE values are stored as UTC midnights. rrule reads a date-only UNTIL in the
+// host zone and rejects it beside that UTC DTSTART, so make the inclusive date explicit in UTC.
+fn normalize_all_day_until(rrule: &str) -> String {
+    rrule
+        .split(';')
+        .map(|part| {
+            let Some((key, value)) = part.split_once('=') else {
+                return part.to_owned();
+            };
+            if key.eq_ignore_ascii_case("UNTIL")
+                && value.len() == 8
+                && value.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                format!("{key}={value}T000000Z")
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// Starts of a series without a zone, expanded in UTC.
@@ -420,6 +452,7 @@ mod tests {
             all_day: false,
             cancelled: false,
             transparent: false,
+            private: false,
             description: None,
             location: None,
             join_url: None,
@@ -700,6 +733,34 @@ mod tests {
         assert!(budget.is_spent());
         let weekly = vec![master_weekly()];
         assert!(super::expand_events(weekly, window_start, window_end, &mut budget).is_empty());
+    }
+
+    #[test]
+    fn an_all_day_date_until_keeps_the_last_day() {
+        let ics = concat!(
+            "BEGIN:VEVENT\nUID:all-day-until\n",
+            "DTSTART;VALUE=DATE:20260101\n",
+            "DTEND;VALUE=DATE:20260102\n",
+            "RRULE:FREQ=DAILY;UNTIL=20260103\n",
+            "END:VEVENT\n",
+        );
+        let starts: Vec<_> = expand_events(
+            parse_calendar(ics),
+            utc(2026, 1, 1, 0, 0),
+            utc(2026, 1, 5, 0, 0),
+        )
+        .iter()
+        .map(|event| event.start)
+        .collect();
+
+        assert_eq!(
+            starts,
+            vec![
+                utc(2026, 1, 1, 0, 0),
+                utc(2026, 1, 2, 0, 0),
+                utc(2026, 1, 3, 0, 0),
+            ]
+        );
     }
 
     #[test]

@@ -14,10 +14,32 @@ use crate::notify::badge::Badge;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use crate::notify::second_ringer::SecondRinger;
 
+#[cfg(target_os = "linux")]
+pub fn native_handle(window: &Window) -> Option<NativeHandle> {
+    super::x11_input::native_handle(window)
+}
+
+#[cfg(target_os = "macos")]
+pub fn native_handle(window: &Window) -> Option<NativeHandle> {
+    super::macos_overlay::native_handle(window)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn native_handle(_window: &Window) -> Option<NativeHandle> {
     None
 }
 
+#[cfg(target_os = "linux")]
+pub fn prepare_toast_window(handle: NativeHandle) {
+    super::x11_input::prepare_overlay_window(handle);
+}
+
+#[cfg(target_os = "macos")]
+pub fn prepare_toast_window(handle: NativeHandle) {
+    super::macos_overlay::prepare_overlay_window(handle);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn prepare_toast_window(_handle: NativeHandle) {}
 
 pub fn set_activatable(_handle: NativeHandle, _activatable: bool) {}
@@ -32,12 +54,40 @@ pub fn work_area_at(_x: i32, _y: i32) -> Option<WorkArea> {
 
 pub fn place(_handle: NativeHandle, _x: i32, _y: i32, _width: i32, _height: i32) {}
 
+#[cfg(target_os = "linux")]
+pub fn place_rect(handle: NativeHandle, x: i32, y: i32, width: i32, height: i32) {
+    super::x11_input::place_rect(handle, x, y, width, height);
+}
+
+#[cfg(target_os = "macos")]
+pub fn place_rect(handle: NativeHandle, x: i32, y: i32, width: i32, height: i32) {
+    super::macos_overlay::place_rect(handle, x, y, width, height);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn place_rect(_handle: NativeHandle, _x: i32, _y: i32, _width: i32, _height: i32) {}
 
 pub fn stack_group_above(_shared: NativeHandle, _group: &[NativeHandle]) {}
 
+#[cfg(target_os = "linux")]
+pub fn show_window_inactive(handle: NativeHandle) {
+    super::x11_input::show_window(handle);
+}
+
+#[cfg(target_os = "macos")]
+pub fn show_window_inactive(handle: NativeHandle) {
+    super::macos_overlay::show_window_inactive(handle);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn show_window_inactive(_handle: NativeHandle) {}
 
+#[cfg(target_os = "macos")]
+pub fn exclude_from_capture(handle: NativeHandle) {
+    super::macos_overlay::exclude_from_capture(handle);
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn exclude_from_capture(_handle: NativeHandle) {}
 
 #[cfg(target_os = "linux")]
@@ -55,7 +105,12 @@ pub fn window_transparency_available(_window: &Window) -> bool {
     true
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub fn make_window_click_through(window: &Window) {
+    super::macos_overlay::make_window_click_through(window);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn make_window_click_through(_window: &Window) {}
 
 #[cfg(target_os = "linux")]
@@ -75,10 +130,27 @@ pub fn window_minimized(_handle: NativeHandle) -> bool {
     false
 }
 
+#[cfg(target_os = "linux")]
+pub fn window_rect(handle: NativeHandle) -> Option<ScreenRect> {
+    super::x11_input::window_rect(handle)
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn window_rect(_handle: NativeHandle) -> Option<ScreenRect> {
     None
 }
 
+#[cfg(target_os = "linux")]
+pub fn share_geometry(kind: ShareKind, id: u64) -> Option<ShareGeometry> {
+    super::x11_input::share_geometry(kind, id)
+}
+
+#[cfg(target_os = "macos")]
+pub fn share_geometry(kind: ShareKind, id: u64) -> Option<ShareGeometry> {
+    super::macos_overlay::share_geometry(kind, id)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn share_geometry(_kind: ShareKind, _id: u64) -> Option<ShareGeometry> {
     None
 }
@@ -96,6 +168,17 @@ pub fn system_quiet() -> bool {
 
 pub fn restore_and_raise(_handle: NativeHandle) {}
 
+#[cfg(target_os = "linux")]
+pub fn hide_window(handle: NativeHandle) {
+    super::x11_input::hide_window(handle);
+}
+
+#[cfg(target_os = "macos")]
+pub fn hide_window(handle: NativeHandle) {
+    super::macos_overlay::hide_window(handle);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn hide_window(_handle: NativeHandle) {}
 
 pub fn flash(_handle: NativeHandle) {}
@@ -104,6 +187,8 @@ pub fn stop_flash(_handle: NativeHandle) {}
 
 pub fn set_badge(_handle: NativeHandle, _badge: Option<&Badge>) {}
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use super::linux_sound::open_speaker;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use super::linux_sound::{play_mp3, play_mp3_until, play_second_ring, set_sound_output};
 
@@ -141,13 +226,15 @@ impl Tray {
         None
     }
 
-    pub fn set_app_icon(&mut self, _icon_png: &[u8], _mention: bool) {}
+    pub fn set_app_icon(&mut self, _icon_png: &[u8]) {}
 
     pub fn poll(&self) -> Vec<TrayCommand> {
         Vec::new()
     }
 
     pub fn sync(&self, _presence: super::TrayPresence) {}
+
+    pub fn sync_meetings(&self, _meetings: &[super::MeetingShortcut]) {}
 
     pub fn relocalize(&self) {}
 }

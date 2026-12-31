@@ -4,15 +4,17 @@ use std::path::Path;
 pub const AUTOSTART_FLAG: &str = "--autostart";
 const BACKGROUND_META_KEY: &str = "startup.open_in_background";
 #[cfg(any(all(not(windows), not(target_os = "macos")), test))]
-const ENTRY_ID: &str = "rusty-teams";
+const ENTRY_ID: &str = "rusty-teams-nj";
 /// The bundle id. System Settings > Login Items lists the agent under the app.
 #[cfg(any(target_os = "macos", test))]
-const BUNDLE_ID: &str = "app.rusty-teams.teams";
+const BUNDLE_ID: &str = "app.rusty-teams-nj.teams";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StartupSettings {
     pub auto_start: bool,
     pub open_in_background: bool,
+    /// Offered to Windows as an app for Teams links.
+    pub teams_links: bool,
 }
 
 impl StartupSettings {
@@ -21,6 +23,7 @@ impl StartupSettings {
             auto_start: read_system && is_enabled(&crate::app_name()),
             open_in_background: store.meta(BACKGROUND_META_KEY).ok().flatten().as_deref()
                 == Some("1"),
+            teams_links: read_system && crate::link_handler::is_offered(),
         }
     }
 
@@ -142,6 +145,26 @@ fn entry_file_name(account: Option<&str>) -> String {
 #[cfg(all(not(windows), not(target_os = "macos")))]
 fn entry(name: &str) -> io::Result<String> {
     login_entry(name, std::env::current_exe()?)
+}
+
+/// Removes the autostart entries of every account that start `executable`.
+#[cfg(target_os = "linux")]
+pub fn remove_entries_of(executable: &Path) -> io::Result<()> {
+    let folder = entry_path().and_then(|path| path.parent().map(Path::to_owned));
+    folder.map_or(Ok(()), |folder| remove_entries_in(&folder, executable))
+}
+
+#[cfg(target_os = "linux")]
+fn remove_entries_in(folder: &Path, executable: &Path) -> io::Result<()> {
+    let executable = executable.to_string_lossy();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name.to_string_lossy().starts_with(ENTRY_ID);
+        if ours && std::fs::read_to_string(entry.path())?.contains(&*executable) {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// macOS reads no XDG autostart folder: a login item is a LaunchAgent that runs at login.
@@ -305,8 +328,8 @@ fn stable_executable(executable: std::path::PathBuf) -> std::path::PathBuf {
 
 // APPDIR and APPIMAGE can be inherited by a different process. Only use the image
 // when this is the bundled binary that our AppRun starts.
-#[cfg(target_os = "linux")]
-fn appimage_executable(
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn appimage_executable(
     executable: &Path,
     app_dir: Option<&Path>,
     image: Option<&Path>,
@@ -390,6 +413,25 @@ mod tests {
         stable_executable,
     };
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn removing_the_app_takes_only_the_entries_that_start_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let write = |name: &str, program: &str| {
+            let entry = desktop_entry("Rusty Teams", Path::new(program));
+            std::fs::write(folder.path().join(name), entry).unwrap();
+        };
+        let installed = "/home/ada/.local/share/rusty-teams/teams";
+        write("rusty-teams-nj.desktop", installed);
+        write("rusty-teams-nj-work.desktop", installed);
+        write("rusty-teams-build.desktop", "/home/ada/src/teams");
+        write("other.desktop", installed);
+        super::remove_entries_in(folder.path(), Path::new(installed)).unwrap();
+        let left = |name: &str| folder.path().join(name).exists();
+        assert!(!left("rusty-teams-nj.desktop") && !left("rusty-teams-nj-work.desktop"));
+        assert!(left("rusty-teams-build.desktop") && left("other.desktop"));
+    }
+
     #[test]
     fn background_choice_survives_a_restart_and_only_applies_to_autostart() {
         let store = store::Store::open_in_memory().unwrap();
@@ -398,6 +440,7 @@ mod tests {
         let settings = StartupSettings {
             auto_start: true,
             open_in_background: true,
+            teams_links: false,
         };
         settings.save_background(&store);
         assert!(StartupSettings::load(&store, false).open_in_background);
@@ -432,8 +475,8 @@ mod tests {
             command_with(Path::new("/opt/teams"), &account),
             format!("\"/opt/teams\" --account work {AUTOSTART_FLAG}")
         );
-        assert_eq!(entry_file_name(None), "rusty-teams.desktop");
-        assert_eq!(entry_file_name(Some("work")), "rusty-teams-work.desktop");
+        assert_eq!(entry_file_name(None), "rusty-teams-nj.desktop");
+        assert_eq!(entry_file_name(Some("work")), "rusty-teams-nj-work.desktop");
     }
 
     #[test]
@@ -514,17 +557,17 @@ mod tests {
 
     #[test]
     fn a_mac_login_item_is_a_launch_agent_that_runs_the_app_at_login() {
-        assert_eq!(launch_agent_label(None), "app.rusty-teams.teams");
+        assert_eq!(launch_agent_label(None), "app.rusty-teams-nj.teams");
         assert_eq!(
             launch_agent_label(Some("work")),
-            "app.rusty-teams.teams-work"
+            "app.rusty-teams-nj.teams-work"
         );
         let agent = launch_agent(
-            "app.rusty-teams.teams-work",
+            "app.rusty-teams-nj.teams-work",
             Path::new("/Applications/R&D/Rusty Teams.app/Contents/MacOS/teams"),
             &["--account".to_owned(), "work".to_owned()],
         );
-        assert!(agent.contains("<string>app.rusty-teams.teams-work</string>"));
+        assert!(agent.contains("<string>app.rusty-teams-nj.teams-work</string>"));
         let arguments = [
             "/Applications/R&amp;D/Rusty Teams.app/Contents/MacOS/teams",
             "--account",
@@ -536,7 +579,7 @@ mod tests {
         assert!(agent.contains(&format!("    <array>\n{arguments}    </array>\n")));
         assert!(agent.contains("<key>RunAtLoad</key>\n    <true/>"));
         assert!(agent.contains("<key>AbandonProcessGroup</key>\n    <true/>"));
-        assert!(agent.contains("<string>app.rusty-teams.teams</string>\n</dict>"));
+        assert!(agent.contains("<string>app.rusty-teams-nj.teams</string>\n</dict>"));
     }
 
     #[test]

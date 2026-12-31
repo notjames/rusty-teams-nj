@@ -11,10 +11,10 @@ pub const CONTEXT_FILE: &str = "account-context.json";
 /// One-shot flag written by «switch account». Without it the Work browser profile from the
 /// previous sign-in is detected on the next cold start and the email prompt never appears.
 const SKIP_PROFILE_DETECTION_FILE: &str = "switch-account-skip-profile-detection";
-const WORK_CHROME_PROFILE: &str = "rusty-teams-chrome";
-const WORK_FIREFOX_PROFILE: &str = "rusty-teams-firefox";
-const PERSONAL_CHROME_PROFILE: &str = "rusty-teams-chrome-personal";
-const PERSONAL_FIREFOX_PROFILE: &str = "rusty-teams-firefox-personal";
+const WORK_CHROME_PROFILE: &str = "rusty-teams-nj-chrome";
+const WORK_FIREFOX_PROFILE: &str = "rusty-teams-nj-firefox";
+const PERSONAL_CHROME_PROFILE: &str = "rusty-teams-nj-chrome-personal";
+const PERSONAL_FIREFOX_PROFILE: &str = "rusty-teams-nj-firefox-personal";
 /// Windows has no managed Chromium profile: a WebView2 user data folder marks a Work install
 /// from before the email-prompt cold start. Must match `WEBVIEW_FOLDER` in `crates/app`.
 #[cfg(windows)]
@@ -22,7 +22,7 @@ const WORK_WEBVIEW_FOLDER: &str = "WebView2";
 
 /// The on-disk traces that say "this machine ran the work path before the email prompt".
 /// Linux and macOS keep one managed profile per browser engine, and a Firefox-only install
-/// (`rusty-teams-firefox`) is as much an existing work install as a Chromium one. The names
+/// (`rusty-teams-nj-firefox`) is as much an existing work install as a Chromium one. The names
 /// carry the `--account` scope like the profiles the browser opens, so one account never
 /// detects another's install (and the default account keeps the unscoped names).
 #[cfg(windows)]
@@ -371,6 +371,40 @@ pub fn clear_os_sso_refused(account: &Account) {
     }
 }
 
+/// The user does not want the Windows account to sign in by itself. Unlike [`OS_SSO_REFUSED_FILE`]
+/// it stays until the user changes it. A file, because the browser starts before the store opens.
+const OS_SSO_OFF_FILE: &str = "os-sso-off";
+
+fn os_sso_wanted_in(root: &Path) -> bool {
+    !root.join(OS_SSO_OFF_FILE).exists()
+}
+
+fn set_os_sso_wanted_in(root: &Path, wanted: bool) -> std::io::Result<()> {
+    let file = root.join(OS_SSO_OFF_FILE);
+    if !wanted {
+        std::fs::create_dir_all(root)?;
+        return std::fs::write(file, []);
+    }
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the account of Windows may sign in by itself, as the user set it.
+pub fn os_sso_wanted(account: &Account) -> bool {
+    account
+        .data_local_dir()
+        .is_none_or(|root| os_sso_wanted_in(&root))
+}
+
+pub fn set_os_sso_wanted(account: &Account, wanted: bool) -> std::io::Result<()> {
+    let root = account
+        .data_local_dir()
+        .ok_or_else(|| std::io::Error::other("no data folder"))?;
+    set_os_sso_wanted_in(&root, wanted)
+}
+
 /// Clears the context and suppresses profile detection until a new context is saved. The flag
 /// is written before the context is removed, so a failed write cannot leave the old
 /// auto-adoption path active.
@@ -509,6 +543,21 @@ fn load_or_detect_existing_in(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_choice_against_the_windows_account_outlives_a_sign_in() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("data");
+        assert!(os_sso_wanted_in(&root), "on until the user says otherwise");
+        set_os_sso_wanted_in(&root, true).unwrap();
+        set_os_sso_wanted_in(&root, false).unwrap();
+        assert!(!os_sso_wanted_in(&root));
+
+        clear_os_sso_refused_in(&root);
+        assert!(!os_sso_wanted_in(&root), "a sign-in that works keeps it");
+        set_os_sso_wanted_in(&root, true).unwrap();
+        assert!(os_sso_wanted_in(&root));
+    }
+
+    #[test]
     fn the_os_sso_refusal_marker_round_trips_and_remembers_the_dropped_profile() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -549,7 +598,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let context_path = temp.path().join("state").join(CONTEXT_FILE);
         let profile_root = temp.path().join("profiles");
-        std::fs::create_dir_all(profile_root.join("rusty-teams-chrome-work")).unwrap();
+        std::fs::create_dir_all(profile_root.join("rusty-teams-nj-chrome-work")).unwrap();
 
         let detected = load_or_detect_existing_in(&context_path, Some(&profile_root), Some("work"));
         assert_eq!(

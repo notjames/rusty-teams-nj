@@ -201,7 +201,7 @@ fn decode_picture(bytes: &[u8]) -> Option<Picture> {
     }
     let mut pixels = decoded.into_rgba8();
     let (width, height) = pixels.dimensions();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Some(Picture {
@@ -468,13 +468,13 @@ fn notice(text: String, detail: Option<&String>) -> AnyElement {
         .bg(theme::surface_raised())
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(theme::text_label())
                 .text_color(theme::text_soft())
                 .child(text),
         )
         .children(detail.map(|detail| {
             div()
-                .text_size(px(12.))
+                .text_size(theme::text_small())
                 .text_color(theme::text_muted())
                 .child(detail.clone())
         }))
@@ -501,7 +501,7 @@ fn preview_row(item: &Item, index: usize, available: f32, cx: &App) -> AnyElemen
         .w_full()
         .px(px(PREVIEW_PADDING))
         .pb(px(PREVIEW_ROW_GAP))
-        .text_size(px(14.))
+        .text_size(theme::text_body())
         .text_color(theme::text())
         .child(content)
         .into_any_element()

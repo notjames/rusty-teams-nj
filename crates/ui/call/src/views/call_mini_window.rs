@@ -1,14 +1,16 @@
 use std::time::Instant;
 
+use app_ui_kit::spoken::{SpokenControl as _, read_text};
 use calling::VideoKey;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::avatar::person_avatar;
 use super::call_share_gallery::view_switch_button;
 use super::call_view::{camera_button, leave_button, mute_button, round_control, status_line};
+use super::hand_badge::{RaisedHand, hand_badge, hand_outline};
 use super::widgets::icon;
 use crate::app_state::AppState;
 use crate::call::{CallModel, CallWindows, Tile, TileState};
@@ -18,6 +20,9 @@ use crate::theme;
 pub(super) const CONTROLS_HEIGHT: f32 = 44.;
 pub(super) const CONTROL_SIZE: f32 = 30.;
 pub(super) const WINDOW_RADIUS: f32 = 10.;
+const WINDOW_BORDER: f32 = 2.;
+const HIDE_BUTTON_SIZE: f32 = 24.;
+pub const MINI_HIDE_TAG: &str = "call-mini-window-hide";
 const SELF_VIEW_WIDTH: f32 = 80.;
 const SELF_VIEW_HEIGHT: f32 = 45.;
 const SPEAKER_AVATAR: f32 = 56.;
@@ -27,6 +32,7 @@ const SHADE_BACKGROUND: f32 = 0.55;
 pub struct MiniWindowView {
     windows: Entity<CallWindows>,
     app: Entity<AppState>,
+    hide_hovered: bool,
     _app_subscription: Subscription,
     _media_subscription: Option<Subscription>,
 }
@@ -43,6 +49,7 @@ impl MiniWindowView {
         MiniWindowView {
             windows,
             app,
+            hide_hovered: false,
             _app_subscription: app_subscription,
             _media_subscription: media_subscription,
         }
@@ -69,22 +76,21 @@ pub fn speaker_tile(model: &CallModel) -> Option<&Tile> {
         .or_else(|| present.first().copied())
 }
 
-pub(super) fn chip(text: String) -> Div {
-    tinted_chip(text, hsla(0., 0., 0., CHIP_BACKGROUND))
+pub(super) fn chip(id: &'static str, text: String) -> Stateful<Div> {
+    tinted_chip(id, text, hsla(0., 0., 0., CHIP_BACKGROUND))
 }
 
-pub(super) fn tinted_chip(text: String, background: Hsla) -> Div {
-    div()
+pub(super) fn tinted_chip(id: &'static str, text: String, background: Hsla) -> Stateful<Div> {
+    read_text(id, text)
         .max_w(px(180.))
         .truncate()
         .px(px(8.))
         .py(px(3.))
         .rounded(px(6.))
         .bg(background)
-        .text_size(px(12.))
+        .text_size(theme::text_small())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::white())
-        .child(text)
 }
 
 fn cover(image: std::sync::Arc<RenderImage>) -> Img {
@@ -103,10 +109,14 @@ fn speaker_video(
         .flatten()
 }
 
-pub(super) fn speaker_name_chip(state: &AppState, model: &CallModel, now: Instant) -> Option<Div> {
+pub(super) fn speaker_name_chip(
+    state: &AppState,
+    model: &CallModel,
+    now: Instant,
+) -> Option<Stateful<Div>> {
     let tile = speaker_tile(model)?;
     speaker_video(state, model, tile, now)?;
-    Some(chip(tile.name.clone()))
+    Some(chip("speaker-name", tile.name.clone()))
 }
 
 pub(super) fn speaker_layer(state: &AppState, model: &CallModel, now: Instant) -> AnyElement {
@@ -121,11 +131,10 @@ pub(super) fn speaker_layer(state: &AppState, model: &CallModel, now: Instant) -
             .gap(px(8.))
             .child(icon(IconName::Phone, 28., theme::accent_text()))
             .child(
-                div()
+                read_text("call-title", model.title.clone())
                     .max_w_full()
                     .truncate()
-                    .text_size(px(13.))
-                    .child(model.title.clone()),
+                    .text_size(theme::text_label()),
             )
             .into_any_element();
     };
@@ -143,17 +152,16 @@ pub(super) fn speaker_layer(state: &AppState, model: &CallModel, now: Instant) -
                 SPEAKER_AVATAR,
             ))
             .child(
-                div()
+                read_text("speaker-name", tile.name.clone())
                     .max_w_full()
                     .truncate()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tile.name.clone()),
+                    .text_size(theme::text_label())
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .children(
                 model
                     .tile_caption(tile)
-                    .map(|text| div().text_xs().child(text)),
+                    .map(|text| read_text("speaker-state", text.to_owned()).text_xs()),
             )
             .into_any_element(),
     }
@@ -220,8 +228,11 @@ pub(super) fn controls_row(
                 theme::text(),
             )
             .size(px(CONTROL_SIZE))
-            .tooltip(|window, cx| Tooltip::new(tr("calls.mini.back_to_call")).build(window, cx))
-            .on_click(move |_, _, cx| on_back(cx)),
+            .icon_button_named(tr("calls.mini.back_to_call"))
+            .on_press(move |_, _, cx| {
+                cx.stop_propagation();
+                on_back(cx);
+            }),
         )
         .child(leave_button(app, model, ids.leave, true))
 }
@@ -232,13 +243,17 @@ impl Render for MiniWindowView {
         let Some(call) = state.call.as_ref() else {
             return div().into_any_element();
         };
+        let call_id = call.id;
+        let expected_app = self.app.entity_id();
         let model = &call.model;
         let now = Instant::now();
         let (status, _) = status_line(model, now);
-        let windows = self.windows.clone();
+        let windows_for_back = self.windows.clone();
+        let windows_for_hide = self.windows.clone();
         let sharing = self.windows.read(cx).sharing();
         let speaking = speaker_speaking(model);
         let speaker_name = speaker_name_chip(state, model, now);
+        let hand = speaker_tile(model).and_then(|tile| RaisedHand::of(model, tile));
         div()
             .id("call-mini-window")
             .group("call-mini-window")
@@ -247,7 +262,7 @@ impl Render for MiniWindowView {
             .overflow_hidden()
             .rounded(px(WINDOW_RADIUS))
             .bg(theme::surface())
-            .border_2()
+            .border(px(WINDOW_BORDER))
             .border_color(if speaking {
                 theme::green()
             } else {
@@ -255,6 +270,10 @@ impl Render for MiniWindowView {
             })
             .text_color(theme::text())
             .child(speaker_layer(state, model, now))
+            .children(
+                hand.as_ref()
+                    .map(|_| hand_outline(WINDOW_RADIUS - WINDOW_BORDER)),
+            )
             .child(
                 div()
                     .id("call-mini-window-drag")
@@ -266,17 +285,57 @@ impl Render for MiniWindowView {
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
                     .child(
-                        div()
+                        // The hand comes below, so the call time stays where it is.
+                        v_flex()
                             .absolute()
                             .top(px(8.))
                             .left(px(8.))
-                            .child(chip(status)),
+                            .items_start()
+                            .gap(px(6.))
+                            .child(chip("call-status", status))
+                            .children(hand.map(|hand| hand_badge(&hand, false))),
                     )
                     .children(
                         speaker_name
                             .map(|name| div().absolute().bottom(px(6.)).left(px(8.)).child(name)),
                     )
                     .children(self_view(state, model, now)),
+            )
+            .child(
+                // The control has a hover style of its own, and an element takes only one.
+                div()
+                    .id("call-mini-window-hide-area")
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
+                    .opacity(0.)
+                    .group_hover("call-mini-window", |area| area.opacity(1.))
+                    .hover(|area| area.opacity(1.))
+                    .occlude()
+                    .on_hover(cx.listener(|this, hovered, _, cx| {
+                        if this.hide_hovered != *hovered {
+                            this.hide_hovered = *hovered;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        round_control(
+                            "call-mini-window-hide",
+                            IconName::Close,
+                            hsla(0., 0., 0., CHIP_BACKGROUND),
+                            theme::white(),
+                        )
+                        .size(px(HIDE_BUTTON_SIZE))
+                        .debug_selector(|| MINI_HIDE_TAG.into())
+                        .icon_button_named(tr("calls.mini.hide"))
+                        .on_press(move |_, _, cx| {
+                            cx.stop_propagation();
+                            windows_for_hide.update(cx, |windows, cx| {
+                                windows.hide_mini(expected_app, call_id, cx)
+                            });
+                        }),
+                    ),
             )
             .child(
                 controls_row(
@@ -288,8 +347,9 @@ impl Render for MiniWindowView {
                         leave: "call-mini-window-leave",
                     },
                     "call-mini-window",
-                    move |cx| windows.update(cx, |windows, cx| windows.return_to_call(cx)),
+                    move |cx| windows_for_back.update(cx, |windows, cx| windows.return_to_call(cx)),
                 )
+                .when(self.hide_hovered, |row| row.opacity(1.))
                 .when(sharing, |row| {
                     row.child(
                         view_switch_button(

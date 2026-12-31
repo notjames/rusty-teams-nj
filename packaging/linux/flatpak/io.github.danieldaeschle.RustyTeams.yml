@@ -12,14 +12,14 @@
 # it starts as `flatpak run --filesystem=<profile>:create <app ID>` (crates/browser/src/launch.rs).
 #
 # The app id must be reverse-DNS, so the desktop file and icon are renamed to it; the window's
-# Wayland app id stays rusty-teams (StartupWMClass in the desktop file pairs them on X11).
+# Wayland app id stays rusty-teams-nj (StartupWMClass in the desktop file pairs them on X11).
 id: io.github.danieldaeschle.RustyTeams
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: teams
-rename-desktop-file: rusty-teams.desktop
-rename-icon: rusty-teams
+rename-desktop-file: rusty-teams-nj.desktop
+rename-icon: rusty-teams-nj
 finish-args:
   # Display: Wayland first; X11 only when no Wayland compositor is running.
   - --socket=wayland
@@ -55,11 +55,11 @@ modules:
     buildsystem: simple
     build-commands:
       - install -Dm755 bin/teams /app/bin/teams
-      - install -Dm644 share/applications/rusty-teams.desktop /app/share/applications/rusty-teams.desktop
+      - install -Dm644 share/applications/rusty-teams-nj.desktop /app/share/applications/rusty-teams-nj.desktop
       # rename-desktop-file and rename-icon do not touch the metainfo: point it at the new names.
       - >-
-        sed -e 's|<launchable type="desktop-id">rusty-teams.desktop<|<launchable type="desktop-id">io.github.danieldaeschle.RustyTeams.desktop<|'
-        -e 's|<icon type="stock">rusty-teams<|<icon type="stock">io.github.danieldaeschle.RustyTeams<|'
+        sed -e 's|<launchable type="desktop-id">rusty-teams-nj.desktop<|<launchable type="desktop-id">io.github.danieldaeschle.RustyTeams.desktop<|'
+        -e 's|<icon type="stock">rusty-teams-nj<|<icon type="stock">io.github.danieldaeschle.RustyTeams<|'
         share/metainfo/io.github.danieldaeschle.RustyTeams.metainfo.xml
         | install -Dm644 /dev/stdin /app/share/metainfo/io.github.danieldaeschle.RustyTeams.metainfo.xml
       - mkdir -p /app/share/icons /app/share/doc && cp -R share/icons/hicolor /app/share/icons/ && cp -R share/doc/rusty-teams /app/share/doc/

@@ -63,10 +63,12 @@ impl Render for SideThreadList {
             let env = RenderEnv {
                 view: self.view.clone(),
                 app: self.app.clone(),
-                highlighted: conversation.highlighted_message.clone(),
+                highlight: conversation.highlight.clone(),
                 drafting: false,
                 reply_editor: None,
-                timeline: conversation.side_thread_bounds.clone(),
+                timeline: conversation.side_thread.bounds.clone(),
+                post_message_bounds: conversation.post_message_bounds.clone(),
+                post_folds: conversation.post_folds.clone(),
                 agent_runs: conversation.agent_runs.clone(),
                 reaction_proposals: conversation.reaction_proposals.clone(),
                 forward_selection: conversation.active_forward_selection(cx),
@@ -83,13 +85,7 @@ impl Render for SideThreadList {
                 if !msg.series.has_prev && msg.call.is_none() && actions.bot.is_none() {
                     env.request_author_presence(msg, cx);
                 }
-                list = list.child(render_message_row(
-                    msg,
-                    10_000 + i,
-                    actions,
-                    &env.app,
-                    cx,
-                ));
+                list = list.child(render_message_row(msg, 10_000 + i, actions, &env.app, cx));
             }
         }
         list

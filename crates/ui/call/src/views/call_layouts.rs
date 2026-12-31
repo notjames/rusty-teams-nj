@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use app_ui_kit::render::elements::emoji_text;
+use app_ui_kit::spoken::{SpokenControl as _, counted, joined, read_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -18,15 +19,18 @@ use super::call_view::{own_tile, person_tile};
 use super::widgets::icon;
 use crate::app_state::AppState;
 use crate::call::{
-    ActiveCall, CallLayout, CallModel, GRID_PADDING, STRIP_GAP, SpeakerSplit, StripSplit, TILE_GAP,
-    Tile, TileSize, focus_stage_size, gallery_grid, gallery_page, measured_stage, shown_bubbles,
-    speaker_split, strip_split,
+    ActiveCall, CallLayout, CallModel, GRID_PADDING, PAGER_HEIGHT, STRIP_GAP, SpeakerSplit,
+    StripSplit, TILE_GAP, Tile, TileSize, beside_content, gallery_page, gallery_page_grid,
+    measured_stage, own_on_top_width, shown_bubbles, speaker_split, strip_split,
 };
 use crate::i18n::{tr, tr_with};
 use crate::theme;
 
 const MEASURE_TOLERANCE: f32 = 0.5;
 const OVERLAY_INSET: f32 = 16.;
+const OWN_ON_TOP_INSET: f32 = 12.;
+pub const OWN_ON_TOP_TAG: &str = "shell/islands/main/call-stage/own-on-top";
+pub const CONTENT_ASIDE_TAG: &str = "shell/islands/main/call-stage/content-aside";
 const CHIP_TOP: f32 = 12.;
 const TILE_RADIUS: f32 = 12.;
 const HIDDEN_LIST_WIDTH: f32 = 260.;
@@ -41,15 +45,18 @@ const BUBBLE_FADE_FROM: f32 = 0.9;
 const BUBBLE_BACKGROUND: f32 = 0.72;
 const CHIP_BACKGROUND: f32 = 0.6;
 pub const GALLERY_PAGER_TAG: &str = "shell/islands/main/call-stage/pager";
-const PAGER_HEIGHT: f32 = 32.;
 const PAGER_BUTTON: f32 = 28.;
 const PAGER_ICON: f32 = 16.;
 
 fn measure_stage(call: &ActiveCall) -> impl IntoElement {
     let stage_size = call.stage_size.clone();
+    let stage_scale = call.stage_scale.clone();
+    let stage_drawn = call.stage_drawn.clone();
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
+            stage_scale.set(window.scale_factor());
+            stage_drawn.set(Some(Instant::now()));
             let measured = (f32::from(bounds.size.width), f32::from(bounds.size.height));
             let known = stage_size.get();
             if (known.0 - measured.0).abs() > MEASURE_TOLERANCE
@@ -83,6 +90,10 @@ fn without_video_chip(app: &Entity<AppState>, model: &CallModel) -> Option<AnyEl
         return None;
     }
     let app = app.clone();
+    let without_video = tr_with(
+        "calls.layout.without_video",
+        &[("count", &count.to_string())],
+    );
     Some(
         div()
             .absolute()
@@ -99,12 +110,11 @@ fn without_video_chip(app: &Entity<AppState>, model: &CallModel) -> Option<AnyEl
                     .tooltip(|window, cx| {
                         Tooltip::new(tr("calls.layout.show_without_video")).build(window, cx)
                     })
+                    .button_named(without_video.clone())
+                    .aria_description(tr("calls.layout.show_without_video"))
                     .child(icon(IconName::VideoOff, 15., theme::white()))
-                    .child(tr_with(
-                        "calls.layout.without_video",
-                        &[("count", &count.to_string())],
-                    ))
-                    .on_click(move |_, _, cx| {
+                    .child(without_video)
+                    .on_press(move |_, _, cx| {
                         app.update(cx, |state, cx| state.toggle_call_hide_no_video(cx))
                     }),
             )
@@ -131,8 +141,9 @@ fn show_me_pill(app: &Entity<AppState>, model: &CallModel, bottom: f32) -> Optio
                         Tooltip::new(tr("calls.layout.show_me")).build(window, cx)
                     })
                     .child(icon(IconName::Eye, 15., theme::white()))
+                    .button_named(tr("calls.layout.show_me"))
                     .child(tr("common.you"))
-                    .on_click(move |_, _, cx| {
+                    .on_press(move |_, _, cx| {
                         app.update(cx, |state, cx| state.set_call_hide_me(false, cx))
                     }),
             )
@@ -145,6 +156,7 @@ fn chat_bubbles(
     state: &AppState,
     call: &ActiveCall,
     now: Instant,
+    stage_width: f32,
     bottom: f32,
 ) -> Option<AnyElement> {
     if call.chat_open || !call.model.view.chat_bubbles {
@@ -155,6 +167,7 @@ fn chat_bubbles(
         return None;
     }
     let shown = crate::call::BUBBLE_SHOWN;
+    let width = (stage_width - 2. * OVERLAY_INSET).clamp(0., BUBBLE_WIDTH);
     Some(
         v_flex()
             .absolute()
@@ -167,7 +180,9 @@ fn chat_bubbles(
                 let id = SharedString::from(format!("call-bubble-{}", bubble.id));
                 h_flex()
                     .id(id.clone())
-                    .max_w(px(BUBBLE_WIDTH))
+                    .button_named(joined([bubble.name.clone(), bubble.text.clone()]))
+                    .aria_description(tr("calls.chrome.open_chat"))
+                    .max_w(px(width))
                     .pl(px(6.))
                     .pr(px(14.))
                     .py(px(6.))
@@ -202,7 +217,7 @@ fn chat_bubbles(
                                     .child(emoji_text(bubble.text.clone())),
                             ),
                     )
-                    .on_click(move |_, _, cx| {
+                    .on_press(move |_, _, cx| {
                         app.update(cx, |state, cx| {
                             if state.call_chat_thread().is_none() {
                                 state.toggle_call_chat(cx);
@@ -233,7 +248,7 @@ fn fullscreen_hint(call: &ActiveCall, now: Instant, bottom: f32) -> Option<AnyEl
                 .child(
                     dark_chip()
                         .h(px(32.))
-                        .child(tr("calls.layout.fullscreen_hint")),
+                        .child(read_text("hint", tr("calls.layout.fullscreen_hint"))),
                 )
                 .into_any_element()
         })
@@ -295,6 +310,7 @@ fn overflow_tile(
         .offset(px(8.))
         .trigger(
             Button::new("call-hidden")
+                .accessibility_label(counted(&tr("calls.gallery.show_more_people"), hidden.len()))
                 .ghost()
                 .p_0()
                 .w(px(size.width))
@@ -315,6 +331,7 @@ fn overflow_tile(
                     let pinned_mri = mri.clone();
                     h_flex()
                         .id(SharedString::from(format!("call-hidden-{mri}")))
+                        .button_named(joined([name.clone(), tr("calls.organizer.pin_for_me")]))
                         .flex_none()
                         .w_full()
                         .px(px(8.))
@@ -331,7 +348,7 @@ fn overflow_tile(
                             HIDDEN_AVATAR,
                         ))
                         .child(div().min_w_0().flex_1().truncate().child(name.clone()))
-                        .on_click(move |_, window, cx| {
+                        .on_press(move |_, window, cx| {
                             app_for_click
                                 .update(cx, |state, cx| state.toggle_call_pin(&pinned_mri, cx));
                             popover
@@ -387,13 +404,15 @@ fn pager_button(
         .items_center()
         .justify_center()
         .rounded_full()
+        .button_named(tooltip.clone())
+        .aria_disabled(!enabled)
         .child(icon(glyph, PAGER_ICON, color))
         .when(enabled, |button| {
             button
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::row_hover()))
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                .on_click(move |_, _, cx| {
+                .on_press(move |_, _, cx| {
                     app.update(cx, |state, cx| state.turn_call_gallery_page(forward, cx));
                 })
         })
@@ -401,6 +420,7 @@ fn pager_button(
 }
 
 fn gallery_pager(app: &Entity<AppState>, page: usize, pages: usize) -> AnyElement {
+    let position = format!("{} / {}", page + 1, pages);
     h_flex()
         .debug_selector(|| GALLERY_PAGER_TAG.into())
         .h(px(PAGER_HEIGHT))
@@ -419,11 +439,13 @@ fn gallery_pager(app: &Entity<AppState>, page: usize, pages: usize) -> AnyElemen
         ))
         .child(
             div()
+                .id("call-gallery-page")
+                .text_reading(position.clone())
                 .min_w(px(40.))
                 .text_center()
                 .text_size(px(12.))
                 .text_color(theme::text_soft())
-                .child(format!("{} / {}", page + 1, pages)),
+                .child(position),
         )
         .child(pager_button(
             app,
@@ -436,6 +458,15 @@ fn gallery_pager(app: &Entity<AppState>, page: usize, pages: usize) -> AnyElemen
         .into_any_element()
 }
 
+/// From the stage's right and bottom edge, so that the small picture lies in the corner of the
+/// other person's.
+fn own_on_top_insets(stage: (f32, f32), other: TileSize) -> (f32, f32) {
+    (
+        (stage.0 - other.width) / 2. + OWN_ON_TOP_INSET,
+        (stage.1 - other.height) / 2. + OWN_ON_TOP_INSET,
+    )
+}
+
 fn gallery_body(
     app: &Entity<AppState>,
     state: &AppState,
@@ -445,14 +476,7 @@ fn gallery_body(
 ) -> AnyElement {
     let page = gallery_page(model);
     let paged = page.pages > 1;
-    let pager_room = if paged { PAGER_HEIGHT + TILE_GAP } else { 0. };
-    let cells = page.tiles.len() + usize::from(page.own);
-    let grid = gallery_grid(
-        cells,
-        stage.0 - 2. * GRID_PADDING,
-        stage.1 - 2. * GRID_PADDING - pager_room,
-        TILE_GAP,
-    );
+    let grid = gallery_page_grid(&page, stage);
     let size = TileSize::sixteen_by_nine(grid.tile_width.floor());
     let mut tiles: Vec<AnyElement> = page
         .tiles
@@ -465,6 +489,18 @@ fn gallery_body(
             own_tile(app, state, model, size, now),
         );
     }
+    let own_on_top = page.own_on_top.then(|| {
+        let (right, bottom) = own_on_top_insets(stage, size);
+        let size = TileSize::sixteen_by_nine(own_on_top_width(stage));
+        div()
+            .absolute()
+            .right(px(right))
+            .bottom(px(bottom))
+            .debug_selector(|| OWN_ON_TOP_TAG.into())
+            .rounded(px(TILE_RADIUS))
+            .shadow_lg()
+            .child(own_tile(app, state, model, size, now))
+    });
     v_flex()
         .absolute()
         .inset_0()
@@ -475,6 +511,7 @@ fn gallery_body(
         .when(paged, |body| {
             body.child(gallery_pager(app, page.page, page.pages))
         })
+        .children(own_on_top)
         .into_any_element()
 }
 
@@ -485,20 +522,15 @@ fn speaker_body(
     now: Instant,
     stage: (f32, f32),
 ) -> AnyElement {
+    let split = speaker_split(model, stage);
+    let size = TileSize::sixteen_by_nine(split.tile_width());
+    let focus_size = split.focus_size(stage);
     let SpeakerSplit {
         focus,
         others,
         own_cells,
         plan,
-    } = speaker_split(model, stage);
-    let size = TileSize::sixteen_by_nine(plan.tile_width.floor());
-    let has_filmstrip = plan.overflow.shown + own_cells + usize::from(plan.overflow.hidden > 0) > 0;
-    let focus_size = focus_stage_size(
-        stage,
-        GRID_PADDING,
-        TILE_GAP,
-        has_filmstrip.then_some(size.height),
-    );
+    } = split;
     let main = focus
         .as_ref()
         .and_then(|focus| render_focus_stage(app, state, focus, focus_size, now));
@@ -561,7 +593,19 @@ fn people_strip(
     let shown = &others[..plan.overflow.shown];
     let mut cells: Vec<AnyElement> = shown
         .iter()
-        .map(|remote| person_tile(app, state, model, remote, size, now))
+        .map(|remote| {
+            let tile = person_tile(app, state, model, remote, size, now);
+            let app = app.clone();
+            div()
+                .id(SharedString::from(format!("call-strip-{}", remote.mri)))
+                .flex_none()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    app.update(cx, |state, cx| state.set_call_content_aside(true, cx))
+                })
+                .child(tile)
+                .into_any_element()
+        })
         .collect();
     if model.own_cells() > 0 {
         let own_index = model.own_cell_index(cells.len());
@@ -607,6 +651,45 @@ fn share_body(
         .into_any_element()
 }
 
+/// The shared content small on top, the people below it in the gallery or with their speaker.
+fn content_aside_body(
+    app: &Entity<AppState>,
+    share: AnyElement,
+    people: AnyElement,
+    stage: (f32, f32),
+) -> AnyElement {
+    let (width, height) = beside_content(stage).content;
+    let app = app.clone();
+    v_flex()
+        .absolute()
+        .inset_0()
+        .pt(px(GRID_PADDING))
+        .child(
+            h_flex().flex_none().w_full().justify_center().child(
+                h_flex()
+                    .relative()
+                    .debug_selector(|| CONTENT_ASIDE_TAG.into())
+                    .w(px(width))
+                    .h(px(height))
+                    .child(share)
+                    .child(
+                        div()
+                            .id("call-content-back")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .cursor_pointer()
+                            .button_named(tr("calls.stage.shared_content"))
+                            .on_press(move |_, _, cx| {
+                                app.update(cx, |state, cx| state.set_call_content_aside(false, cx))
+                            }),
+                    ),
+            ),
+        )
+        .child(div().relative().flex_1().min_h_0().w_full().child(people))
+        .into_any_element()
+}
+
 pub(super) fn stage_region(
     app: &Entity<AppState>,
     state: &AppState,
@@ -618,14 +701,39 @@ pub(super) fn stage_region(
     let model = &call.model;
     let layout = model.effective_layout();
     let stage = measured_stage(call);
+    let aside = model.content_is_aside() && share_stage.is_some();
+    let people_stage = if aside {
+        beside_content(stage).people
+    } else {
+        stage
+    };
+    let page = gallery_page(model);
+    let own_on_top = hold.is_none()
+        && (share_stage.is_none() || aside)
+        && layout == CallLayout::Gallery
+        && page.own_on_top;
+    let bubbles_bottom = if own_on_top {
+        let other =
+            TileSize::sixteen_by_nine(gallery_page_grid(&page, people_stage).tile_width.floor());
+        let own = TileSize::sixteen_by_nine(own_on_top_width(people_stage));
+        own_on_top_insets(people_stage, other).1 + own.height + BUBBLE_GAP
+    } else {
+        OVERLAY_INSET
+    };
     let shows_people = hold.is_none() && !(share_stage.is_some() && layout == CallLayout::Content);
     let body = match (hold, share_stage) {
         (Some(hold), _) => v_flex().absolute().inset_0().child(hold).into_any_element(),
-        (None, Some(share)) => share_body(app, state, model, now, share, layout, stage),
-        (None, None) if layout == CallLayout::Speaker => {
-            speaker_body(app, state, model, now, stage)
+        (None, Some(share)) if !aside => share_body(app, state, model, now, share, layout, stage),
+        (None, share) => {
+            let people = match layout {
+                CallLayout::Speaker => speaker_body(app, state, model, now, people_stage),
+                _ => gallery_body(app, state, model, now, people_stage),
+            };
+            match share {
+                Some(share) => content_aside_body(app, share, people, stage),
+                None => people,
+            }
         }
-        (None, None) => gallery_body(app, state, model, now, stage),
     };
     div()
         .relative()
@@ -640,7 +748,7 @@ pub(super) fn stage_region(
                 .filter(|_| shows_people)
                 .into_iter()
                 .chain(show_me_pill(app, model, OVERLAY_INSET).filter(|_| shows_people))
-                .chain(chat_bubbles(app, state, call, now, OVERLAY_INSET))
+                .chain(chat_bubbles(app, state, call, now, stage.0, bubbles_bottom))
                 .chain(fullscreen_hint(call, now, OVERLAY_INSET)),
         )
         .into_any_element()

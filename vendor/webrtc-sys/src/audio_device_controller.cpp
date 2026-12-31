@@ -38,14 +38,14 @@ rust::String AudioDeviceController::playout_device_name(uint16_t index) const {
   char name[webrtc::kAdmMaxDeviceNameSize] = {0};
   char guid[webrtc::kAdmMaxGuidSize] = {0};
   adm_proxy_->PlayoutDeviceName(index, name, guid);
-  return rust::String(name);
+  return rust::String::lossy(name);
 }
 
 rust::String AudioDeviceController::recording_device_name(uint16_t index) const {
   char name[webrtc::kAdmMaxDeviceNameSize] = {0};
   char guid[webrtc::kAdmMaxGuidSize] = {0};
   adm_proxy_->RecordingDeviceName(index, name, guid);
-  return rust::String(name);
+  return rust::String::lossy(name);
 }
 
 rust::String AudioDeviceController::playout_device_guid(uint16_t index) const {
@@ -190,12 +190,24 @@ bool AudioDeviceController::adm_playout_enabled() const {
   return adm_proxy_->playout_enabled();
 }
 
+void AudioDeviceController::set_adm_playout_gain(float gain) const {
+  adm_proxy_->set_playout_gain(gain);
+}
+
+float AudioDeviceController::adm_playout_gain() const {
+  return adm_proxy_->playout_gain();
+}
+
 bool AudioDeviceController::acquire_platform_adm() const {
   return adm_proxy_->AcquirePlatformAdm();
 }
 
 void AudioDeviceController::release_platform_adm() const {
   adm_proxy_->ReleasePlatformAdm();
+}
+
+bool AudioDeviceController::reinitialize_platform_adm() const {
+  return adm_proxy_->ReinitializePlatformAdm();
 }
 
 int AudioDeviceController::platform_adm_ref_count() const {

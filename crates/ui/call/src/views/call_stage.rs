@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use app_ui_kit::spoken::{SpokenControl as _, joined, read_text};
 use calling::VideoKey;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -52,22 +53,21 @@ fn label_chip(text: String) -> Div {
         .rounded_full()
         .bg(hsla(0., 0., 0., LABEL_BACKGROUND))
         .text_color(theme::white())
-        .text_size(px(13.))
+        .text_size(theme::text_label())
         .font_weight(FontWeight::SEMIBOLD)
         .child(icon(IconName::ScreenShare, 15., theme::white()))
-        .child(text)
+        .child(read_text("sharing-label", text))
 }
 
 fn picture(image: Option<Arc<RenderImage>>, stage: &ShareStage) -> AnyElement {
     let Some(image) = image else {
-        return div()
+        return read_text("waiting", tr("calls.stage.waiting"))
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(14.))
+            .text_size(theme::text_body())
             .text_color(theme::text_muted())
-            .child(tr("calls.stage.waiting"))
             .into_any_element();
     };
     let size = stage.size();
@@ -135,6 +135,7 @@ fn zoom_chip(app: &Entity<AppState>, stage: &ShareStage) -> Option<AnyElement> {
         return None;
     }
     let app = app.clone();
+    let zoom = format!("{}%", stage.view.percent());
     Some(
         div()
             .absolute()
@@ -151,16 +152,17 @@ fn zoom_chip(app: &Entity<AppState>, stage: &ShareStage) -> Option<AnyElement> {
                     .rounded_full()
                     .bg(hsla(0., 0., 0., LABEL_BACKGROUND))
                     .text_color(theme::white())
-                    .text_size(px(13.))
+                    .text_size(theme::text_label())
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
                     .hover(|chip| chip.opacity(0.85))
                     .tooltip(|window, cx| {
                         Tooltip::new(tr("calls.stage.reset_zoom")).build(window, cx)
                     })
+                    .button_named(joined([tr("calls.stage.reset_zoom"), zoom.clone()]))
                     .child(icon(IconName::Search, 15., theme::white()))
-                    .child(format!("{}%", stage.view.percent()))
-                    .on_click(move |_, _, cx| {
+                    .child(zoom)
+                    .on_press(move |_, _, cx| {
                         cx.stop_propagation();
                         app.update(cx, |state, cx| state.zoom_share(ZoomStep::Reset, cx));
                     }),
@@ -181,9 +183,9 @@ pub fn popped_placeholder(app: &Entity<AppState>) -> AnyElement {
         .gap(px(12.))
         .rounded(px(STAGE_RADIUS))
         .bg(stage_black())
-        .text_size(px(14.))
+        .text_size(theme::text_body())
         .text_color(theme::text_muted())
-        .child(tr("calls.stage.popped"))
+        .child(read_text("text", tr("calls.stage.popped")))
         .child(
             h_flex()
                 .id("call-stage-bring-back")
@@ -196,8 +198,9 @@ pub fn popped_placeholder(app: &Entity<AppState>) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .hover(|button| button.opacity(0.9))
+                .button_named(tr("calls.stage.bring_back"))
                 .child(tr("calls.stage.bring_back"))
-                .on_click(move |_, _, cx| {
+                .on_press(move |_, _, cx| {
                     app.update(cx, |state, cx| state.return_stage_from_pop_out(cx))
                 }),
         )
@@ -300,14 +303,13 @@ pub fn render_stage(
                         .flex()
                         .justify_center()
                         .child(
-                            div()
+                            read_text("full-window-hint", tr("calls.stage.full_window_hint"))
                                 .px(px(12.))
                                 .py(px(6.))
                                 .rounded_full()
                                 .bg(hsla(0., 0., 0., LABEL_BACKGROUND))
-                                .text_size(px(12.))
-                                .text_color(theme::white())
-                                .child(tr("calls.stage.full_window_hint")),
+                                .text_size(theme::text_small())
+                                .text_color(theme::white()),
                         ),
                 )
             })

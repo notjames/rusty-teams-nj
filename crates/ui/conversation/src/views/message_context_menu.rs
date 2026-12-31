@@ -125,7 +125,7 @@ pub fn message_context_menu(
         .iter()
         .enumerate()
         .map(|(index, glyph)| {
-            animated_reaction(reaction_button(&menu, glyph, index), index, serial)
+            animated_reaction(reaction_button(&menu, glyph, index, cx), index, serial)
         })
         .collect();
     reactions.push(animated_reaction(
@@ -141,7 +141,7 @@ pub fn message_context_menu(
         .is_some_and(|height| cursor_y + height + WINDOW_MARGIN > viewport_height);
     let bar_pressed = open.bar_pressed.clone();
     let bar = h_flex()
-        .debug_selector(|| format!("{CONTEXT_MENU_TAG}/reactions").into())
+        .debug_selector(|| format!("{CONTEXT_MENU_TAG}/reactions"))
         .absolute()
         .left_0()
         .map(|bar| {
@@ -167,7 +167,7 @@ pub fn message_context_menu(
     let slide = if upside_down { LIST_SLIDE } else { -LIST_SLIDE };
     let list = div()
         .relative()
-        .debug_selector(|| format!("{CONTEXT_MENU_TAG}/list").into())
+        .debug_selector(|| format!("{CONTEXT_MENU_TAG}/list"))
         .child(popup)
         .child(measure_height(open.list_height.clone()))
         .with_animation(

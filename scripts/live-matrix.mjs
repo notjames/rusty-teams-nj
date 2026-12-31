@@ -9,7 +9,7 @@ import { Browser, CLICK, FAKE_MEDIA, PEER_HOOK, PEER_STATS } from './teams-web-c
 
 const [binary, workDir] = process.argv.slice(2);
 const GUEST_ENDPOINT = process.env.GUEST_CDP ?? 'http://127.0.0.1:9471';
-const OWN_ENDPOINT = process.env.OWN_CDP ?? 'http://127.0.0.1:9222';
+const OWN_ENDPOINT = process.env.OWN_CDP ?? 'http://127.0.0.1:11222';
 const PORT = Number(process.env.MATRIX_PORT ?? 9472);
 
 const guests = new Map();

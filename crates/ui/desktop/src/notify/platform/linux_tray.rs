@@ -10,6 +10,7 @@ use ksni::blocking::{Handle, TrayMethods as _};
 use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
 use ksni::{Category, Icon, MenuItem, ToolTip};
 
+use super::tray_dot::presence_dot;
 use super::{TrayCommand, TrayPresence, TrayPresenceKind};
 use crate::notify::tray_status;
 use crate::notify::wake::Waker;
@@ -18,16 +19,7 @@ use app_base::linux_desktop::{
 };
 
 const TRAY_ICON_SIZES: [u32; 3] = [22, 32, 64];
-/// The presence colours of `status_glyph` in `crates/ui/widgets/src/views/avatar.rs`, which decides what
-/// each one means, in the dark scheme's values. `theme` would answer from the tray's thread, but
-/// it answers for the app's window: the panel the icon is drawn into has a shade of its own, and
-/// nothing re-renders the icon when the app's changes. Dark, because that is the panel most
-/// desktops have.
-const AVAILABLE_DOT: [u8; 4] = [0x22, 0xc5, 0x5e, 0xff];
-const BUSY_DOT: [u8; 4] = [0xef, 0x44, 0x44, 0xff];
-const AWAY_DOT: [u8; 4] = [0xfb, 0xbf, 0x24, 0xff];
-const OUT_OF_OFFICE_DOT: [u8; 4] = [0xc2, 0x39, 0xb3, 0xff];
-const OFFLINE_DOT: [u8; 4] = [0xa1, 0xa1, 0xa6, 0xff];
+/// The unread dot in the top-right corner, in the busy colour.
 const UNREAD_DOT: [u8; 4] = [0xef, 0x44, 0x44, 0xff];
 /// A one-colour glyph the tray host paints in the panel's text colour: Plasma through the
 /// `ColorScheme-Text` class, GTK hosts through the `-symbolic` name. An icon theme without
@@ -238,7 +230,7 @@ impl Tray {
             title: presence.title,
             forced: presence.forced,
             presence: presence.kind,
-            unread: presence.mention,
+            unread: false,
             base,
             symbolic: install_symbolic_icons(icon_png),
         };
@@ -288,9 +280,10 @@ impl Tray {
             item.title = presence.title;
             item.forced = presence.forced;
             item.presence = presence.kind;
-            item.unread = presence.mention;
         });
     }
+
+    pub fn sync_meetings(&self, _meetings: &[super::MeetingShortcut]) {}
 }
 
 impl Drop for Tray {
@@ -357,18 +350,6 @@ fn write_symbolic_icon(layout: &Layout) -> io::Result<bool> {
     fs::write(&partial, SYMBOLIC_GLYPH)?;
     fs::rename(partial, file)?;
     Ok(true)
-}
-
-/// The colour the presence puts in the corner of the tray icon. `None` leaves it plain.
-fn presence_dot(presence: TrayPresenceKind) -> Option<[u8; 4]> {
-    Some(match presence {
-        TrayPresenceKind::Available => AVAILABLE_DOT,
-        TrayPresenceKind::Busy | TrayPresenceKind::DoNotDisturb => BUSY_DOT,
-        TrayPresenceKind::Away => AWAY_DOT,
-        TrayPresenceKind::OutOfOffice => OUT_OF_OFFICE_DOT,
-        TrayPresenceKind::Offline => OFFLINE_DOT,
-        TrayPresenceKind::Unknown => return None,
-    })
 }
 
 /// The app icon in every tray size, which the presence dot then goes on.
@@ -448,7 +429,9 @@ fn blend_dot(dot: [u8; 4], pixel: image::Rgba<u8>, coverage: f32) -> image::Rgba
 
 fn argb_icon(size: u32, rgba: &[u8]) -> Icon {
     let data = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| [pixel[3], pixel[0], pixel[1], pixel[2]])
         .collect();
     Icon {
