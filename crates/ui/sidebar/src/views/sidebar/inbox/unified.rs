@@ -39,7 +39,7 @@ const COMPACT_AVATAR_SIZE: f32 = 20.;
 const SECTION_ORDER_META_KEY: &str = "sidebar_unified_section_order";
 
 /// Every section of the list that folds, by its key in `collapsed_unified`.
-pub(super) const SECTION_KEYS: [&str; 10] = [
+pub(super) const SECTION_KEYS: [&str; 11] = [
     "favorites",
     "recent",
     "channels",
@@ -49,6 +49,7 @@ pub(super) const SECTION_KEYS: [&str; 10] = [
     "meetings",
     "archive",
     "archive-dms",
+    "archive-groups",
     "archive-meetings",
 ];
 
@@ -560,6 +561,18 @@ impl SidebarView {
         sidebar: &Entity<Self>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.inbox_section_heading_with_title(section, None, is_first_rendered, sidebar, cx)
+    }
+
+    fn inbox_section_heading_with_title(
+        &self,
+        section: InboxSection,
+        title_override: Option<&'static str>,
+        is_first_rendered: bool,
+        sidebar: &Entity<Self>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = title_override.unwrap_or_else(|| section.title());
         let cobalt = rgb(0x2563eb);
         let rust = theme::accent_text();
         let pos = self
@@ -571,10 +584,7 @@ impl SidebarView {
         let can_move_up = pos > 0;
         let can_move_down = pos + 1 < self.inbox.unified_section_order.len();
         let is_default = self.inbox.unified_section_order.as_slice() == InboxSection::DEFAULT_ORDER;
-        let dragged = DraggedInboxSection {
-            section,
-            title: section.title(),
-        };
+        let dragged = DraggedInboxSection { section, title };
         let drop_sidebar = sidebar.clone();
         let menu_sidebar = sidebar.clone();
         let channels_menu = (section == InboxSection::TeamsChannels).then(|| {
@@ -658,7 +668,7 @@ impl SidebarView {
                         self.inbox.section_drop_target == Some(section) && cx.has_active_drag(),
                         |el| el.bg(theme::drop_background()),
                     )
-                    .child(section.title())
+                    .child(title)
                     .when(section == InboxSection::TeamsChannels, |el| {
                         el.child(div().flex_1())
                     })
@@ -1451,8 +1461,9 @@ impl SidebarView {
                     if !show_dm_section {
                         continue;
                     }
-                    list = list.child(self.inbox_section_heading(
+                    list = list.child(self.inbox_section_heading_with_title(
                         InboxSection::DirectMessages,
+                        show_done.then_some("Archive"),
                         !rendered_any,
                         &sidebar_entity,
                         cx,
@@ -1462,15 +1473,14 @@ impl SidebarView {
                     if show_done {
                         let archive_force =
                             searching || (only_unread && done_list.iter().any(|c| c.unread));
-                        let archive_expanded =
-                            archive_force || !self.inbox.collapsed_unified.contains("archive");
                         list = list.child(self.unified_archive_section(
                             &done_list,
                             &selected,
                             &menu_context,
                             &sidebar_entity,
-                            archive_expanded,
+                            true,
                             archive_force,
+                            false,
                             false,
                             cx,
                         ));
@@ -1731,6 +1741,7 @@ impl SidebarView {
                                 &sidebar_entity,
                                 archive_expanded,
                                 searching || (any_unread_filter && archive_has_unread),
+                                true,
                                 true,
                                 cx,
                             ));
@@ -2226,9 +2237,16 @@ impl SidebarView {
         expanded: bool,
         force_expand: bool,
         with_divider: bool,
+        show_root_header: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut section = v_flex().w_full().gap(px(1.));
+        let mut section = v_flex()
+            .w_full()
+            .gap(px(1.))
+            .mx(px(4.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(theme::surface_raised().opacity(0.45));
         if with_divider {
             section = section
                 .mt(px(10.))
@@ -2236,32 +2254,48 @@ impl SidebarView {
                 .border_t_1()
                 .border_color(theme::border());
         }
-        let has_unread = archived.iter().any(|c| c.unread);
-        section = section.child(self.unified_subdued_section_header(
-            "archive",
-            "ARCHIVE",
-            archived.len(),
-            expanded,
-            has_unread,
-            cx,
-        ));
+        if show_root_header {
+            let has_unread = archived.iter().any(|c| c.unread);
+            section = section.child(self.unified_subdued_section_header(
+                "archive",
+                "ARCHIVE",
+                archived.len(),
+                expanded,
+                has_unread,
+                cx,
+            ));
+        }
         if expanded {
             if archived.is_empty() {
                 section = section.child(empty_hint("No archived chats"));
             } else {
-                let (archived_meetings, archived_dms): (Vec<ChatRecord>, Vec<ChatRecord>) =
-                    archived
-                        .iter()
-                        .cloned()
-                        .partition(|chat| chat.kind.eq_ignore_ascii_case("meeting"));
+                let mut archived_dms = Vec::new();
+                let mut archived_groups = Vec::new();
+                let mut archived_meetings = Vec::new();
+                for chat in archived {
+                    if chat.kind.eq_ignore_ascii_case("meeting") {
+                        archived_meetings.push(chat.clone());
+                    } else if is_one_on_one(chat) {
+                        archived_dms.push(chat.clone());
+                    } else {
+                        archived_groups.push(chat.clone());
+                    }
+                }
                 let now = Utc::now();
                 let window = if self.inbox.date_group_window == DateGroupWindow::Off {
                     DateGroupWindow::ThisMonth
                 } else {
                     self.inbox.date_group_window
                 };
+                let sub_indent = if show_root_header { px(8.) } else { px(0.) };
                 for (sub_key, sub_label, scope, group_chats) in [
                     ("archive-dms", "DIRECT MESSAGES", "arch-dm", archived_dms),
+                    (
+                        "archive-groups",
+                        "GROUP MESSAGES",
+                        "arch-grp",
+                        archived_groups,
+                    ),
                     (
                         "archive-meetings",
                         "MEETINGS",
@@ -2299,7 +2333,7 @@ impl SidebarView {
                         h_flex()
                             .w_full()
                             .items_center()
-                            .child(div().flex_1().min_w_0().pl(px(8.)).child(
+                            .child(div().flex_1().min_w_0().pl(sub_indent).child(
                                 self.unified_section_header_state(
                                     sub_key,
                                     sub_label,

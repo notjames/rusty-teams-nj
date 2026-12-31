@@ -203,7 +203,7 @@ fn collapse_all_switches_to_expand_all_when_all_sections_are_collapsed(cx: &mut 
     choose(&mut visual, "Collapse all sections");
     assert!(collapsed_sections(&mut visual) > initial_collapsed);
     // Every folding section is closed, the archive sub-sections included.
-    assert_eq!(collapsed_sections(&mut visual), 10);
+    assert_eq!(collapsed_sections(&mut visual), 11);
     assert_eq!(
         stored_collapsed_teams(&visual, &app),
         all_teams(&visual, &app)
