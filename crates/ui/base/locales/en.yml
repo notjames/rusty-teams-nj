@@ -2648,6 +2648,7 @@ composer:
     desc_removehistory: "Remove chat history"
     desc_reset: "Reset your presence status"
     desc_schedulemessage: "Schedule a message"
+    desc_alias: "Manage @mention aliases"
     desc_settings: "Open Settings"
     desc_shortcuts: "Open keyboard shortcuts"
     desc_unmute: "Unmute the chat"

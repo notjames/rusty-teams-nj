@@ -1868,6 +1868,35 @@ impl Composer {
             cx.notify();
             return;
         }
+        if self.editing.is_none() {
+            let raw = self.input.read(cx).value().to_string();
+            let people: Vec<state::mention_aliases::AliasPerson> = self
+                .mention_inputs
+                .values()
+                .filter_map(|m| match &m.target {
+                    teams_core::MentionTarget::User { user_id } => {
+                        Some(state::mention_aliases::AliasPerson {
+                            user_id: user_id.clone(),
+                            display_name: m.text.clone(),
+                        })
+                    }
+                    _ => None,
+                })
+                .collect();
+            let store = self.app.read(cx).store.clone();
+            if let Some(notice) =
+                state::mention_aliases::apply_alias_command(&store, &raw, &people)
+            {
+                self.load_draft(Draft::default(), InputContent::new(""), window, cx);
+                self.mention_inputs.clear();
+                self.clear_stored_draft(cx);
+                self.close_popup();
+                self.app
+                    .update(cx, |state, cx| state.raise_notice(notice, None, cx));
+                cx.notify();
+                return;
+            }
+        }
         let was_editing = self.editing.is_some();
         let Some(outgoing) = self.outgoing(cx) else {
             return;
