@@ -97,14 +97,36 @@ pub fn matching_aliases(aliases: &[MentionAlias], query: &str) -> Vec<MentionAli
     exact
 }
 
+/// Outcome of running a `/alias` slash command in the composer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AliasCommandOutcome {
+    /// Short confirmation or error shown as a transient toast.
+    Notice(String),
+    /// Formatted multi-line output shown only to the local user in the active chat.
+    Ephemeral { title: String, body: String },
+}
+
+const ALIAS_HELP_BODY: &str = "\
+Usage:
+  /alias <name> everyone|channel|team   Map @name to a built-in target
+  /alias <name> @person [@person...]    Map @name to people (pick from @-menu)
+  /alias list                           Show all configured aliases
+  /alias remove <name>                  Delete an alias (also: rm, delete)
+  /alias help                           Show this help
+
+Examples:
+  /alias here everyone
+  /alias squad @Alice @Bob
+  /alias remove squad";
+
 /// Executes a `/alias ...` composer command against `store` and returns a
-/// short status notice for the user. Returns `None` if `input` is not a
-/// `/alias` command.
+/// toast notice or local-only formatted output. Returns `None` if `input` is
+/// not a `/alias` command.
 pub fn apply_alias_command(
     store: &Store,
     input: &str,
     mentioned_people: &[AliasPerson],
-) -> Option<String> {
+) -> Option<AliasCommandOutcome> {
     let trimmed = input.trim();
     let rest = if trimmed == "/alias" {
         ""
@@ -116,42 +138,64 @@ pub fn apply_alias_command(
 
     let mut aliases = load_mention_aliases(store);
     if rest.is_empty() || rest.eq_ignore_ascii_case("list") {
-        if aliases.is_empty() {
-            return Some("No @mention aliases configured.".to_owned());
-        }
-        let summary = aliases
-            .iter()
-            .map(|a| format!("@{} → {}", a.name, a.target.summary()))
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Some(format!("Aliases: {summary}"));
+        let body = if aliases.is_empty() {
+            "No @mention aliases configured.\nRun /alias help for usage.".to_owned()
+        } else {
+            aliases
+                .iter()
+                .map(|a| format!("@{} → {}", a.name, a.target.summary()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        return Some(AliasCommandOutcome::Ephemeral {
+            title: "Mention aliases".to_owned(),
+            body,
+        });
     }
 
     let mut parts = rest.split_whitespace();
     let first = parts.next().unwrap_or_default();
+    if matches!(
+        first.to_ascii_lowercase().as_str(),
+        "help" | "-h" | "--help" | "?"
+    ) {
+        return Some(AliasCommandOutcome::Ephemeral {
+            title: "/alias help".to_owned(),
+            body: ALIAS_HELP_BODY.to_owned(),
+        });
+    }
+
     if matches!(first.to_ascii_lowercase().as_str(), "remove" | "rm" | "delete") {
         let Some(raw_name) = parts.next() else {
-            return Some("Usage: /alias remove <name>".to_owned());
+            return Some(AliasCommandOutcome::Notice(
+                "Usage: /alias remove <name>".to_owned(),
+            ));
         };
         let name = normalize_alias_name(raw_name);
         if name.is_empty() {
-            return Some("Usage: /alias remove <name>".to_owned());
+            return Some(AliasCommandOutcome::Notice(
+                "Usage: /alias remove <name>".to_owned(),
+            ));
         }
         let before = aliases.len();
         aliases.retain(|a| normalize_alias_name(&a.name) != name);
         if aliases.len() == before {
-            return Some(format!("No alias named @{name}."));
+            return Some(AliasCommandOutcome::Notice(format!(
+                "No alias named @{name}."
+            )));
         }
         save_mention_aliases(store, &aliases);
-        return Some(format!("Removed alias @{name}."));
+        return Some(AliasCommandOutcome::Notice(format!(
+            "Removed alias @{name}."
+        )));
     }
 
     let name = normalize_alias_name(first);
     if name.is_empty() {
-        return Some(
-            "Usage: /alias <name> everyone|channel|team|@person... | /alias remove <name> | /alias list"
+        return Some(AliasCommandOutcome::Notice(
+            "Usage: /alias <name> everyone|channel|team|@person... | /alias remove <name> | /alias list | /alias help"
                 .to_owned(),
-        );
+        ));
     }
 
     let target_arg = rest[first.len()..].trim();
@@ -172,10 +216,10 @@ pub fn apply_alias_command(
             AliasTarget::People { members: deduped }
         }
         _ => {
-            return Some(
-                "Usage: /alias <name> everyone|channel|team|@person... | /alias remove <name> | /alias list"
+            return Some(AliasCommandOutcome::Notice(
+                "Usage: /alias <name> everyone|channel|team|@person... | /alias remove <name> | /alias list | /alias help"
                     .to_owned(),
-            );
+            ));
         }
     };
 
@@ -193,7 +237,9 @@ pub fn apply_alias_command(
         });
     }
     save_mention_aliases(store, &aliases);
-    Some(format!("Saved alias @{name} → {target_summary}."))
+    Some(AliasCommandOutcome::Notice(format!(
+        "Saved alias @{name} → {target_summary}."
+    )))
 }
 
 #[cfg(test)]
@@ -266,10 +312,13 @@ mod tests {
         assert_eq!(apply_alias_command(&store, "hello world", &[]), None);
 
         let list = apply_alias_command(&store, "/alias list", &[]).unwrap();
-        assert!(list.contains("@here"));
+        assert!(matches!(list, AliasCommandOutcome::Ephemeral { ref body, .. } if body.contains("@here")));
+
+        let help = apply_alias_command(&store, "/alias help", &[]).unwrap();
+        assert!(matches!(help, AliasCommandOutcome::Ephemeral { ref title, ref body } if title == "/alias help" && body.contains("/alias list")));
 
         let added = apply_alias_command(&store, "/alias squad team", &[]).unwrap();
-        assert!(added.contains("@squad"));
+        assert!(matches!(added, AliasCommandOutcome::Notice(ref msg) if msg.contains("@squad")));
         assert!(
             load_mention_aliases(&store)
                 .iter()
@@ -287,7 +336,7 @@ mod tests {
             },
         ];
         let oncall = apply_alias_command(&store, "/alias @oncall @Alice @Bob", &people).unwrap();
-        assert!(oncall.contains("@oncall"));
+        assert!(matches!(oncall, AliasCommandOutcome::Notice(ref msg) if msg.contains("@oncall")));
         assert!(
             load_mention_aliases(&store).iter().any(|a| {
                 a.name == "oncall"
@@ -299,7 +348,7 @@ mod tests {
         );
 
         let removed = apply_alias_command(&store, "/alias remove squad", &[]).unwrap();
-        assert!(removed.contains("Removed alias @squad"));
+        assert!(matches!(removed, AliasCommandOutcome::Notice(ref msg) if msg.contains("Removed alias @squad")));
         assert!(!load_mention_aliases(&store).iter().any(|a| a.name == "squad"));
     }
 }

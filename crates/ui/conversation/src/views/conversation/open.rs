@@ -135,6 +135,7 @@ impl ConversationView {
         self.reset_recap(cx);
         self.reload_pending(cx);
         self.notice = None;
+        self.ephemeral_output = None;
         self.scheduled_failure = None;
         self.app.update(cx, |state, cx| state.refresh_scheduled(cx));
         // A channel parses up to 300 posts: build them off the UI thread. Until they land the
@@ -321,6 +322,7 @@ impl ConversationView {
             self.current = None;
             self.clear_pending();
             self.notice = None;
+            self.ephemeral_output = None;
             self.draft_created = None;
             self.draft_error = None;
             self.toolbar_hovered = None;

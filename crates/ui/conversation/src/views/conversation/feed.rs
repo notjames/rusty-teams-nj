@@ -467,6 +467,10 @@ impl ConversationView {
             | ComposerEvent::ClosePost
             | ComposerEvent::RestorePost(_)
             | ComposerEvent::ShowParticipants => {}
+            ComposerEvent::LocalOutput { title, body } => {
+                self.ephemeral_output = Some((title.clone(), body.clone()));
+                cx.notify();
+            }
         }
     }
 

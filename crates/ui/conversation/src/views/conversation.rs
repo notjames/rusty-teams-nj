@@ -505,6 +505,7 @@ pub struct ConversationView {
     pin_previews: HashMap<String, pins::PinPreview>,
     pin_fetches: HashSet<String>,
     notice: Option<String>,
+    ephemeral_output: Option<(String, String)>,
     /// The user wanted this window away while it held something unstored.
     stays_for: Cell<Option<Leaving>>,
     /// The notice raised by a failed older-messages load, to clear it once a load works.
@@ -1409,6 +1410,7 @@ impl ConversationView {
             pin_previews: HashMap::new(),
             pin_fetches: HashSet::new(),
             notice: None,
+            ephemeral_output: None,
             stays_for: Cell::new(None),
             older_failed_notice: None,
             scheduled_failure: None,
@@ -1849,6 +1851,10 @@ impl ConversationView {
                 self.composer
                     .update(cx, |composer, _| composer.take_restored_subject());
                 self.restore_new_post(subject.clone(), window, cx)
+            }
+            ComposerEvent::LocalOutput { title, body } => {
+                self.ephemeral_output = Some((title.clone(), body.clone()));
+                cx.notify();
             }
         }
     }
@@ -2674,6 +2680,71 @@ const GROUP_KIND: &str = "group";
 const HEADER_DIVIDER_HEIGHT: f32 = 20.;
 
 impl ConversationView {
+    fn render_ephemeral_output(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (title, body) = self.ephemeral_output.as_ref()?;
+        let copy = CopyButton::new(format!("copy-ephemeral-{}", cx.entity_id()), body.clone());
+        let news = copy.news();
+        Some(
+            v_flex()
+                .mx(px(16.))
+                .mb(px(8.))
+                .px(px(14.))
+                .py(px(10.))
+                .gap(px(6.))
+                .rounded(px(8.))
+                .bg(theme::surface_raised())
+                .border_1()
+                .border_color(theme::border())
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text())
+                                .child(title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::text_muted())
+                                .flex_1()
+                                .child(tr("message_row.only_you")),
+                        )
+                        .child(
+                            Button::new("copy-ephemeral")
+                                .ghost()
+                                .compact()
+                                .label(copy.label(tr("common.copy")))
+                                .accessibility_label(tr("common.copy"))
+                                .on_click(move |_, _, cx| {
+                                    copy.copy(cx);
+                                }),
+                        )
+                        .children(news)
+                        .child(
+                            Button::new("dismiss-ephemeral")
+                                .ghost()
+                                .compact()
+                                .icon(IconName::Close)
+                                .accessibility_label(tr("common.close"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ephemeral_output = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::text())
+                        .child(SelectableText::new("ephemeral-output", body.clone())),
+                ),
+        )
+    }
+
     fn render_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
         let notice = self.notice.as_ref()?;
         let copy = error_details(notice)
@@ -3180,6 +3251,10 @@ impl Render for ConversationView {
                         )
                     })
                     .children(pin_banner.map(|banner| pin_banner_overlay(runway(banner, comfy)))),
+            )
+            .children(
+                self.render_ephemeral_output(cx)
+                    .map(|card| runway(card, comfy)),
             )
             .children(
                 self.render_draft_error(cx)

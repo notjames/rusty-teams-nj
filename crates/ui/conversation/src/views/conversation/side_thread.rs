@@ -119,6 +119,10 @@ impl ConversationView {
                         this.send_typing_in(this.side_thread.root.clone(), cx);
                     }
                     ComposerEvent::FocusMessages => window.focus(&this.focus_handle, cx),
+                    ComposerEvent::LocalOutput { title, body } => {
+                        this.ephemeral_output = Some((title.clone(), body.clone()));
+                        cx.notify();
+                    }
                     _ => {}
                 },
             );
