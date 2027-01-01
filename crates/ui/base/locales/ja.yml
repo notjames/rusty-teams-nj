@@ -2414,6 +2414,7 @@ composer:
     custom: "カスタム..."
     send: "送信のスケジュール設定"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "状態を [連絡可能] に設定"
     desc_away: "状態を [退席中] に設定"
     desc_brb: "状態を [一時退席中] に設定"

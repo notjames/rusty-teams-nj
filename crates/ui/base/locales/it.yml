@@ -2785,6 +2785,7 @@ composer:
     custom: Personalizzato...
     send: Pianifica invio
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "Imposta lo stato su disponibile"
     desc_away: "Imposta lo stato su assente"
     desc_brb: "Imposta lo stato su torno subito"

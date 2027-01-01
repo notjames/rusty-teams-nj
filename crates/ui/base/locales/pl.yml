@@ -2785,6 +2785,7 @@ composer:
     custom: "Niestandardowa..."
     send: "Zaplanuj wysłanie"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "Ustaw status na Dostępny"
     desc_away: "Ustaw status na „Z dala od urządzenia”"
     desc_brb: "Ustaw status na Zaraz wracam"

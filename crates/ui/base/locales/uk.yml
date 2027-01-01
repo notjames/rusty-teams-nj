@@ -2785,6 +2785,7 @@ composer:
     custom: "Власний час..."
     send: "Запланувати надсилання"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "Установити стан \"На місці\""
     desc_away: "Установити статус \"Не на місці\""
     desc_brb: "Установити стан \"Скоро буду\""

@@ -2785,6 +2785,7 @@ composer:
     custom: "Другое..."
     send: "Отложить отправку"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "Установить статус \"В сети\""
     desc_away: "Установить статус \"Нет на месте\""
     desc_brb: "Установить статус \"Скоро вернусь\""

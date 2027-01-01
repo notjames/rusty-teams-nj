@@ -3639,16 +3639,18 @@ impl SidebarView {
             return;
         }
         if self.tab == SidebarTab::Chats {
-            self.inbox.collapsed_unified.extend(SECTION_KEYS);
-            let folder_ids = self.custom_section_ids(cx);
-            if !folder_ids.is_empty() {
-                self.state
-                    .update(cx, |state, cx| state.collapse_sections(&folder_ids, cx));
-            }
+            let mut section_ids = if self.inbox.enabled() {
+                self.inbox.collapsed_unified.extend(SECTION_KEYS);
+                self.custom_section_ids(cx)
+            } else {
+                self.section_ids.borrow().clone()
+            };
             if !self.inbox.enabled() && lists_channels(self.tab, self.state.read(cx)) {
-                self.state.update(cx, |state, cx| {
-                    state.collapse_sections(&[super::super::TEAMS_SECTION_ID.to_owned()], cx)
-                });
+                section_ids.push(super::super::TEAMS_SECTION_ID.to_owned());
+            }
+            if !section_ids.is_empty() {
+                self.state
+                    .update(cx, |state, cx| state.collapse_sections(&section_ids, cx));
             }
             cx.notify();
         }

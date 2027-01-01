@@ -526,6 +526,11 @@ impl A11y {
         self.debug.node_labelled(label)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn node_with_role_labelled(&self, role: accesskit::Role, label: &str) -> Option<NodeId> {
+        self.debug.node_with_role_labelled(role, label)
+    }
+
     pub(crate) fn debug_tree_json(&self) -> Option<String> {
         self.debug.to_json()
     }

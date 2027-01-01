@@ -2785,6 +2785,7 @@ composer:
     custom: "Benutzerdefiniert..."
     send: "Sendeplanung"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "Status auf «Verfügbar» festlegen"
     desc_away: "Status auf «Abwesend» festlegen"
     desc_brb: "Status auf «Bin gleich zurück» festlegen"

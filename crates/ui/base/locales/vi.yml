@@ -2785,6 +2785,7 @@ composer:
     custom: "Tùy chỉnh..."
     send: "Lên lịch gửi"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "Đặt trạng thái của bạn thành đang hoạt động"
     desc_away: "Đặt trạng thái của bạn thành vắng mặt"
     desc_brb: "Đặt trạng thái của bạn thành quay lại ngay"
