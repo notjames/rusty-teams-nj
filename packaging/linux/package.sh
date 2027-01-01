@@ -15,21 +15,37 @@
 # pins into $CARGO_TARGET_DIR. Build on an old distro (CI: Ubuntu 22.04, glibc 2.35) so the
 # binary runs on newer ones. Optional: desktop-file-validate, appstreamcli, zsyncmake (the zsync
 # package) for the AppImage's .zsync. --skip-build packages $CARGO_TARGET_DIR/release/teams as is.
+
 set -euo pipefail
+
 # Packaged files and directories get 644/755 whatever the caller's umask.
 umask 022
+
+has() { case " $FORMATS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
 # shellcheck source=../env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
 HERE="$ROOT/packaging/linux"
+
 # shellcheck source=verified-download.sh
 . "$HERE/verified-download.sh"
+#
 # The window's app id, the .desktop file and the icon name (DESKTOP_ID in linux_desktop.rs).
 DESKTOP_ID=rusty-teams-nj
+
 # The AppStream component id (packaging/linux/rusty-teams-nj.metainfo.xml.in).
 COMPONENT_ID=io.github.danieldaeschle.RustyTeams
 
+BIN="$CARGO_TARGET_DIR/release"
+WORK="$CARGO_TARGET_DIR/linux-package"
+STAGE="$WORK/root"
+ARCH="$(uname -m)"
 SKIP_BUILD=0
 FORMATS="appimage deb rpm archlinux tar"
+RUSTY_TEAMS_MAINTAINER="${RUSTY_TEAMS_MAINTAINER:-Daniel Däschle <30751516+danieldaeschle@users.noreply.github.com>}"
+
+export RUSTY_TEAMS_MAINTAINER
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
@@ -39,29 +55,23 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64) DEB_ARCH=amd64 ;;
   aarch64 | arm64) ARCH=aarch64; DEB_ARCH=arm64 ;;
   *) echo "unsupported architecture $ARCH" >&2; exit 2 ;;
 esac
-export RUSTY_TEAMS_MAINTAINER="${RUSTY_TEAMS_MAINTAINER:-Daniel Däschle <30751516+danieldaeschle@users.noreply.github.com>}"
 BASENAME="rusty-teams-$VERSION-linux-$ARCH"
 
 echo "==> Rusty Teams $VERSION for Linux $ARCH ($FORMATS)"
-
-if [[ "$SKIP_BUILD" = 0 ]]; then
-  if [[ -z "${CALLING_ONNXRUNTIME_SO:-}" ]]; then
-    CALLING_ONNXRUNTIME_SO="$("$ROOT/scripts/fetch-onnxruntime.sh")"
-    export CALLING_ONNXRUNTIME_SO
-  fi
-  (cd "$ROOT" && cargo build --release --locked -p app)
-fi
-BIN="$CARGO_TARGET_DIR/release"
-[[ -x "$BIN/teams" ]] || { echo "error: $BIN/teams not found (build it or drop --skip-build)" >&2; exit 1; }
-WORK="$CARGO_TARGET_DIR/linux-package"
-STAGE="$WORK/root"
 rm -rf "$WORK"
+
+if [[ "$SKIP_BUILD" = 0 && -z "${CALLING_ONNXRUNTIME_SO:-}" ]]; then
+  CALLING_ONNXRUNTIME_SO="$("$ROOT/scripts/fetch-onnxruntime.sh")"
+  export CALLING_ONNXRUNTIME_SO
+fi
+
+[[ "$SKIP_BUILD" != 0 ]] || (cd "$ROOT" && cargo build --release --locked -p app)
+[[ -x "$BIN/teams" ]] || { echo "error: $BIN/teams not found (build it or drop --skip-build)" >&2; exit 1; }
 
 # ---- stage an FHS tree (shared by every format) -------------------------------------------------
 install -Dm755 "$BIN/teams" "$STAGE/usr/bin/teams"
@@ -75,20 +85,20 @@ cp -R "$HERE/hicolor" "$STAGE/usr/share/icons/"
 mkdir -p "$STAGE/usr/share/doc/rusty-teams"
 copy_docs "$STAGE/usr/share/doc/rusty-teams"
 
+# The newest glibc symbol version the binary needs: the deb/rpm depend on it, and it is the
+# oldest distro the AppImage and tarball run on.
+GLIBC_MIN="$(objdump -T "$STAGE/usr/bin/teams" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1)"
+
 if command -v desktop-file-validate >/dev/null; then
   desktop-file-validate "$STAGE/usr/share/applications/$DESKTOP_ID.desktop"
 fi
+
 if command -v appstreamcli >/dev/null; then
   appstreamcli validate --no-net --explain "$STAGE/usr/share/metainfo/$COMPONENT_ID.metainfo.xml"
 fi
 
-# The newest glibc symbol version the binary needs: the deb/rpm depend on it, and it is the
-# oldest distro the AppImage and tarball run on.
-GLIBC_MIN="$(objdump -T "$STAGE/usr/bin/teams" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1)"
 [[ -n "$GLIBC_MIN" ]] || { echo "error: could not read the glibc version from $STAGE/usr/bin/teams" >&2; exit 1; }
 echo "needs glibc >= $GLIBC_MIN"
-
-has() { case " $FORMATS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
 # ---- .tar.gz ------------------------------------------------------------------------------------
 if has tar; then
@@ -103,12 +113,15 @@ if has deb || has rpm || has archlinux; then
   command -v nfpm >/dev/null || { echo "error: nfpm not found (https://nfpm.goreleaser.com/install/)" >&2; exit 1; }
   export VERSION
   export NFPM_ARCH="$DEB_ARCH"
+
   # nfpm expands env vars in fields like `version` and `arch`, but not in `contents[].src` or
   # the dependency lists.
   sed -e "s|\${STAGE}|$STAGE|g" -e "s|\${GLIBC_MIN}|$GLIBC_MIN|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
+
   for fmt in deb rpm; do
     if has "$fmt"; then (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p "$fmt" -t "$DIST/$BASENAME.$fmt"); fi
   done
+
   if has archlinux; then
     (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p archlinux -t "$DIST/$BASENAME.pkg.tar.zst")
   fi
@@ -185,4 +198,5 @@ if has appimage; then
 fi
 
 echo "==> done"
-ls -lh "$DIST"
+echo "in DIST: $DIST"
+ls -trlh "$DIST"
