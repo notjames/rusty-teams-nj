@@ -37,4 +37,4 @@ jobs:
 
       - name: Install and remove
         shell: pwsh
-        run: packaging\windows\setup-test.ps1 "$env:RUNNER_TEMP\setup\rusty-teams-0.0.1-test.1-windows-amd64-setup.exe"
+        run: packaging\windows\setup-test.ps1 "$env:RUNNER_TEMP\setup\rusty-teams-nj-0.0.1-test.1-windows-amd64-setup.exe"
