@@ -1046,7 +1046,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_api_falls_back_to_the_website() {
-        let name = format!("rusty-teams-9.1.0{ASSET_SUFFIX}");
+        let name = format!("rusty-teams-nj-9.1.0{ASSET_SUFFIX}");
         let served = name.clone();
         let client: HttpClient = FakeHttpClient::create(move |request| {
             let url = request.uri().to_string();
@@ -1126,10 +1126,10 @@ mod tests {
         fs::write(partial_path(&paths.update_exe), EXECUTABLE_MAGIC).unwrap();
     }
 
-    /// Published asset name drops the leading `v` (`rusty-teams-0.5.0-windows-amd64.exe`).
+    /// Published asset name drops the leading `v` (`rusty-teams-nj-0.5.0-windows-amd64.exe`).
     fn asset_name(tag: &str) -> String {
         let version = tag.strip_prefix('v').unwrap_or(tag);
-        format!("rusty-teams-{version}{ASSET_SUFFIX}")
+        format!("rusty-teams-nj-{version}{ASSET_SUFFIX}")
     }
 
     fn release(tag: &str, prerelease: bool) -> Release {
@@ -1150,10 +1150,10 @@ mod tests {
     #[test]
     fn arm_and_amd64_look_for_different_files() {
         for (os, arch, asset) in [
-            ("windows", "aarch64", "rusty-teams-0.5.0-windows-arm64.exe"),
-            ("windows", "x86_64", "rusty-teams-0.5.0-windows-amd64.exe"),
-            ("linux", "aarch64", "rusty-teams-0.5.0-linux-arm64"),
-            ("linux", "x86_64", "rusty-teams-0.5.0-linux-amd64"),
+            ("windows", "aarch64", "rusty-teams-nj-0.5.0-windows-arm64.exe"),
+            ("windows", "x86_64", "rusty-teams-nj-0.5.0-windows-amd64.exe"),
+            ("linux", "aarch64", "rusty-teams-nj-0.5.0-linux-arm64"),
+            ("linux", "x86_64", "rusty-teams-nj-0.5.0-linux-amd64"),
             ("macos", "aarch64", "rusty-teams-0.5.0-macos-arm64.zip"),
         ] {
             assert!(asset.ends_with(asset_suffix_for(os, arch)), "{asset}");
@@ -1184,7 +1184,7 @@ mod tests {
     fn an_appimage_copy_looks_for_the_appimage_asset() {
         let mut release = release("v0.3.0", false);
         let mut appimage = release.assets[0].clone();
-        appimage.name = format!("rusty-teams-0.3.0{APPIMAGE_ASSET_SUFFIX}");
+        appimage.name = format!("rusty-teams-nj-0.3.0{APPIMAGE_ASSET_SUFFIX}");
         release.assets.push(appimage);
         let releases = [release];
         let (_, asset) =
