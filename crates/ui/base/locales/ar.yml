@@ -2785,6 +2785,7 @@ composer:
     custom: "مخصص..."
     send: "جدولة الإرسال"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "تعيين الحالة على متاح"
     desc_away: "تعيين الحالة على بالخارج"
     desc_brb: "تعيين الحالة على سأعود حالاً"

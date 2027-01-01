@@ -7014,6 +7014,29 @@ impl Window {
         self.handle_a11y_action(request, cx);
     }
 
+    /// Does what a screen reader's request does, on the only node with this role and label,
+    /// or else the only one with this role whose label starts with it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn request_a11y_action_by_role_for_test(
+        &mut self,
+        role: accesskit::Role,
+        label: &str,
+        action: accesskit::Action,
+        cx: &mut App,
+    ) {
+        let target_node = self
+            .a11y
+            .node_with_role_labelled(role, label)
+            .expect("one node");
+        let request = accesskit::ActionRequest {
+            action,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node,
+            data: None,
+        };
+        self.handle_a11y_action(request, cx);
+    }
+
     /// Debug representation of the last frame's accessibility information.
     pub fn debug_a11y_tree_json(&self) -> Option<String> {
         self.a11y.debug_tree_json()

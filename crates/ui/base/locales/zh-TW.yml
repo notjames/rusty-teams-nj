@@ -2785,6 +2785,7 @@ composer:
     custom: "自訂..."
     send: "排程傳送"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "將您的狀態設定為線上"
     desc_away: "將您的狀態設定為離開"
     desc_brb: "將您的狀態設定為馬上回來"

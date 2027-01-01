@@ -2785,6 +2785,7 @@ composer:
     custom: "사용자 지정..."
     send: "보내기 예약"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "상태를 대화 가능으로 설정"
     desc_away: "상태를 자리 비움으로 설정"
     desc_brb: "상태를 곧 돌아오겠음으로 설정"

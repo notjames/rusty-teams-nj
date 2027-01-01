@@ -2785,6 +2785,7 @@ composer:
     custom: "自定义…"
     send: "定时发送"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "将你的状态设置为有空"
     desc_away: "将你的状态设置为“离开”"
     desc_brb: "将你的状态设置为马上回来"

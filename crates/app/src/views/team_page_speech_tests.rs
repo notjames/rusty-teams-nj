@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui_kit::AccessibleAction::{Click, Collapse, Expand};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::Value;
 use state::app_state::AppState;
 use state::join_teams::{JoinStep, TeamsLoad};
@@ -18,7 +18,7 @@ use super::chat_list_speech_tests::{change, node, nodes, offers, press, spoken_t
 use super::message_speech_tests::opened;
 use crate::app_state::Selection;
 use crate::i18n::locale_test_lock;
-use crate::layout_guard::frames::collect;
+use crate::layout_guard::frames::{collect, mount};
 use crate::manage_team::{ManageTeam, MembersLoad};
 
 const CHAT: &str = "demo-chat-release";
@@ -32,8 +32,12 @@ fn own_team(state: &AppState) -> &SidebarTeam {
 }
 
 fn team_page(cx: &mut TestAppContext, tab: TeamPageTab) -> (VisualTestContext, Entity<AppState>) {
-    let (mut visual, app) = opened(cx, Selection::Chat(CHAT.into()), 1280.);
+    let (handle, app) = mount(cx);
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.simulate_resize(size(px(1280.), px(3000.)));
+    visual.update(|window, _| window.activate_a11y_for_test());
     change(&mut visual, &app, |state, cx| {
+        state.select(Selection::Chat(CHAT.into()), cx);
         let team_id = own_team(state).team.id.clone();
         state.open_manage_team(&team_id, cx);
         state.show_team_tab(tab, cx);
@@ -72,7 +76,10 @@ fn the_tabs_of_a_team_are_tabs(cx: &mut TestAppContext) {
     assert_eq!(node(&mut visual, "Tab", "Members")["selected"], true);
     assert_eq!(node(&mut visual, "Tab", "Channels")["selected"], false);
 
-    press(&mut visual, "Channels", Click);
+    visual.update(|window, cx| {
+        window.request_a11y_action_by_role_for_test(gpui_kit::Role::Tab, "Channels", Click, cx);
+    });
+    collect(&mut visual, None);
     assert_eq!(node(&mut visual, "Tab", "Channels")["selected"], true);
     assert!(offers(
         &node(&mut visual, "Button", "Open in browser"),

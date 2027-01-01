@@ -2693,8 +2693,6 @@ impl ConversationView {
                 .gap(px(6.))
                 .rounded(px(8.))
                 .bg(theme::surface_raised())
-                .border_1()
-                .border_color(theme::border())
                 .child(
                     h_flex()
                         .items_center()

@@ -2785,6 +2785,7 @@ composer:
     custom: Özel...
     send: Gönderimi zamanla
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: Durumunuzu uygun olarak ayarlayın
     desc_away: Durumunuzu uzakta olarak ayarlayın
     desc_brb: "Durumunuzu hemen dönecek olarak ayarlayın"

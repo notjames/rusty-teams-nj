@@ -2785,6 +2785,7 @@ composer:
     custom: "Personalizado..."
     send: "Agendar envio"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "Definir status como disponível"
     desc_away: "Definir status como ausente"
     desc_brb: "Definir status como volto logo"

@@ -2785,6 +2785,7 @@ composer:
     custom: "Προσαρμοσμένο…"
     send: "Προγραμματισμός αποστολής"
   slash:
+    desc_alias: Create, list, or remove @mention aliases
     desc_available: "Ορίστε την κατάστασή σας σε \"Διαθέσιμος\""
     desc_away: "Ορίστε την κατάστασή σας σε \"Λείπω\""
     desc_brb: "Ορίστε την κατάστασή σας σε \"Επιστρέφω αμέσως\""
