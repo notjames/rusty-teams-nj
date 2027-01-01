@@ -35,7 +35,7 @@ jobs:
         include:
           - arch: amd64
             machine: x86_64
-            runs-on: ubuntu-22.04
+            runs-on: [self-hosted, Linux, X64]
             nfpm-sha256: 787af76e172dd5fc7cedf4d7c5a090a2f62be9001557a4db1103e270f90ddefd
           - arch: arm64
             machine: aarch64
@@ -60,6 +60,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-linux
+        if: runner.environment != 'self-hosted'
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -91,6 +92,7 @@ jobs:
       # and appstream validate the metadata. AppImage tooling is downloaded by
       # package.sh at pinned digests.
       - name: Install packaging tools
+        if: runner.environment != 'self-hosted'
         env:
           NFPM_VERSION: 2.48.0
           NFPM_SHA256: ${{ matrix.nfpm-sha256 }}
@@ -138,9 +140,11 @@ jobs:
         env:
           RUSTY_TEAMS_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
-          # 22.04's flatpak-builder 1.2 still calls appstream-compose, which the 26.08 SDK dropped.
-          sudo add-apt-repository -y ppa:flatpak/stable
-          sudo apt-get install --no-install-recommends -y flatpak flatpak-builder
+          if [ "${{ runner.environment }}" != "self-hosted" ]; then
+            # 22.04's flatpak-builder 1.2 still calls appstream-compose, which the 26.08 SDK dropped.
+            sudo add-apt-repository -y ppa:flatpak/stable
+            sudo apt-get install --no-install-recommends -y flatpak flatpak-builder
+          fi
           DIST="$RUNNER_TEMP/flatpak" packaging/linux/package.sh --skip-build --formats tar
           packaging/linux/flatpak-bundle.sh --no-test "$RUNNER_TEMP"/flatpak/rusty-teams-nj-*-linux-${{ matrix.machine }}.tar.gz
 
