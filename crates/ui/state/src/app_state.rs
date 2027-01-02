@@ -6230,6 +6230,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn marking_all_chats_read_clears_every_badge_in_one_update(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
         store
