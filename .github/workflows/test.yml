@@ -117,8 +117,10 @@ jobs:
       group: test-linux-${{ github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}
       cancel-in-progress: false
     if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.code != 'false' }}
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    # 75m: cold-vendored compile (~11m) + the app test bin alone (33m on #118) plus
+    # the remaining bins exceeded 45m on both #116 and #118.
+    timeout-minutes: 75
     # webrtc-sys compiles its C++ against the hermetic libc++ inside the libwebrtc
     # artifact, which needs a clang as new as that libc++ (clang 21 today, see
     # check_clang_version in vendor/webrtc-sys/build.rs). The distro clang is older
@@ -173,7 +175,9 @@ jobs:
       cancel-in-progress: false
     if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.code != 'false' }}
     runs-on: windows-latest
-    timeout-minutes: 80
+    # 120m: cold-vendored compile (~19m) + the app test bin (35m on #116, 47m on #118)
+    # plus the remaining bins; #116 finished in 68m, #118 was cancelled at 80m mid-bin.
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
