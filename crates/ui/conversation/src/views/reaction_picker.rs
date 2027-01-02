@@ -777,6 +777,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn customizing_offers_the_org_emoji(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
